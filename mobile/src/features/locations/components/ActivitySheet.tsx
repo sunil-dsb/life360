@@ -1,0 +1,168 @@
+import { Text, View } from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
+import React from "react";
+
+import { GlassSheet } from "@/shared/components/GlassSheet";
+import { GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
+import { useLocationStore } from "@/features/locations/store/locationStore";
+import { getDeviceHistory } from "@/features/locations/services/locations";
+import { getCircleId } from "@/lib/db";
+
+type ActivitySheetProps = {
+  visible: boolean;
+  onClose: () => void;
+};
+
+type HistoryPoint = {
+  id: number;
+  deviceId: string;
+  lat: number;
+  lng: number;
+  batteryLevel: number | null;
+  recordedAt: string;
+};
+
+export function ActivitySheet({ visible, onClose }: ActivitySheetProps) {
+  const { members } = useLocationStore();
+  const [events, setEvents] = React.useState<{ time: string; text: string; member: string }[]>([]);
+  const [loaded, setLoaded] = React.useState(false);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const circleId = await getCircleId();
+      if (!circleId) {
+        setLoaded(true);
+        return;
+      }
+      const { members: membersById } = useLocationStore.getState();
+      const memberNames = Object.fromEntries(
+        Object.entries(membersById).map(([id, m]) => [id, (m as any).displayName || id]),
+      );
+
+      // Build a timeline of place arrivals/departures from each member's history.
+      const timeline: { time: string; text: string; member: string }[] = [];
+      for (const deviceId of Object.keys(membersById)) {
+        try {
+          const history = (await getDeviceHistory(deviceId, 24)) as HistoryPoint[];
+          if (!history || history.length === 0) continue;
+          const sorted = [...history].sort((a, b) => new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime());
+          for (let i = 1; i < sorted.length; i += 1) {
+            const prev = sorted[i - 1];
+            const curr = sorted[i];
+            const movedMeters = Math.hypot(
+              (curr.lat - prev.lat) * 111_000,
+              (curr.lng - prev.lng) * 111_000 * Math.cos((curr.lat * Math.PI) / 180),
+            );
+            if (movedMeters > 150) {
+              const when = new Date(curr.recordedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+              timeline.push({
+                time: when,
+                text: `${memberNames[deviceId] || deviceId.slice(0, 4)} moved ${Math.round(movedMeters)} m`,
+                member: memberNames[deviceId] || deviceId,
+              });
+            }
+          }
+        } catch {
+          // skip members whose history isn't available yet
+        }
+      }
+
+      timeline.sort((a, b) => b.time.localeCompare(a.time));
+      if (!cancelled) {
+        setEvents(timeline.slice(0, 10));
+        setLoaded(true);
+      }
+      return () => {
+        cancelled = true;
+      };
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [members]);
+
+  if (!loaded) {
+    return null;
+  }
+
+  return (
+    <GlassSheet visible={visible} onClose={onClose}>
+      <View style={styles.headerRow}>
+        <Ionicons name="mail-outline" size={22} color={GLASS_INK} />
+        <Text style={styles.sheetTitle}>Activity</Text>
+        <Ionicons name="close-outline" size={20} color={GLASS_INK} />
+      </View>
+
+      <View style={styles.list}>
+        {events.length === 0 ? (
+          <View style={styles.empty}>
+            <Text style={styles.emptyText}>No recent activity</Text>
+            <Text style={styles.emptySub}>Movement history appears here when family members travel.</Text>
+          </View>
+        ) : (
+          events.map((e, i) => (
+            <View key={i} style={styles.row}>
+              <Text style={styles.time}>{e.time}</Text>
+              <Text style={styles.text}>{e.text}</Text>
+            </View>
+          ))
+        )}
+      </View>
+    </GlassSheet>
+  );
+}
+
+const styles: Record<string, any> = {
+  headerRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: "rgba(0,0,0,0.08)",
+  },
+  sheetTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: GLASS_INK,
+  },
+  list: {
+    paddingVertical: 6,
+  },
+  row: {
+    flexDirection: "row",
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: "rgba(0,0,0,0.06)",
+  },
+  time: {
+    fontSize: 13,
+    color: GLASS_INK_MUTED,
+    fontWeight: "600",
+    width: 70,
+  },
+  text: {
+    fontSize: 14,
+    color: GLASS_INK,
+    flex: 1,
+  },
+  empty: {
+    alignItems: "center",
+    paddingVertical: 40,
+  },
+  emptyText: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: GLASS_INK,
+  },
+  emptySub: {
+    fontSize: 13,
+    color: GLASS_INK_MUTED,
+    marginTop: 4,
+    textAlign: "center",
+    width: 260,
+  },
+};

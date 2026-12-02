@@ -1,0 +1,129 @@
+import * as SQLite from "expo-sqlite";
+
+const DB_NAME = "life360.db";
+
+let db: SQLite.SQLiteDatabase | null = null;
+
+export async function getDatabase() {
+  if (!db) {
+    db = await SQLite.openDatabaseAsync(DB_NAME);
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS device_identity (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS offline_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id TEXT NOT NULL,
+        points TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+    `);
+  }
+  return db;
+}
+
+export async function getDeviceId(): Promise<string | null> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ key: string; value: string }>(
+    "SELECT value FROM device_identity WHERE key = ?",
+    ["deviceId"]
+  );
+  return result.length > 0 ? result[0].value : null;
+}
+
+export async function setDeviceId(deviceId: string) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    ["deviceId", deviceId]
+  );
+}
+
+export async function getDisplayName(): Promise<string | null> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ key: string; value: string }>(
+    "SELECT value FROM device_identity WHERE key = ?",
+    ["displayName"]
+  );
+  return result.length > 0 ? result[0].value : null;
+}
+
+export async function setDisplayName(displayName: string) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    ["displayName", displayName]
+  );
+}
+
+export async function enqueueOfflinePoints(deviceId: string, points: string) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT INTO offline_queue (device_id, points, created_at) VALUES (?, ?, ?)",
+    [deviceId, points, Date.now()]
+  );
+}
+
+export async function getOfflineQueue() {
+  const database = await getDatabase();
+  return database.getAllAsync<{
+    id: number;
+    device_id: string;
+    points: string;
+    created_at: number;
+  }>("SELECT * FROM offline_queue ORDER BY created_at ASC");
+}
+
+export async function removeOfflineQueueItem(id: number) {
+  const database = await getDatabase();
+  await database.runAsync("DELETE FROM offline_queue WHERE id = ?", [id]);
+}
+
+export async function getOfflineQueueCount(): Promise<number> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ count: number }>(
+    "SELECT COUNT(*) as count FROM offline_queue"
+  );
+  return result[0]?.count ?? 0;
+}
+
+export async function getCircleId(): Promise<string | null> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ key: string; value: string }>(
+    "SELECT value FROM device_identity WHERE key = ?",
+    ["circleId"]
+  );
+  return result.length > 0 ? result[0].value : null;
+}
+
+export async function setCircleId(circleId: string) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    ["circleId", circleId]
+  );
+}
+
+export async function getUserCircles(): Promise<Array<{ id: string; name: string; inviteCode: string }>> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ key: string; value: string }>(
+    "SELECT value FROM device_identity WHERE key LIKE ?",
+    ["circle_%"]
+  );
+  return result.map((r) => {
+    try {
+      return JSON.parse(r.value);
+    } catch {
+      return null;
+    }
+  }).filter(Boolean) as Array<{ id: string; name: string; inviteCode: string }>;
+}
+
+export async function saveUserCircle(circle: { id: string; name: string; inviteCode: string }) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    [`circle_${circle.id}`, JSON.stringify(circle)]
+  );
+}

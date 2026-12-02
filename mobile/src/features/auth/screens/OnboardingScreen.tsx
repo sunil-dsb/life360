@@ -38,21 +38,25 @@ export default function OnboardingScreen() {
 
   useEffect(() => {
     async function ensureIdentity() {
-      const [deviceId, savedName] = await Promise.all([
-        getDeviceId(),
-        getDisplayName(),
-      ]);
-      if (deviceId && savedName) {
-        router.replace("/map");
-        return;
+      try {
+        const [deviceId, savedName] = await Promise.all([
+          getDeviceId(),
+          getDisplayName(),
+        ]);
+        if (deviceId && savedName) {
+          router.replace("/map");
+          return;
+        }
+        if (!deviceId) {
+          const newId = generateUUID();
+          await setDeviceId(newId);
+        }
+        if (savedName) setDisplayNameText(savedName);
+      } catch (e) {
+        console.warn("Ensure identity failed:", e instanceof Error ? e.message : e);
       }
-      if (!deviceId) {
-        const newId = generateUUID();
-        await setDeviceId(newId);
-      }
-      if (savedName) setDisplayNameText(savedName);
     }
-    ensureIdentity();
+    void ensureIdentity();
   }, [router]);
 
   async function handleSaveName() {

@@ -1,26 +1,35 @@
 import { Share, StyleSheet, Text, TouchableOpacity, View, type ViewProps } from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useCallback, useEffect, useState } from "react";
 
-import { GlassIconButton } from "@/shared/components/GlassIconButton";
-import { glassButton, glassCard, GLASS_PURPLE } from "@/shared/theme/glass";
+import { GlassPill } from "@/shared/components/GlassPill";
+import { GlassSurface } from "@/shared/components/GlassSurface";
+import { glassSurface, GLASS_PURPLE, GLASS_INK_MUTED } from "@/shared/theme/glass";
 import { getUserCircles } from "@/lib/db";
 
 type CircleMenuProps = ViewProps & {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   circleId: string | null;
   circleName: string | null;
+  inviteCode?: string | null;
+  memberCount?: number;
   onCircleChange: (circleId: string, circleName: string) => void;
   onSettings: () => void;
 };
 
 export function CircleMenu({
+  open,
+  onOpenChange,
   circleId,
   circleName,
+  inviteCode,
+  memberCount,
   onCircleChange,
   onSettings,
   ...props
 }: CircleMenuProps) {
   const [circles, setCircles] = useState<{ id: string; name: string; inviteCode: string }[]>([]);
-  const [open, setOpen] = useState(false);
   const [anchorY, setAnchorY] = useState(0);
 
   useEffect(() => {
@@ -33,68 +42,79 @@ export function CircleMenu({
   const handleSwitch = useCallback(
     (id: string, name: string) => {
       onCircleChange(id, name);
-      setOpen(false);
+      onOpenChange(false);
     },
-    [onCircleChange],
+    [onCircleChange, onOpenChange],
   );
 
   const handleShare = useCallback(async () => {
-    const code = circleId ? circleId.slice(0, 6).toUpperCase() : "";
+    const code = inviteCode || circleId?.slice(0, 6).toUpperCase() || "";
     try {
       await Share.share({
         title: "Join my Life360 circle",
-        message: `Use invite code ${code || circleId?.slice(0, 6) || ""} to join my circle.`,
+        message: `Use invite code ${code} to join my circle.`,
       });
     } catch {
       // sharing cancelled or unavailable
     }
-  }, [circleId]);
+  }, [inviteCode, circleId]);
 
   const handleAnchorLayout = useCallback((e: any) => {
-    setAnchorY(e.nativeEvent.layout.y);
+    setAnchorY(e.nativeEvent.layout.y + e.nativeEvent.layout.height);
   }, []);
 
   return (
-    <View style={styles.wrapper}>
-      <TouchableOpacity
-        onLayout={handleAnchorLayout}
-        style={[glassButton(), styles.pill]}
-        onPress={() => setOpen(!open)}
-      >
-        <Text style={styles.pillText}>{circleName || "No Circle"}</Text>
-        <Text style={styles.pillSub}>{circleId ? circleId.slice(0, 8) : "—"}</Text>
-      </TouchableOpacity>
+    <View style={[styles.wrapper, ...(props.style ? [props.style] : [])]}>
+      <View onLayout={handleAnchorLayout} style={styles.pillWrap}>
+        <GlassPill
+          onPress={() => onOpenChange(!open)}
+          disabled={!circleId}
+          style={styles.pill}
+        >
+          <Text style={styles.pillText}>{circleName || "No Circle"}</Text>
+          {memberCount != null ? (
+            <Text style={styles.pillSub}>{memberCount} members</Text>
+          ) : (
+            <Text style={styles.pillSub}>{circleId ? circleId.slice(0, 8) : "—"}</Text>
+          )}
+          <Ionicons name="chevron-down" size={16} color={GLASS_INK_MUTED} />
+        </GlassPill>
+      </View>
 
       {open && (
         <View style={[styles.menu, { top: anchorY }]}>
-          <TouchableOpacity
-            style={styles.menuItem}
-            onPress={handleShare}
-          >
-            <GlassIconButton icon="share-social" size={16} tint={GLASS_PURPLE} />
-            <Text style={styles.menuItemText}>Copy Invite Code</Text>
-          </TouchableOpacity>
-          {circles.map((c) => (
+          <GlassSurface style={styles.menuSurface} tint="default">
             <TouchableOpacity
-              key={c.id}
               style={styles.menuItem}
-              onPress={() => handleSwitch(c.id, c.name)}
+              onPress={handleShare}
             >
-              <GlassIconButton icon="people" size={16} tint="#6B6B73" />
-              <Text style={styles.menuItemText}>{c.name}</Text>
-              <Text style={styles.menuItemSub}>{c.inviteCode}</Text>
+              <Ionicons name="share-social-outline" size={16} color={GLASS_PURPLE} style={styles.menuIcon} />
+              <Text style={styles.menuItemText}>Share Invite Code</Text>
             </TouchableOpacity>
-          ))}
-          <TouchableOpacity
-            style={styles.menuItem}
-            onPress={() => {
-              setOpen(false);
-              onSettings();
-            }}
-          >
-            <GlassIconButton icon="settings" size={16} tint="#6B6B73" />
-            <Text style={styles.menuItemText}>Circle Settings</Text>
-          </TouchableOpacity>
+            {circles.map((c) => (
+              <TouchableOpacity
+                key={c.id}
+                style={styles.menuItem}
+                activeOpacity={0.7}
+                onPress={() => handleSwitch(c.id, c.name)}
+              >
+                <Ionicons name="people-outline" size={16} color={GLASS_INK_MUTED} style={styles.menuIcon} />
+                <Text style={styles.menuItemText}>{c.name}</Text>
+                <Text style={styles.menuItemSub}>{c.inviteCode}</Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity
+              style={styles.menuItem}
+              activeOpacity={0.7}
+              onPress={() => {
+                onOpenChange(false);
+                onSettings();
+              }}
+            >
+              <Ionicons name="settings-outline" size={16} color={GLASS_INK_MUTED} style={styles.menuIcon} />
+              <Text style={styles.menuItemText}>Circle Settings</Text>
+            </TouchableOpacity>
+          </GlassSurface>
         </View>
       )}
     </View>
@@ -104,13 +124,14 @@ export function CircleMenu({
 const styles = StyleSheet.create({
   wrapper: {
     position: "relative",
+    zIndex: 20,
+  },
+  pillWrap: {
+    // measure anchor for dropdown placement
   },
   pill: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    minWidth: 130,
   },
   pillText: {
     fontSize: 15,
@@ -127,16 +148,19 @@ const styles = StyleSheet.create({
     left: 0,
     width: 220,
     marginTop: 8,
+  },
+  menuSurface: {
     paddingVertical: 4,
-    ...glassCard(),
+    ...glassSurface(),
   },
   menuItem: {
     flexDirection: "row",
-    padding: 10,
+    padding: 12,
     alignItems: "center",
     gap: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "rgba(255,255,255,0.4)",
+  },
+  menuIcon: {
+    width: 20,
   },
   menuItemText: {
     fontSize: 14,

@@ -1,15 +1,13 @@
-import { Text, View } from "react-native";
+import { ActivityIndicator, Text, TouchableOpacity, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React from "react";
 
-import { GlassSheet } from "@/shared/components/GlassSheet";
 import { GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import { getDeviceHistory } from "@/features/locations/services/locations";
 import { getCircleId } from "@/lib/db";
 
 type ActivitySheetProps = {
-  visible: boolean;
   onClose: () => void;
 };
 
@@ -22,7 +20,7 @@ type HistoryPoint = {
   recordedAt: string;
 };
 
-export function ActivitySheet({ visible, onClose }: ActivitySheetProps) {
+export function ActivitySheet({ onClose }: ActivitySheetProps) {
   const { members } = useLocationStore();
   const [events, setEvents] = React.useState<{ time: string; text: string; member: string }[]>([]);
   const [loaded, setLoaded] = React.useState(false);
@@ -30,7 +28,8 @@ export function ActivitySheet({ visible, onClose }: ActivitySheetProps) {
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
-      const circleId = await getCircleId();
+      try {
+        const circleId = await getCircleId();
       if (!circleId) {
         setLoaded(true);
         return;
@@ -76,44 +75,55 @@ export function ActivitySheet({ visible, onClose }: ActivitySheetProps) {
       return () => {
         cancelled = true;
       };
+      } catch (e) {
+        console.warn("Activity sheet failed:", e instanceof Error ? e.message : e);
+        if (!cancelled) setLoaded(true);
+      }
     })();
     return () => {
       cancelled = true;
     };
   }, [members]);
 
-  if (!loaded) {
-    return null;
-  }
-
   return (
-    <GlassSheet visible={visible} onClose={onClose}>
+    <View style={styles.container}>
       <View style={styles.headerRow}>
         <Ionicons name="mail-outline" size={22} color={GLASS_INK} />
         <Text style={styles.sheetTitle}>Activity</Text>
-        <Ionicons name="close-outline" size={20} color={GLASS_INK} />
+        <TouchableOpacity
+          style={styles.closeWrap}
+          onPress={onClose}
+        >
+          <Ionicons name="close-outline" size={20} color={GLASS_INK} />
+        </TouchableOpacity>
       </View>
 
-      <View style={styles.list}>
-        {events.length === 0 ? (
-          <View style={styles.empty}>
-            <Text style={styles.emptyText}>No recent activity</Text>
-            <Text style={styles.emptySub}>Movement history appears here when family members travel.</Text>
-          </View>
-        ) : (
-          events.map((e, i) => (
+      {!loaded ? (
+        <View style={styles.loading}>
+          <ActivityIndicator size="small" color={GLASS_INK_MUTED} />
+        </View>
+      ) : events.length === 0 ? (
+        <View style={styles.empty}>
+          <Text style={styles.emptyText}>No recent activity</Text>
+          <Text style={styles.emptySub}>Movement history appears here when family members travel.</Text>
+        </View>
+      ) : (
+        <View style={styles.list}>
+          {events.map((e, i) => (
             <View key={i} style={styles.row}>
               <Text style={styles.time}>{e.time}</Text>
               <Text style={styles.text}>{e.text}</Text>
             </View>
-          ))
-        )}
-      </View>
-    </GlassSheet>
+          ))}
+        </View>
+      )}
+    </View>
   );
 }
 
 const styles: Record<string, any> = {
+  container: {
+  },
   headerRow: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -123,10 +133,18 @@ const styles: Record<string, any> = {
     borderBottomWidth: 1,
     borderBottomColor: "rgba(0,0,0,0.08)",
   },
+  closeWrap: {
+    padding: 4,
+  },
   sheetTitle: {
     fontSize: 18,
     fontWeight: "700",
     color: GLASS_INK,
+  },
+  loading: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
   list: {
     paddingVertical: 6,

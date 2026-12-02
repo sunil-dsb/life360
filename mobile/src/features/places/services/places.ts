@@ -15,9 +15,14 @@ export async function createPlace(
   return res.json();
 }
 
-export async function deletePlace(placeId: string) {
+export async function deletePlace(
+  placeId: string,
+  deviceId: string
+) {
   const res = await fetch(`${API_BASE}/api/places/${placeId}`, {
     method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ deviceId }),
   });
   return res.json();
 }

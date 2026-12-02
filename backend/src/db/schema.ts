@@ -43,6 +43,7 @@ export const circleMembers = pgTable(
     deviceId: uuid("device_id")
       .references(() => devices.id)
       .notNull(),
+    role: text("role").notNull().default("member"), // 'admin' | 'member'
     joinedAt: timestamp("joined_at").defaultNow().notNull(),
   },
   (table) => ({

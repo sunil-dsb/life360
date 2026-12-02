@@ -1,26 +1,29 @@
 import { Text, TouchableOpacity, View } from "react-native";
-import Ionicons from "@expo/vector-icons/Ionicons";
 import React from "react";
 
 import { GlassIconButton } from "@/shared/components/GlassIconButton";
-import { GlassSheet } from "@/shared/components/GlassSheet";
-import { glassButton, GLASS_PURPLE, GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
+import { SheetHeader } from "@/shared/components/SheetHeader";
+import { GLASS_PURPLE, GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import { getDeviceId } from "@/lib/db";
 
 type MembersSheetProps = {
-  visible: boolean;
   onClose: () => void;
+  onMemberFocus?: (deviceId: string) => void;
 };
 
-export function MembersSheet({ visible, onClose }: MembersSheetProps) {
+export function MembersSheet({ onClose, onMemberFocus }: MembersSheetProps) {
   const { members } = useLocationStore();
   const [myDeviceId, setMyDeviceId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     (async () => {
-      const id = await getDeviceId();
-      setMyDeviceId(id);
+      try {
+        const id = await getDeviceId();
+        setMyDeviceId(id);
+      } catch (e) {
+        console.warn("getDeviceId failed:", e instanceof Error ? e.message : e);
+      }
     })();
   }, []);
 
@@ -34,31 +37,28 @@ export function MembersSheet({ visible, onClose }: MembersSheetProps) {
     lastSeenAt: string;
   }[];
 
-  const handleFocus = (lng: number, lat: number) => {
-    // Handled by parent via onMemberFocus; exposed here for future wiring.
-    void lng;
-    void lat;
+  const handleRowPress = (deviceId: string) => {
+    void onMemberFocus?.(deviceId);
   };
 
   return (
-    <GlassSheet visible={visible} onClose={onClose}>
-      <View style={styles.headerRow}>
-        <Ionicons name="chatbubbles-outline" size={22} color={GLASS_PURPLE} />
-        <Text style={styles.sheetTitle}>Circle</Text>
-        <TouchableOpacity
-          style={glassButton()}
-          onPress={onClose}
-        >
-          <Ionicons name="close-outline" size={20} color={GLASS_INK} />
-        </TouchableOpacity>
-      </View>
+    <View style={styles.container}>
+      <SheetHeader
+        leadingIcon="people-outline"
+        leadingColor={GLASS_PURPLE}
+        title="Circle"
+        onClose={onClose}
+      />
 
       <View style={styles.list}>
         {membersArray.map((m) => (
           <TouchableOpacity
             key={m.deviceId}
             style={[styles.row, m.deviceId === myDeviceId && styles.rowMine]}
-            onPress={() => handleFocus(m.lng, m.lat)}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`Center map on ${m.displayName}`}
+            onPress={() => handleRowPress(m.deviceId)}
           >
             <View style={styles.avatarWrap}>
               <View style={[styles.avatar, { backgroundColor: GLASS_PURPLE }]}>
@@ -75,7 +75,15 @@ export function MembersSheet({ visible, onClose }: MembersSheetProps) {
                 {m.isCharging ? "  •  charging" : ""}
               </Text>
             </View>
-            <GlassIconButton icon="navigate-outline" size={16} tint={GLASS_INK_MUTED} />
+            <GlassIconButton
+              icon="locate-outline"
+              size={18}
+              tint={GLASS_INK_MUTED}
+              buttonSize={44}
+              wash="none"
+              accessibilityLabel={`Center map on ${m.displayName}`}
+              onPress={() => handleRowPress(m.deviceId)}
+            />
           </TouchableOpacity>
         ))}
         {membersArray.length === 0 && (
@@ -84,25 +92,12 @@ export function MembersSheet({ visible, onClose }: MembersSheetProps) {
           </View>
         )}
       </View>
-    </GlassSheet>
+    </View>
   );
 }
 
 const styles: Record<string, any> = {
-  headerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: "rgba(255,255,255,0.5)",
-  },
-  sheetTitle: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: GLASS_INK,
-  },
+  container: {},
   list: {
     paddingVertical: 8,
   },
@@ -111,8 +106,6 @@ const styles: Record<string, any> = {
     alignItems: "center",
     paddingHorizontal: 20,
     paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: "rgba(255,255,255,0.4)",
   },
   rowMine: {
     backgroundColor: "rgba(124, 58, 237, 0.10)",
@@ -127,8 +120,6 @@ const styles: Record<string, any> = {
     borderRadius: 18,
     justifyContent: "center",
     alignItems: "center",
-    borderWidth: 2,
-    borderColor: "#FFFFFF",
   },
   avatarText: {
     color: "#FFFFFF",

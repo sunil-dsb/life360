@@ -7,14 +7,16 @@ import { Map, Camera, Marker } from "@maplibre/maplibre-react-native";
 import { APP_CONFIG } from "@/lib/config";
 import { createPlace, deletePlace } from "../services/places";
 import { useLocationStore } from "@/features/locations/store/locationStore";
-import { getCircleId } from "@/lib/db";
+import { getCircleId, getDeviceId } from "@/lib/db";
 
 export default function PlacesScreen() {
   const router = useRouter();
   const [places, setPlaces] = useState<Array<{ id: string; name: string; lat: number; lng: number; radiusMeters: number }>>([]);
   const [placeName, setPlaceName] = useState("");
   const [circleId, setCircleId] = useState<string | null>(null);
+  const [deviceId, setDeviceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const { members } = useLocationStore();
 
@@ -45,6 +47,8 @@ export default function PlacesScreen() {
       const savedCircleId = await getCircleId();
       if (savedCircleId) {
         setCircleId(savedCircleId);
+        const savedDeviceId = await getDeviceId();
+        if (savedDeviceId) setDeviceId(savedDeviceId);
         try {
           const res = await fetch(
             `${APP_CONFIG.apiBase}/api/circles/${savedCircleId}`
@@ -73,21 +77,33 @@ export default function PlacesScreen() {
     if (!placeName.trim()) return;
     if (!circleId) return;
     setLoading(true);
+    setError(null);
 
     const lat = 0;
     const lng = 0;
 
-    const result = await createPlace(circleId, placeName.trim(), lat, lng, 150);
-    if (result) {
-      setPlaces([...places, result]);
-      setPlaceName("");
+    try {
+      const result = await createPlace(circleId, placeName.trim(), lat, lng, 150);
+      if (result) {
+        setPlaces([...places, result]);
+        setPlaceName("");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to save place.");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   }
 
   async function handleDeletePlace(placeId: string) {
-    await deletePlace(placeId);
-    setPlaces(places.filter((p) => p.id !== placeId));
+    setError(null);
+    try {
+      if (!deviceId) return;
+      await deletePlace(placeId, deviceId);
+      setPlaces(places.filter((p) => p.id !== placeId));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to delete place.");
+    }
   }
 
   return (
@@ -139,6 +155,7 @@ export default function PlacesScreen() {
       />
 
       {loading && <Text style={styles.loading}>Saving...</Text>}
+      {error && <Text style={styles.error}>{error}</Text>}
     </View>
   );
 }
@@ -243,5 +260,11 @@ const styles = StyleSheet.create({
     padding: 16,
     color: "#666",
     fontSize: 14,
+  },
+  error: {
+    padding: 16,
+    color: "#dc2626",
+    fontSize: 14,
+    textAlign: "center",
   },
 });

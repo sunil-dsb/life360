@@ -18,6 +18,11 @@ export async function getDatabase() {
         points TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS geocode_cache (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
   }
   return db;
@@ -125,5 +130,32 @@ export async function saveUserCircle(circle: { id: string; name: string; inviteC
   await database.runAsync(
     "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
     [`circle_${circle.id}`, JSON.stringify(circle)]
+  );
+}
+
+const GEOCODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Round coordinates to ~11 m precision so nearby lookups share a cache entry. */
+export function geocodeKey(lat: number, lng: number): string {
+  return `${lat.toFixed(4)},${lng.toFixed(4)}`;
+}
+
+export async function getCachedGeocode(key: string): Promise<string | null> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ key: string; value: string; created_at: number }>(
+    "SELECT value, created_at FROM geocode_cache WHERE key = ?",
+    [key]
+  );
+  const row = result[0];
+  if (!row) return null;
+  if (Date.now() - row.created_at > GEOCODE_TTL_MS) return null;
+  return row.value;
+}
+
+export async function setCachedGeocode(key: string, value: string) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO geocode_cache (key, value, created_at) VALUES (?, ?, ?)",
+    [key, value, Date.now()]
   );
 }

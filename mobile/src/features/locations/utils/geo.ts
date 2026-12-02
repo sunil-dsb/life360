@@ -71,6 +71,74 @@ export function formatHereFor(minutes: number): string {
 }
 
 /**
+ * Duration formatted like the Life360 reference: "7 hrs, 51 mins".
+ * Always shows hours + minutes once an hour has passed.
+ */
+export function formatDuration(minutes: number): string {
+  const m = Math.round(minutes);
+  if (m < 1) return "now";
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem > 0 ? `${h} hrs, ${rem} mins` : `${h} hrs`;
+}
+
+/**
+ * Human-readable status label for a member's presence.
+ */
+export function statusLabel(status: string): string {
+  switch (status) {
+    case "at_place": return "At place";
+    case "moving": return "On the move";
+    case "idle": return "Idle";
+    case "offline": return "Offline";
+    default: return "—";
+  }
+}
+
+/**
+ * Time-of-day "Since X" label from an ISO timestamp, e.g. "Since 9:30 AM".
+ */
+export function sinceLabel(iso: string | null): string {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Place "kind" derived from a place name, used to pick the callout icon.
+ */
+export function placeKindFromName(name: string): string {
+  const n = name.toLowerCase();
+  if (/(home|house|residence|flat|apartment)/.test(n)) return "home";
+  if (/(office|work|job|workplace)/.test(n)) return "work";
+  if (/(school|college|university|academy|tuition)/.test(n)) return "school";
+  if (/(gym|fitness|health|yoga)/.test(n)) return "fitness";
+  if (/(mall|market|shop|store|supermarket)/.test(n)) return "shop";
+  return "place";
+}
+
+/**
+ * Icon name (Ionicons) for a place kind.
+ */
+export function iconForKind(kind: string): string {
+  switch (kind) {
+    case "home": return "home";
+    case "work": return "briefcase";
+    case "school": return "school";
+    case "fitness": return "fitness";
+    case "shop": return "cart";
+    default: return "location";
+  }
+}
+
+/**
  * How many minutes back a point is "here" - within `radiusMeters` of the
  * member's current position counts as still present.
  */

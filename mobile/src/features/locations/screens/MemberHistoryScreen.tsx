@@ -15,9 +15,16 @@ export default function MemberHistoryScreen() {
   useEffect(() => {
     async function loadHistory() {
       if (!deviceId) return;
-      const result = await getDeviceHistory(deviceId as string, 24);
-      setHistory(result || []);
-      setLoading(false);
+      setLoading(true);
+      try {
+        const result = await getDeviceHistory(deviceId as string, 24);
+        setHistory(result || []);
+      } catch (e) {
+        console.error("Failed to load history:", e instanceof Error ? e.message : e);
+        setHistory([]);
+      } finally {
+        setLoading(false);
+      }
     }
     loadHistory();
   }, [deviceId]);

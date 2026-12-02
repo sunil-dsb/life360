@@ -5,7 +5,8 @@ import express from "express";
 import cors from "cors";
 import compression from "compression";
 import { db, devices, circles, circleMembers, places, placeStates, locationHistory } from "./db/client";
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, sql, ne } from "drizzle-orm";
+import { getDevicePresence } from "./presence";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -42,25 +43,40 @@ function broadcastToCircle(circleId: string, data: unknown) {
 
   connections.forEach((res) => {
     try {
+      if (res.writableEnded) {
+        connections.delete(res);
+        return;
+      }
       res.write(payload);
     } catch (err) {
       // Connection likely dead; remove it
       connections.delete(res);
     }
   });
+
+  if (connections.size === 0) {
+    sseConnections.delete(circleId);
+  }
 }
 
 // Heartbeat: send `: ping\n\n` every 25 seconds to all SSE connections
 setInterval(() => {
   const heartbeat = ": ping\n\n";
-  sseConnections.forEach((connections) => {
+  sseConnections.forEach((connections, circleId) => {
     connections.forEach((res) => {
       try {
+        if (res.writableEnded) {
+          connections.delete(res);
+          return;
+        }
         res.write(heartbeat);
       } catch (err) {
         connections.delete(res);
       }
     });
+    if (connections.size === 0) {
+      sseConnections.delete(circleId);
+    }
   });
 }, 25 * 1000);
 
@@ -234,7 +250,7 @@ app.post("/api/circles", async (req, res) => {
       .values({ name, inviteCode, createdBy })
       .returning();
 
-    await db.insert(circleMembers).values({ circleId: circle.id, deviceId: createdBy });
+    await db.insert(circleMembers).values({ circleId: circle.id, deviceId: createdBy, role: "admin" });
 
     return res.status(201).json({ ...circle, members: [{ deviceId: createdBy }] });
   } catch (error) {
@@ -282,10 +298,287 @@ app.post("/api/circles/join", async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Role-based circle management
+// ---------------------------------------------------------------------------
+
+/** Returns true if deviceId is an admin of the circle. */
+async function isCircleAdmin(circleId: string, deviceId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ role: circleMembers.role })
+    .from(circleMembers)
+    .where(
+      and(eq(circleMembers.circleId, circleId), eq(circleMembers.deviceId, deviceId))
+    )
+    .limit(1);
+  return row?.role === "admin";
+}
+
+/** Admin count for a circle (used to guarantee at least one admin remains). */
+async function adminCount(circleId: string): Promise<number> {
+  const rows = await db
+    .select({ role: circleMembers.role })
+    .from(circleMembers)
+    .where(and(eq(circleMembers.circleId, circleId), eq(circleMembers.role, "admin")));
+  return rows.length;
+}
+
+// Rename circle — admin only
+app.patch("/api/circles/:circleId", async (req, res) => {
+  try {
+    const { circleId } = req.params;
+    const { name, deviceId } = req.body;
+
+    if (!name || !deviceId) {
+      return res.status(400).json({ error: "name and deviceId are required" });
+    }
+
+    if (!(await isCircleAdmin(circleId, deviceId))) {
+      return res.status(403).json({ error: "Admin only" });
+    }
+
+    const [updated] = await db
+      .update(circles)
+      .set({ name })
+      .where(eq(circles.id, circleId))
+      .returning();
+
+    if (!updated) {
+      return res.status(404).json({ error: "Circle not found" });
+    }
+
+    broadcastToCircle(circleId, {
+      type: "circle_updated",
+      circleId,
+      name: updated.name,
+    });
+
+    return res.json({ ...updated, callerRole: "admin" });
+  } catch (error) {
+    console.error("Rename circle error:", error);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// Change a member's role — admin only, cannot demote the last admin
+app.post("/api/circles/:circleId/members/:deviceId/role", async (req, res) => {
+  try {
+    const { circleId, deviceId: targetDeviceId } = req.params;
+    const { actorDeviceId, role } = req.body;
+
+    if (!actorDeviceId || !role) {
+      return res.status(400).json({ error: "actorDeviceId and role are required" });
+    }
+    if (role !== "admin" && role !== "member") {
+      return res.status(400).json({ error: "role must be 'admin' or 'member'" });
+    }
+
+    if (!(await isCircleAdmin(circleId, actorDeviceId))) {
+      return res.status(403).json({ error: "Admin only" });
+    }
+
+    const [target] = await db
+      .select({ role: circleMembers.role })
+      .from(circleMembers)
+      .where(
+        and(
+          eq(circleMembers.circleId, circleId),
+          eq(circleMembers.deviceId, targetDeviceId)
+        )
+      )
+      .limit(1);
+
+    if (!target) {
+      return res.status(404).json({ error: "Member not found in circle" });
+    }
+
+    // Cannot demote the last admin.
+    if (role === "member" && target.role === "admin") {
+      const admins = await adminCount(circleId);
+      if (admins <= 1) {
+        return res
+          .status(400)
+          .json({ error: "Cannot demote the last admin" });
+      }
+    }
+
+    await db
+      .update(circleMembers)
+      .set({ role })
+      .where(
+        and(
+          eq(circleMembers.circleId, circleId),
+          eq(circleMembers.deviceId, targetDeviceId)
+        )
+      );
+
+    broadcastToCircle(circleId, {
+      type: "member_updated",
+      circleId,
+      deviceId: targetDeviceId,
+      role,
+    });
+
+    return res.json({ callerRole: "admin" });
+  } catch (error) {
+    console.error("Change role error:", error);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// Remove a member — admin may remove anyone; a member may remove themselves.
+// Cannot remove the last admin.
+app.delete("/api/circles/:circleId/members/:deviceId", async (req, res) => {
+  try {
+    const { circleId, deviceId: targetDeviceId } = req.params;
+    const { actorDeviceId } = req.body;
+
+    if (!actorDeviceId) {
+      return res.status(400).json({ error: "actorDeviceId is required" });
+    }
+
+    const isAdmin = await isCircleAdmin(circleId, actorDeviceId);
+    const isSelf = actorDeviceId === targetDeviceId;
+
+    if (!isAdmin && !isSelf) {
+      return res.status(403).json({ error: "Not allowed" });
+    }
+
+    // Cannot remove the last admin.
+    const [target] = await db
+      .select({ role: circleMembers.role })
+      .from(circleMembers)
+      .where(
+        and(
+          eq(circleMembers.circleId, circleId),
+          eq(circleMembers.deviceId, targetDeviceId)
+        )
+      )
+      .limit(1);
+
+    if (!target) {
+      return res.status(404).json({ error: "Member not found in circle" });
+    }
+
+    if (target.role === "admin" && !isAdmin) {
+      return res.status(403).json({ error: "Only an admin can remove an admin" });
+    }
+
+    if (target.role === "admin") {
+      const admins = await adminCount(circleId);
+      if (admins <= 1) {
+        return res.status(400).json({ error: "Cannot remove the last admin" });
+      }
+    }
+
+    await db
+      .delete(circleMembers)
+      .where(
+        and(
+          eq(circleMembers.circleId, circleId),
+          eq(circleMembers.deviceId, targetDeviceId)
+        )
+      );
+
+    broadcastToCircle(circleId, {
+      type: "member_removed",
+      circleId,
+      deviceId: targetDeviceId,
+    });
+
+    return res.json({ callerRole: isAdmin ? "admin" : null });
+  } catch (error) {
+    console.error("Remove member error:", error);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// Leave a circle — any member can leave (downgrades self). Last admin is auto-promoted.
+app.post("/api/circles/:circleId/leave", async (req, res) => {
+  try {
+    const { circleId } = req.params;
+    const { deviceId } = req.body;
+
+    if (!deviceId) {
+      return res.status(400).json({ error: "deviceId is required" });
+    }
+
+    const [target] = await db
+      .select({ role: circleMembers.role })
+      .from(circleMembers)
+      .where(
+        and(
+          eq(circleMembers.circleId, circleId),
+          eq(circleMembers.deviceId, deviceId)
+        )
+      )
+      .limit(1);
+
+    if (!target) {
+      return res.status(404).json({ error: "Member not found in circle" });
+    }
+
+    // If the leaving member is the last admin, promote someone else first.
+    if (target.role === "admin") {
+      const admins = await adminCount(circleId);
+      if (admins <= 1) {
+        const [successor] = await db
+          .select({ deviceId: circleMembers.deviceId })
+          .from(circleMembers)
+          .where(
+            and(
+              eq(circleMembers.circleId, circleId),
+              ne(circleMembers.deviceId, deviceId)
+            )
+          )
+          .limit(1);
+        if (successor) {
+          await db
+            .update(circleMembers)
+            .set({ role: "admin" })
+            .where(
+              and(
+                eq(circleMembers.circleId, circleId),
+                eq(circleMembers.deviceId, successor.deviceId)
+              )
+            );
+          broadcastToCircle(circleId, {
+            type: "member_updated",
+            circleId,
+            deviceId: successor.deviceId,
+            role: "admin",
+          });
+        }
+      }
+    }
+
+    await db
+      .delete(circleMembers)
+      .where(
+        and(
+          eq(circleMembers.circleId, circleId),
+          eq(circleMembers.deviceId, deviceId)
+        )
+      );
+
+    broadcastToCircle(circleId, {
+      type: "member_removed",
+      circleId,
+      deviceId,
+    });
+
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error("Leave circle error:", error);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 // Get circle details with members and places
 app.get("/api/circles/:circleId", async (req, res) => {
   try {
     const { circleId } = req.params;
+    const { deviceId: callerDeviceId } = req.query;
 
     const [circle] = await db.select().from(circles).where(eq(circles.id, circleId)).limit(1);
     if (!circle) {
@@ -295,6 +588,7 @@ app.get("/api/circles/:circleId", async (req, res) => {
     const members = await db
       .select({
         deviceId: circleMembers.deviceId,
+        role: circleMembers.role,
         joinedAt: circleMembers.joinedAt,
         displayName: devices.displayName,
         lastLat: devices.lastLat,
@@ -309,7 +603,22 @@ app.get("/api/circles/:circleId", async (req, res) => {
 
     const circlePlaces = await db.select().from(places).where(eq(places.circleId, circleId));
 
-    return res.json({ ...circle, members, places: circlePlaces });
+    const response: any = { ...circle, members, places: circlePlaces };
+    if (callerDeviceId) {
+      const [caller] = await db
+        .select({ role: circleMembers.role })
+        .from(circleMembers)
+        .where(
+          and(
+            eq(circleMembers.circleId, circleId),
+            eq(circleMembers.deviceId, String(callerDeviceId))
+          )
+        )
+        .limit(1);
+      response.callerRole = caller?.role ?? null;
+    }
+
+    return res.json(response);
   } catch (error) {
     console.error("Get circle error:", error);
     return res.status(500).json({ error: "Internal server error" });
@@ -354,6 +663,21 @@ app.post("/api/circles/:circleId/places", async (req, res) => {
 app.delete("/api/places/:placeId", async (req, res) => {
   try {
     const { placeId } = req.params;
+    const { deviceId: actorDeviceId } = req.body;
+
+    if (!actorDeviceId) {
+      return res.status(400).json({ error: "deviceId is required" });
+    }
+
+    const [place] = await db.select().from(places).where(eq(places.id, placeId)).limit(1);
+    if (!place) {
+      return res.status(404).json({ error: "Place not found" });
+    }
+
+    // Only a circle admin may delete a place (place creator is not tracked in MVP).
+    if (!(await isCircleAdmin(place.circleId, actorDeviceId))) {
+      return res.status(403).json({ error: "Admin only" });
+    }
 
     await db.delete(placeStates).where(eq(placeStates.placeId, placeId));
 
@@ -362,6 +686,12 @@ app.delete("/api/places/:placeId", async (req, res) => {
     if (!deleted) {
       return res.status(404).json({ error: "Place not found" });
     }
+
+    broadcastToCircle(place.circleId, {
+      type: "place_removed",
+      circleId: place.circleId,
+      placeId,
+    });
 
     return res.json({ message: "Place deleted" });
   } catch (error) {
@@ -396,9 +726,14 @@ app.post("/api/locations/batch", async (req, res) => {
       return res.status(400).json({ error: "deviceId and points array are required" });
     }
 
-    // 1. Bulk-insert points into locationHistory
+    // 1. Bulk-insert points into locationHistory (order by recordedAt so the
+    //    "latest" below is truly the newest point, not the last array item).
+    const ordered = [...points].sort(
+      (a, b) =>
+        new Date(a.recordedAt ?? 0).getTime() - new Date(b.recordedAt ?? 0).getTime()
+    );
     await db.insert(locationHistory).values(
-      points.map((p) => ({
+      ordered.map((p) => ({
         deviceId,
         lat: p.lat,
         lng: p.lng,
@@ -407,8 +742,9 @@ app.post("/api/locations/batch", async (req, res) => {
       }))
     );
 
-    // 2. Update devices with the latest point
-    const latest = points[points.length - 1];
+    // 2. Update devices with the newest point; lastSeenAt reflects when it was
+    //    actually recorded, not when the batch arrived.
+    const latest = ordered[ordered.length - 1];
     await db
       .update(devices)
       .set({
@@ -416,7 +752,7 @@ app.post("/api/locations/batch", async (req, res) => {
         lastLng: latest.lng,
         batteryLevel: latest.batteryLevel ?? null,
         isCharging: latest.isCharging ?? false,
-        lastSeenAt: new Date(),
+        lastSeenAt: latest.recordedAt ? new Date(latest.recordedAt) : new Date(),
       })
       .where(eq(devices.id, deviceId));
 
@@ -524,6 +860,33 @@ app.post("/api/locations/batch", async (req, res) => {
       .where(eq(devices.id, deviceId))
       .limit(1);
 
+    // Which saved place (if any) the member is currently inside.
+    let pinPlaceId: string | null = null;
+    let pinPlaceName: string | null = null;
+    let pinDistanceMeters: number | null = null;
+    if (latest && userPlaces.length > 0) {
+      const latestLat = Number(latest.lat);
+      const latestLng = Number(latest.lng);
+      if (Number.isFinite(latestLat) && Number.isFinite(latestLng)) {
+        let nearest: { placeId: string; name: string; d: number; rad: number } | null = null;
+        for (const p of userPlaces) {
+          const plat = Number(p.lat);
+          const plng = Number(p.lng);
+          if (!Number.isFinite(plat) || !Number.isFinite(plng)) continue;
+          const d = haversineMeters(latestLat, latestLng, plat, plng);
+          const rad = Number(p.radiusMeters) ?? 150;
+          if (d <= rad && (!nearest || d < nearest.d)) {
+            nearest = { placeId: p.placeId, name: p.name, d, rad };
+          }
+        }
+        if (nearest) {
+          pinPlaceId = nearest.placeId;
+          pinPlaceName = nearest.name;
+          pinDistanceMeters = Math.round(nearest.d);
+        }
+      }
+    }
+
     const pinPayload = {
       type: "location_update",
       deviceId,
@@ -532,7 +895,10 @@ app.post("/api/locations/batch", async (req, res) => {
       lng: latest.lng,
       batteryLevel: latest.batteryLevel,
       isCharging: latest.isCharging,
-      lastSeenAt: new Date(),
+      lastSeenAt: latest.recordedAt ? new Date(latest.recordedAt) : new Date(),
+      placeId: pinPlaceId,
+      placeName: pinPlaceName,
+      distanceMeters: pinDistanceMeters,
     };
 
     userCircles.forEach((c) => {
@@ -570,6 +936,22 @@ app.get("/api/devices/:deviceId/history", async (req, res) => {
     return res.json(history);
   } catch (error) {
     console.error("History error:", error);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ============================================================
+// Device Presence — "Here for", place match, status
+// ============================================================
+app.get("/api/devices/:deviceId/presence", async (req, res) => {
+  try {
+    const { deviceId } = req.params;
+    const hours = parseInt(req.query.hours as string) || 48;
+
+    const presence = await getDevicePresence(deviceId, hours);
+    return res.json(presence);
+  } catch (error) {
+    console.error("Presence error:", error);
     return res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -653,19 +1035,47 @@ app.get("/stream/circles/:circleId", (req, res) => {
   res.setHeader("X-Accel-Buffering", "no");
 
   // Initial connection message
-  res.write(": connected\n\n");
+  try {
+    res.write(": connected\n\n");
+  } catch {
+    // Client already gone; don't register a dead connection.
+    return;
+  }
 
   addSseConnection(circleId, res as http.ServerResponse);
 
-  req.on("close", () => {
+  const cleanup = () => {
     removeSseConnection(circleId, res as http.ServerResponse);
-  });
+  };
 
-  req.on("error", () => {
-    removeSseConnection(circleId, res as http.ServerResponse);
-  });
+  req.on("close", cleanup);
+  req.on("error", cleanup);
+  res.on("error", cleanup);
+  res.on("close", cleanup);
 });
 
-app.listen(PORT, () => {
-  console.log(`Life360 backend listening on port ${PORT}`);
+// ---------------------------------------------------------------------------
+// Backfill: promote existing circle creators to admin (one-time migration).
+// Safe to re-run; only flips rows that are still 'member' and are the creator.
+// ---------------------------------------------------------------------------
+async function backfillAdmins() {
+  try {
+    const result = await db.execute(sql`
+      UPDATE circle_members cm
+      SET role = 'admin'
+      FROM circles c
+      WHERE cm.circle_id = c.id
+        AND cm.device_id = c.created_by
+        AND cm.role IS DISTINCT FROM 'admin'
+    `);
+    console.log(`Backfilled admins: ${result.rowCount ?? 0} rows`);
+  } catch (error) {
+    console.error("Admin backfill skipped:", error);
+  }
+}
+
+backfillAdmins().then(() => {
+  app.listen(PORT, () => {
+    console.log(`Life360 backend listening on port ${PORT}`);
+  });
 });

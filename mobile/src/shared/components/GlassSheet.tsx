@@ -1,8 +1,10 @@
 import { StyleSheet, TouchableWithoutFeedback, View, ViewProps } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import React, { useCallback, useEffect, useState } from "react";
 
 import { glassSheet } from "@/shared/theme/glass";
+import { GlassSurface } from "./GlassSurface";
 
 type GlassSheetProps = ViewProps & {
   visible: boolean;
@@ -11,9 +13,10 @@ type GlassSheetProps = ViewProps & {
 };
 
 export function GlassSheet({ visible, onClose, children, ...props }: GlassSheetProps) {
+  const insets = useSafeAreaInsets();
   const [shouldRender, setShouldRender] = useState(visible);
 
-  // Defer unmount so the exit styles can apply for one render cycle.
+  // Keep mounted while closing so the exit pass renders once.
   useEffect(() => {
     const id = setTimeout(() => {
       setShouldRender(visible);
@@ -23,30 +26,26 @@ export function GlassSheet({ visible, onClose, children, ...props }: GlassSheetP
 
   const handleBackdrop = useCallback(() => onClose(), [onClose]);
 
-  const opacity = visible ? 1 : 0;
-  const translateY = visible ? 0 : 100;
-
   if (!shouldRender) {
     return null;
   }
 
   return (
     <>
+      {/* Backdrop: dims the map and closes the sheet on tap-outside. */}
       <TouchableWithoutFeedback onPress={handleBackdrop}>
-        <View
-          style={[
-            styles.backdrop,
-            { backgroundColor: "rgba(0, 0, 0, 0.32)", opacity },
-          ]}
-        />
+        <View style={styles.backdrop} />
       </TouchableWithoutFeedback>
 
-      <View style={[styles.wrapper, { transform: [{ translateY }] }]}>
+      {/* True overlay: absolute-fill, pinned to the bottom edge. */}
+      <View style={[styles.wrapper, ...(props.style ? [props.style] : [])]}>
         <StatusBar style="auto" />
         <View style={styles.safeArea}>
-          <View style={[glassSheet(), styles.card, ...(props.style ? [props.style] : [])]}>
+          <GlassSurface
+            style={[glassSheet(), styles.card, { paddingBottom: insets.bottom }]}
+          >
             {children}
-          </View>
+          </GlassSurface>
         </View>
       </View>
     </>
@@ -56,18 +55,21 @@ export function GlassSheet({ visible, onClose, children, ...props }: GlassSheetP
 const styles = StyleSheet.create({
   backdrop: {
     ...StyleSheet.absoluteFill,
+    backgroundColor: "rgba(0, 0, 0, 0.32)",
   },
   wrapper: {
-    flex: 1,
+    ...StyleSheet.absoluteFill,
     justifyContent: "flex-end",
+    pointerEvents: "box-none",
   },
   safeArea: {
     flex: 1,
+    justifyContent: "flex-end",
     backgroundColor: "transparent",
+    pointerEvents: "box-none",
   },
   card: {
-    ...glassSheet(),
     width: "100%",
-    maxHeight: "90%",
+    maxHeight: "88%",
   },
 });

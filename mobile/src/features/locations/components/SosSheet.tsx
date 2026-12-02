@@ -2,19 +2,17 @@ import { Text, TouchableOpacity, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React from "react";
 
-import { GlassSheet } from "@/shared/components/GlassSheet";
 import { GLASS_PURPLE, GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
 import { sendSOS } from "@/features/locations/services/locations";
 import { getDeviceId, getCircleId } from "@/lib/db";
 
 type SosSheetProps = {
-  visible: boolean;
   onClose: () => void;
   lat: number;
   lng: number;
 };
 
-export function SosSheet({ visible, onClose, lat, lng }: SosSheetProps) {
+export function SosSheet({ onClose, lat, lng }: SosSheetProps) {
   const [state, setState] = React.useState<"confirm" | "sending" | "success">("confirm");
   const [error, setError] = React.useState<string | null>(null);
 
@@ -44,17 +42,24 @@ export function SosSheet({ visible, onClose, lat, lng }: SosSheetProps) {
   }, [state, onClose]);
 
   return (
-    <GlassSheet visible={visible} onClose={handleDismiss}>
+    <View style={styles.container}>
+      <View style={styles.headerRow}>
+        <Ionicons name="alert-circle-outline" size={22} color="#EF4444" />
+        <Text style={styles.sheetTitle}>Send SOS</Text>
+        <TouchableOpacity style={styles.closeWrap} onPress={onClose}>
+          <Ionicons name="close-outline" size={20} color={GLASS_INK} />
+        </TouchableOpacity>
+      </View>
+
       {state === "confirm" && (
         <View style={styles.card}>
-          <Ionicons name="alert-circle-outline" size={40} color="#EF4444" />
           <Text style={styles.title}>Send SOS to your Circle?</Text>
           <Text style={styles.subtitle}>
             Your Circle members will be notified with your current location.
           </Text>
           <View style={styles.actions}>
             <TouchableOpacity
-              style={[styles.cancel, { borderColor: "rgba(0,0,0,0.15)" }]}
+              style={styles.cancel}
               onPress={onClose}
             >
               <Text style={styles.cancelText}>Cancel</Text>
@@ -87,11 +92,28 @@ export function SosSheet({ visible, onClose, lat, lng }: SosSheetProps) {
           </TouchableOpacity>
         </View>
       )}
-    </GlassSheet>
+    </View>
   );
 }
 
 const styles: Record<string, any> = {
+  container: {
+  },
+  headerRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+  },
+  closeWrap: {
+    padding: 4,
+  },
+  sheetTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: GLASS_INK,
+  },
   card: {
     alignItems: "center",
     paddingHorizontal: 24,
@@ -124,7 +146,6 @@ const styles: Record<string, any> = {
     alignItems: "center",
     paddingVertical: 10,
     borderRadius: 10,
-    borderWidth: 1,
   },
   cancelText: {
     fontSize: 15,
@@ -157,8 +178,6 @@ const styles: Record<string, any> = {
     paddingVertical: 10,
     borderRadius: 10,
     backgroundColor: "rgba(16, 185, 129, 0.10)",
-    borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.30)",
   },
   doneText: {
     fontSize: 15,

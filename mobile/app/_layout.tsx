@@ -14,14 +14,19 @@ export default function RootLayout() {
 
   useEffect(() => {
     async function checkOnboarding() {
-      const [deviceId, displayName] = await Promise.all([
-        getDeviceId(),
-        getDisplayName(),
-      ]);
-      if (deviceId && displayName) {
-        setShowOnboarding(false);
+      try {
+        const [deviceId, displayName] = await Promise.all([
+          getDeviceId(),
+          getDisplayName(),
+        ]);
+        if (deviceId && displayName) {
+          setShowOnboarding(false);
+        }
+      } catch (e) {
+        console.warn("Onboarding check failed:", e instanceof Error ? e.message : e);
+      } finally {
+        setIsLoading(false);
       }
-      setIsLoading(false);
     }
     checkOnboarding();
   }, []);

@@ -1,0 +1,195 @@
+import { Platform, StyleSheet, Text, TextInput, TextInputProps, View, ViewProps } from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
+import React, { useCallback, useMemo, useState } from "react";
+
+import {
+  GLASS_INK,
+  GLASS_INK_MUTED,
+  GLASS_PURPLE,
+  GLASS_RED,
+  GLASS_RADIUS_MD,
+  glassShadow,
+} from "@/shared/theme/glass";
+
+type GlassTextFieldProps = ViewProps & TextInputProps & {
+  /** Optional label shown above the field. Defaults to `placeholder` when omitted. */
+  label?: string;
+  /** Leading icon shown inside the field. */
+  icon?: keyof typeof Ionicons.glyphMap;
+  /** Error message. When set, the field renders with the danger wash and the text appears below. */
+  error?: string;
+  /** Optional helper text shown below the field (replaced by error when an error is present). */
+  helper?: string;
+  /** Size of the leading icon. Defaults to 20. */
+  iconSize?: number;
+  /** Override the field's background color. */
+  backgroundColor?: string;
+  /** Fills the width of the container. */
+  fullWidth?: boolean;
+};
+
+export function GlassTextField({
+  label,
+  icon,
+  error,
+  helper,
+  iconSize = 20,
+  backgroundColor,
+  fullWidth = true,
+  style,
+  value,
+  onChangeText,
+  onSubmitEditing,
+  returnKeyType,
+  autoCapitalize,
+  keyboardType,
+  maxLength,
+  editable = true,
+  ...props
+}: GlassTextFieldProps) {
+  const [focused, setFocused] = useState(false);
+
+  const hasError = !!error;
+  const labelText = label ?? props.placeholder;
+
+  const containerStyle = useMemo(
+    () => [
+      styles.container,
+      fullWidth && { width: "100%" },
+      ...(style ? [style] : []),
+    ],
+    [fullWidth, style],
+  );
+
+  const wash = useMemo(() => {
+    if (hasError) return "rgba(239, 68, 68, 0.10)";
+    if (focused) return "rgba(124, 58, 237, 0.16)";
+    return backgroundColor ?? "rgba(255, 255, 255, 0.90)";
+  }, [hasError, focused, backgroundColor]);
+
+  const inputStyle = useMemo(() => [
+    styles.input,
+    focused && { color: GLASS_INK },
+  ], [focused]);
+
+  const handleFocusIn = useCallback(() => setFocused(true), []);
+  const handleFocusOut = useCallback(() => setFocused(false), []);
+
+  return (
+    <View style={containerStyle}>
+      {labelText && (
+        <Text style={[styles.label, focused && styles.labelFocused, hasError && styles.labelError]}>
+          {labelText}
+        </Text>
+      )}
+      <View
+        style={[
+          styles.field,
+          {
+            ...glassShadow(focused ? 6 : 4),
+            backgroundColor: wash,
+          },
+        ]}
+        accessibilityRole="textbox"
+        accessibilityState={{ disabled: !editable }}
+      >
+        <View style={styles.row}>
+          {icon && (
+            <Ionicons
+              name={icon}
+              size={iconSize}
+              color={focused ? GLASS_PURPLE : GLASS_INK_MUTED}
+              style={styles.icon}
+            />
+          )}
+          <TextInput
+            style={inputStyle}
+            value={value ?? ""}
+            onChangeText={onChangeText}
+            onFocus={handleFocusIn}
+            onBlur={handleFocusOut}
+            onSubmitEditing={onSubmitEditing}
+            returnKeyType={returnKeyType}
+            autoCapitalize={autoCapitalize}
+            keyboardType={keyboardType}
+            maxLength={maxLength}
+            editable={editable}
+            selectTextOnFocus={false}
+            placeholderTextColor={GLASS_INK_MUTED}
+            {...(Platform.OS === "web" || Platform.OS === "ios"
+              ? { autoCorrect: false }
+              : {})}
+            {...props}
+          />
+        </View>
+      </View>
+      {hasError ? (
+        <Text style={[styles.helper, styles.helperError]}>{error}</Text>
+      ) : helper ? (
+        <Text style={styles.helper}>{helper}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+GlassTextField.displayName = "GlassTextField";
+
+// Exported for reuse in unit tests / snapshot testing.
+export const glassTextFieldTestID = "glass-text-field";
+
+const styles = StyleSheet.create({
+  container: {
+    width: "100%",
+  },
+  label: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+    marginBottom: 6,
+    marginLeft: 2,
+    letterSpacing: 0.2,
+  },
+  labelFocused: {
+    color: GLASS_PURPLE,
+  },
+  labelError: {
+    color: GLASS_RED,
+  },
+  field: {
+    width: "100%",
+    height: 56,
+    flexDirection: "row",
+    alignItems: "center",
+    overflow: "hidden",
+    borderRadius: GLASS_RADIUS_MD,
+  },
+  row: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 14,
+  },
+  icon: {
+    marginRight: 10,
+  },
+  input: {
+    flex: 1,
+    fontSize: 16,
+    color: GLASS_INK,
+    paddingVertical: 0,
+    paddingHorizontal: 0,
+    height: undefined,
+    textAlignVertical: "center",
+  },
+  helper: {
+    fontSize: 12,
+    color: GLASS_INK_MUTED,
+    marginTop: 4,
+    marginLeft: 2,
+    lineHeight: 16,
+  },
+  helperError: {
+    color: GLASS_RED,
+    fontWeight: "600",
+  },
+});

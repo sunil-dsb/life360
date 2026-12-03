@@ -26,6 +26,13 @@ export async function getDevicePresence(deviceId: string, hours = 48) {
   return res.json();
 }
 
+export async function getCirclePresence(circleId: string, hours = 48) {
+  const res = await fetch(
+    `${API_BASE}/api/circles/${circleId}/presence?hours=${hours}`
+  );
+  return res.json();
+}
+
 export async function sendSOS(
   deviceId: string,
   circleId: string,

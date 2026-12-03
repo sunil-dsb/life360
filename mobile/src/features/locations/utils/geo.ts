@@ -77,10 +77,12 @@ export function formatHereFor(minutes: number): string {
 export function formatDuration(minutes: number): string {
   const m = Math.round(minutes);
   if (m < 1) return "now";
-  if (m < 60) return `${m} min`;
+  if (m < 60) return `${m} min${m === 1 ? "" : "s"}`;
   const h = Math.floor(m / 60);
   const rem = m % 60;
-  return rem > 0 ? `${h} hrs, ${rem} mins` : `${h} hrs`;
+  const hours = `${h} hr${h === 1 ? "" : "s"}`;
+  if (rem === 0) return hours;
+  return `${hours}, ${rem} min${rem === 1 ? "" : "s"}`;
 }
 
 /**

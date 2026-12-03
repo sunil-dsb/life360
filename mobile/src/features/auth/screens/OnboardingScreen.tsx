@@ -1,23 +1,38 @@
 import { useRouter } from "expo-router";
-import { useEffect, useState } from "react";
-import { Button, StyleSheet, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Ionicons from "@expo/vector-icons/Ionicons";
+import { useState } from "react";
 
 import {
-  setDeviceId,
   setDisplayName,
   setCircleId,
   saveUserCircle,
   getDeviceId,
-  getDisplayName,
 } from "@/lib/db";
 import { APP_CONFIG } from "@/lib/config";
 import { registerDevice, createCircle, joinCircle } from "../services/auth";
+
+import {
+  GlassButton,
+  GlassTextField,
+  SolidSurface,
+} from "@/shared/components";
+import {
+  GLASS_INK,
+  GLASS_INK_MUTED,
+  GLASS_PURPLE,
+  GLASS_RED,
+  GLASS_RADIUS_MD,
+} from "@/shared/theme/glass";
+import { BrandMark } from "../components/BrandMark";
 
 type Step = "name" | "create-circle" | "join-circle";
 
 export default function OnboardingScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [step, setStep] = useState<Step>("name");
   const [displayName, setDisplayNameText] = useState("");
   const [circleName, setCircleName] = useState("");
@@ -25,39 +40,7 @@ export default function OnboardingScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  function generateUUID(): string {
-    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(
-      /[xy]/g,
-      (c) => {
-        const r = (Math.random() * 16) | 0;
-        const v = c === "x" ? r : (r & 0x3) | 0x8;
-        return v.toString(16);
-      }
-    );
-  }
-
-  useEffect(() => {
-    async function ensureIdentity() {
-      try {
-        const [deviceId, savedName] = await Promise.all([
-          getDeviceId(),
-          getDisplayName(),
-        ]);
-        if (deviceId && savedName) {
-          router.replace("/map");
-          return;
-        }
-        if (!deviceId) {
-          const newId = generateUUID();
-          await setDeviceId(newId);
-        }
-        if (savedName) setDisplayNameText(savedName);
-      } catch (e) {
-        console.warn("Ensure identity failed:", e instanceof Error ? e.message : e);
-      }
-    }
-    void ensureIdentity();
-  }, [router]);
+  const isJoinStep = step === "join-circle";
 
   async function handleSaveName() {
     if (!displayName.trim()) {
@@ -70,7 +53,6 @@ export default function OnboardingScreen() {
       const deviceId = await getDeviceId();
       if (!deviceId) throw new Error("Missing device identity.");
       await registerDevice(deviceId, displayName.trim());
-      // Persist locally only after the server accepted the registration
       await setDisplayName(displayName.trim());
       setStep("create-circle");
     } catch (err: any) {
@@ -149,104 +131,163 @@ export default function OnboardingScreen() {
     }
   }
 
-  const isJoinStep = step === "join-circle";
+  const topPadding = Math.max(insets.top, 24);
 
   return (
     <View style={styles.container}>
-      <StatusBar style="auto" />
-      <Text style={styles.title}>Life360</Text>
+      <StatusBar style="dark" />
+      <View style={[styles.content, { paddingTop: topPadding }]}>
+        {/* Single subtle top glow */}
+        <View style={styles.topGlow} />
 
-      {step === "name" ? (
-        <>
-          <Text style={styles.subtitle}>
-            What should we call you on the map?
-          </Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Display name"
-            value={displayName}
-            onChangeText={setDisplayNameText}
-            autoCapitalize="words"
-            autoFocus
-          />
-          <Button
-            title={loading ? "Saving…" : "Continue"}
-            onPress={handleSaveName}
-            disabled={loading || !displayName.trim()}
-          />
-        </>
-      ) : (
-        <>
-          <Text style={styles.subtitle}>
-            {isJoinStep ? "Join a circle with an invite code." : "Create or join a circle."}
-          </Text>
+        <BrandMark compact />
 
-          <View style={styles.segmented}>
-            <Button
-              title="Create"
-              color="#666"
-              onPress={() => {
-                setStep("create-circle");
-                setError("");
-              }}
-            />
-            <Button
-              title="Join"
-              color="#666"
-              onPress={() => {
-                setStep("join-circle");
-                setError("");
-              }}
-            />
+        <Text style={styles.stepText}>Step 1 of 2</Text>
+
+        {/* Card: solid white surface with shadow */}
+        <SolidSurface style={styles.card} washColor="#FFFFFF">
+          <View style={styles.cardContent}>
+            {step === "name" ? (
+              <>
+                <View style={styles.iconChip}>
+                  <Ionicons name="person-outline" size={22} color={GLASS_PURPLE} />
+                </View>
+                <Text style={styles.title}>
+                  What should we call you on the map?
+                </Text>
+                <GlassTextField
+                  label="Display name"
+                  icon="person-outline"
+                  placeholder="Your name"
+                  value={displayName}
+                  onChangeText={setDisplayNameText}
+                  autoCapitalize="words"
+                  autoFocus
+                  returnKeyType="done"
+                  onSubmitEditing={handleSaveName}
+                  maxLength={50}
+                />
+                <GlassButton
+                  variant="primary"
+                  loading={loading}
+                  disabled={loading || !displayName.trim()}
+                  onPress={handleSaveName}
+                  fullWidth
+                >
+                  {loading ? "Saving…" : "Continue"}
+                </GlassButton>
+              </>
+            ) : (
+              <>
+                <Text style={styles.title}>
+                  {isJoinStep
+                    ? "Join a circle with an invite code."
+                    : "Create or join a circle."}
+                </Text>
+
+                <View style={styles.segmented}>
+                  <GlassButton
+                    variant={step === "create-circle" ? "primary" : "secondary"}
+                    onPress={() => {
+                      setStep("create-circle");
+                      setError("");
+                    }}
+                    disabled={loading}
+                    fullWidth
+                  >
+                    Create
+                  </GlassButton>
+                  <GlassButton
+                    variant={step === "join-circle" ? "primary" : "secondary"}
+                    onPress={() => {
+                      setStep("join-circle");
+                      setError("");
+                    }}
+                    disabled={loading}
+                    fullWidth
+                  >
+                    Join
+                  </GlassButton>
+                </View>
+
+                {isJoinStep ? (
+                  <>
+                    <GlassTextField
+                      label="Invite code"
+                      icon="key-outline"
+                      placeholder="6-char invite code"
+                      value={inviteCode}
+                      onChangeText={setInviteCode}
+                      autoCapitalize="characters"
+                      maxLength={6}
+                      returnKeyType="done"
+                      onSubmitEditing={handleJoinCircle}
+                      helper="Ask a circle admin for their 6-character invite code."
+                    />
+                    <GlassButton
+                      variant="primary"
+                      loading={loading}
+                      disabled={loading || inviteCode.length !== 6}
+                      onPress={handleJoinCircle}
+                      fullWidth
+                    >
+                      {loading ? "Joining…" : "Join circle"}
+                    </GlassButton>
+                  </>
+                ) : (
+                  <>
+                    <GlassTextField
+                      label="Circle name"
+                      icon="people-outline"
+                      placeholder="Circle name"
+                      value={circleName}
+                      onChangeText={setCircleName}
+                      autoCapitalize="words"
+                      returnKeyType="done"
+                      onSubmitEditing={handleCreateCircle}
+                      helper="This is the name your family sees on the map."
+                    />
+                    <GlassButton
+                      variant="primary"
+                      loading={loading}
+                      disabled={loading || !circleName.trim()}
+                      onPress={handleCreateCircle}
+                      fullWidth
+                    >
+                      {loading ? "Creating…" : "Create circle"}
+                    </GlassButton>
+                  </>
+                )}
+              </>
+            )}
+
+            {/* Error slot — always reserved */}
+            {error && (
+              <View style={styles.errorBanner}>
+                <View style={styles.errorBannerIcon}>
+                  <Ionicons name="alert-circle-outline" size={16} color={GLASS_RED} />
+                </View>
+                <Text style={styles.errorBannerText}>{error}</Text>
+              </View>
+            )}
           </View>
+        </SolidSurface>
 
-          {isJoinStep ? (
-            <>
-              <TextInput
-                style={styles.input}
-                placeholder="6-char invite code"
-                value={inviteCode}
-                onChangeText={setInviteCode}
-                autoCapitalize="characters"
-                maxLength={6}
-              />
-              <Button
-                title={loading ? "Joining…" : "Join circle"}
-                onPress={handleJoinCircle}
-                disabled={loading || inviteCode.length !== 6}
-              />
-            </>
-          ) : (
-            <>
-              <TextInput
-                style={styles.input}
-                placeholder="Circle name"
-                value={circleName}
-                onChangeText={setCircleName}
-                autoCapitalize="words"
-              />
-              <Button
-                title={loading ? "Creating…" : "Create circle"}
-                onPress={handleCreateCircle}
-                disabled={loading || !circleName.trim()}
-              />
-            </>
-          )}
-        </>
-      )}
+        {step !== "name" && (
+          <TouchableOpacity
+            style={styles.backRow}
+            onPress={() => {
+              setStep("name");
+              setError("");
+            }}
+          >
+            <Ionicons name="chevron-back-outline" size={20} color={GLASS_INK_MUTED} />
+            <Text style={styles.backText}>Change name</Text>
+          </TouchableOpacity>
+        )}
 
-      {error && <Text style={styles.error}>{error}</Text>}
-
-      {step !== "name" && (
-        <Button
-          title="Use a different name"
-          color="#666"
-          onPress={() => {
-            setStep("name");
-            setError("");
-          }}
-        />
-      )}
+        <View style={styles.spacer} />
+      </View>
     </View>
   );
 }
@@ -254,47 +295,95 @@ export default function OnboardingScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    justifyContent: "center",
+    backgroundColor: "#FFFFFF",
+  },
+  content: {
+    flex: 1,
     alignItems: "center",
-    padding: 24,
-    backgroundColor: "#fff",
+    paddingHorizontal: 24,
+    paddingBottom: 24,
   },
-  title: {
-    fontSize: 32,
-    fontWeight: "bold",
-    marginBottom: 8,
+  topGlow: {
+    position: "absolute",
+    top: -80,
+    left: -60,
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    backgroundColor: "rgba(124, 58, 237, 0.06)",
   },
-  subtitle: {
-    fontSize: 16,
-    color: "#666",
-    marginBottom: 24,
+  stepText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+    letterSpacing: 1,
+    marginTop: 8,
+    marginBottom: 16,
     textAlign: "center",
   },
-  input: {
+  card: {
     width: "100%",
-    height: 50,
-    borderColor: "#ddd",
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 12,
+    maxWidth: 400,
     marginBottom: 12,
-    fontSize: 16,
+  },
+  cardContent: {
+    padding: 24,
+    alignItems: "center",
+  },
+  iconChip: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "rgba(124, 58, 237, 0.12)",
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 16,
+  },
+  title: {
+    fontSize: 19,
+    fontWeight: "600",
+    color: GLASS_INK,
+    textAlign: "center",
+    marginBottom: 16,
+    lineHeight: 24,
   },
   segmented: {
     flexDirection: "row",
-    gap: 12,
-    marginBottom: 16,
+    gap: 8,
+    width: "100%",
+    marginBottom: 20,
+  },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(239, 68, 68, 0.08)",
+    borderRadius: GLASS_RADIUS_MD,
+    padding: 12,
+    marginTop: 12,
     width: "100%",
   },
-  error: {
-    color: "#dc2626",
-    fontSize: 14,
-    marginBottom: 12,
-    textAlign: "center",
+  errorBannerIcon: {
+    marginRight: 8,
   },
-  loading: {
-    marginTop: 12,
+  errorBannerText: {
+    fontSize: 13,
+    color: GLASS_RED,
+    fontWeight: "600",
+    flex: 1,
+    lineHeight: 18,
+  },
+  backRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 16,
+  },
+  backText: {
     fontSize: 14,
-    color: "#666",
+    color: GLASS_INK_MUTED,
+    fontWeight: "500",
+  },
+  spacer: {
+    height: 40,
   },
 });

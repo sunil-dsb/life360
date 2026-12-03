@@ -1,16 +1,30 @@
 import { useRouter } from "expo-router";
 import { useState, useEffect, useCallback } from "react";
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, FlatList, Alert, Platform } from "react-native";
-import { StatusBar } from "expo-status-bar";
+import {
+  StyleSheet,
+  Text,
+  View,
+  FlatList,
+  Platform,
+  StatusBar,
+} from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import * as Clipboard from "expo-clipboard";
 
 import {
+  GlassDialog,
   GlassPill,
   GlassSheet,
+  SolidSurface,
+  GlassTextField,
+  GlassButton,
+  GlassIconButton,
 } from "@/shared/components";
 import {
   GLASS_INK,
   GLASS_PURPLE,
+  GLASS_RED,
+  GLASS_RADIUS_MD,
 } from "@/shared/theme/glass";
 import {
   getCircle,
@@ -76,31 +90,40 @@ function MemberRow({
       </View>
       <View style={styles.memberActions}>
         {isAdmin && item.role === "admin" && memberCount > 1 && (
-          <TouchableOpacity
-            style={styles.adminToggle}
+          <GlassButton
+            variant="secondary"
             onPress={() => onToggleRole(item)}
             disabled={saving}
+            fullWidth
+            height={32}
+            radius={6}
           >
-            <Text style={styles.adminToggleText}>Member</Text>
-          </TouchableOpacity>
+            Member
+          </GlassButton>
         )}
         {isAdmin && item.role === "member" && (
-          <TouchableOpacity
-            style={styles.adminToggle}
+          <GlassButton
+            variant="secondary"
             onPress={() => onToggleRole(item)}
             disabled={saving}
+            fullWidth
+            height={32}
+            radius={6}
           >
-            <Text style={styles.adminToggleText}>Admin</Text>
-          </TouchableOpacity>
+            Admin
+          </GlassButton>
         )}
         {(isAdmin || item.deviceId === deviceId) && (
-          <TouchableOpacity
-            style={styles.removeButton}
-            onPress={() => onRemove(item)}
+          <GlassIconButton
+            icon="trash-outline"
+            size={18}
+            tint={GLASS_RED}
+            wash="none"
+            buttonSize={36}
+            accessibilityLabel={`Remove ${item.displayName ?? item.deviceId}`}
             disabled={saving}
-          >
-            <Ionicons name="trash-outline" size={18} color="#dc2626" />
-          </TouchableOpacity>
+            onPress={() => onRemove(item)}
+          />
         )}
       </View>
     </View>
@@ -121,10 +144,24 @@ export default function CircleSettingsScreen() {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [memberModalVisible, setMemberModalVisible] = useState(false);
-  const [leaveModalVisible, setLeaveModalVisible] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
+
+  type DialogState = {
+    type: "info" | "danger";
+    icon: keyof typeof Ionicons.glyphMap;
+    title: string;
+    message?: string;
+    children?: React.ReactNode;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    error?: string;
+    loading?: boolean;
+    onConfirm?: () => void;
+    onCancel?: () => void;
+  } | null;
+  const [dialog, setDialog] = useState<DialogState>(null);
 
   const isAdmin = myRole === "admin";
 
@@ -153,9 +190,25 @@ export default function CircleSettingsScreen() {
 
   const handleCopyInvite = async () => {
     if (!circle?.inviteCode) return;
-    Alert.alert("Invite Code", circle.inviteCode, [
-      { text: "OK", style: "cancel" },
-    ]);
+    try {
+      await Clipboard.setStringAsync(circle.inviteCode);
+    } catch {
+      // clipboard write failed silently
+    }
+    setDialog({
+      type: "info",
+      icon: "checkmark-circle-outline",
+      title: "Invite Code",
+      message: "The invite code has been copied to your clipboard.",
+      children: (
+        <View style={styles.dialogCodeContainer}>
+          <Text style={styles.dialogCode}>{circle.inviteCode}</Text>
+        </View>
+      ),
+      confirmLabel: "OK",
+      onConfirm: () => setDialog(null),
+      onCancel: () => setDialog(null),
+    });
   };
 
   const handleRename = async () => {
@@ -166,7 +219,15 @@ export default function CircleSettingsScreen() {
       setCircle((c) => (c ? { ...c, name: nameDraft.trim() } : c));
       setEditingName(false);
     } catch (e) {
-      Alert.alert("Rename failed", e instanceof Error ? e.message : String(e));
+      setDialog({
+        type: "info",
+        icon: "alert-circle-outline",
+        title: "Rename failed",
+        message: e instanceof Error ? e.message : String(e),
+        confirmLabel: "OK",
+        onConfirm: () => setDialog(null),
+        onCancel: () => setDialog(null),
+      });
     } finally {
       setSaving(false);
     }
@@ -189,61 +250,71 @@ export default function CircleSettingsScreen() {
           : c
       );
     } catch (e) {
-      Alert.alert(
-        "Role change failed",
-        e instanceof Error ? e.message : String(e)
-      );
+      setDialog({
+        type: "info",
+        icon: "alert-circle-outline",
+        title: "Role change failed",
+        message: e instanceof Error ? e.message : String(e),
+        confirmLabel: "OK",
+        onConfirm: () => setDialog(null),
+        onCancel: () => setDialog(null),
+      });
     } finally {
       setSaving(false);
     }
   };
 
   const handleRemoveMember = useCallback(
-    async (member: Member) => {
+    (member: Member) => {
       if (!circle?.id || !deviceId) return;
       const isSelf = member.deviceId === deviceId;
       const isAdminReq = isAdmin || isSelf;
       if (!isAdminReq) return;
 
-      await Alert.alert(
-        isSelf ? "Leave Circle?" : `Remove ${member.displayName ?? member.deviceId}?`,
-        isSelf
+      const doRemove = async () => {
+        setDialog((d) => (d ? { ...d, loading: true, error: undefined } : d));
+        try {
+          if (isSelf) {
+            await leaveCircle(circle!.id, deviceId!);
+            setDialog(null);
+            router.back();
+          } else {
+            await removeMember(circle!.id, member.deviceId, deviceId);
+            setCircle((c) =>
+              c
+                ? {
+                    ...c,
+                    members: c.members.filter((m) => m.deviceId !== member.deviceId),
+                  }
+                : c
+            );
+            setDialog(null);
+          }
+        } catch (e) {
+          setDialog((d) =>
+            d
+              ? {
+                  ...d,
+                  loading: false,
+                  error: e instanceof Error ? e.message : String(e),
+                }
+              : d
+          );
+        }
+      };
+
+      setDialog({
+        type: "danger",
+        icon: isSelf ? "log-out-outline" : "person-remove-outline",
+        title: isSelf ? "Leave Circle?" : `Remove ${member.displayName ?? member.deviceId}?`,
+        message: isSelf
           ? "You will no longer see this circle's members on the map."
           : "This member will be removed from the circle.",
-        [
-          { text: "Cancel", style: "cancel" },
-          {
-            text: isSelf ? "Leave" : "Remove",
-            style: "destructive",
-            onPress: async () => {
-              setSaving(true);
-              try {
-                if (isSelf) {
-                  await leaveCircle(circle!.id, deviceId!);
-                  router.back();
-                } else {
-                  await removeMember(circle!.id, member.deviceId, deviceId);
-                  setCircle((c) =>
-                    c
-                      ? {
-                          ...c,
-                          members: c.members.filter((m) => m.deviceId !== member.deviceId),
-                        }
-                      : c
-                  );
-                }
-              } catch (e) {
-                Alert.alert(
-                  "Remove failed",
-                  e instanceof Error ? e.message : String(e)
-                );
-              } finally {
-                setSaving(false);
-              }
-            },
-          },
-        ]
-      );
+        confirmLabel: isSelf ? "Leave" : "Remove",
+        cancelLabel: "Cancel",
+        onConfirm: doRemove,
+        onCancel: () => setDialog(null),
+      });
     },
     [circle?.id, deviceId, isAdmin]
   );
@@ -252,91 +323,129 @@ export default function CircleSettingsScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar style="auto" />
+      <StatusBar barStyle="dark-content" />
       <View style={styles.header}>
-        <TouchableOpacity style={styles.closeButton} onPress={handleClose}>
-          <Ionicons name="close-outline" size={22} color={GLASS_INK} />
-        </TouchableOpacity>
+        <GlassIconButton
+          icon="close-outline"
+          size={22}
+          tint={GLASS_INK}
+          wash="none"
+          buttonSize={40}
+          accessibilityLabel="Close"
+          onPress={handleClose}
+        />
         <Text style={styles.title}>Circle Settings</Text>
         <View style={styles.closeSpacer} />
       </View>
 
       {/* Circle details */}
-      <View style={styles.sectionLabel}>Circle details</View>
-
-      <View style={styles.card}>
-        <View style={styles.row}>
-          <Text style={styles.label}>Circle Name</Text>
-          {isAdmin ? (
-            <View style={styles.nameRow}>
-              <TextInput
-                style={styles.nameInput}
-                value={nameDraft}
-                onChangeText={setNameDraft}
-                placeholder={circle.name}
-                editable={editingName}
-                onSubmitEditing={handleRename}
-              />
-              {editingName ? (
-                <>
-                  <TouchableOpacity
-                    style={styles.saveButton}
-                    onPress={handleRename}
-                    disabled={saving || !nameDraft.trim()}
-                  >
-                    <Text style={styles.saveText}>Save</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.cancelButton}
-                    onPress={() => {
-                      setNameDraft(circle.name);
-                      setEditingName(false);
-                    }}
-                  >
-                    <Text style={styles.cancelText}>Cancel</Text>
-                  </TouchableOpacity>
-                </>
-              ) : (
-                <TouchableOpacity
-                  style={styles.editButton}
-                  onPress={() => setEditingName(true)}
-                  disabled={saving}
-                >
-                  <Ionicons
-                    name="create-outline"
-                    size={18}
-                    color={GLASS_PURPLE}
-                  />
-                </TouchableOpacity>
-              )}
-            </View>
-          ) : (
-            <Text style={styles.nameValue}>{circle.name}</Text>
-          )}
-        </View>
-
-        <View style={styles.divider} />
-
-        <View style={styles.row}>
-          <Text style={styles.label}>Invite Code</Text>
-          <View style={styles.codeContainer}>
-            <Text style={styles.code}>{circle.inviteCode}</Text>
-            <TouchableOpacity style={styles.copyButton} onPress={handleCopyInvite}>
-              <Ionicons name="copy-outline" size={18} color={GLASS_PURPLE} />
-            </TouchableOpacity>
-          </View>
-          <Text style={styles.hint}>Share this code so family can join your Circle.</Text>
-        </View>
+      <View style={styles.sectionLabel}>
+        <Text style={styles.sectionTitle}>Circle details</Text>
       </View>
+
+      <SolidSurface style={styles.card} washColor="#FFFFFF">
+        <View style={styles.cardInner}>
+          <View style={styles.row}>
+            <Text style={styles.label}>Circle Name</Text>
+            {isAdmin ? (
+              <View style={styles.nameRow}>
+                {editingName ? (
+                  <GlassTextField
+                    label="Circle name"
+                    value={nameDraft}
+                    onChangeText={setNameDraft}
+                    placeholder={circle.name}
+                    autoCapitalize="words"
+                    returnKeyType="done"
+                    onSubmitEditing={handleRename}
+                    maxLength={50}
+                  />
+                ) : (
+                  <Text style={styles.nameValue}>{circle.name}</Text>
+                )}
+                {editingName ? (
+                  <>
+                    <GlassButton
+                      variant="primary"
+                      onPress={handleRename}
+                      disabled={saving || !nameDraft.trim()}
+                      fullWidth
+                      height={40}
+                      radius={GLASS_RADIUS_MD}
+                    >
+                      Save
+                    </GlassButton>
+                    <GlassButton
+                      variant="secondary"
+                      onPress={() => {
+                        setNameDraft(circle.name);
+                        setEditingName(false);
+                      }}
+                      disabled={saving}
+                      fullWidth
+                      height={40}
+                      radius={GLASS_RADIUS_MD}
+                    >
+                      Cancel
+                    </GlassButton>
+                  </>
+                ) : (
+                  <GlassIconButton
+                    icon="create-outline"
+                    size={18}
+                    tint={GLASS_PURPLE}
+                    wash="none"
+                    buttonSize={36}
+                    accessibilityLabel="Edit circle name"
+                    disabled={saving}
+                    onPress={() => setEditingName(true)}
+                  />
+                )}
+              </View>
+            ) : (
+              <Text style={styles.nameValue}>{circle.name}</Text>
+            )}
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <Text style={styles.label}>Invite Code</Text>
+            <View style={styles.codeContainer}>
+              <Text style={styles.code}>{circle.inviteCode}</Text>
+              <GlassIconButton
+                icon="copy-outline"
+                size={18}
+                tint={GLASS_PURPLE}
+                wash="none"
+                buttonSize={36}
+                accessibilityLabel="Copy invite code"
+                onPress={handleCopyInvite}
+              />
+            </View>
+            <Text style={styles.hint}>
+              Share this code so family can join your Circle.
+            </Text>
+          </View>
+        </View>
+      </SolidSurface>
 
       {/* Members */}
       <View style={styles.sectionLabel}>
         <Text style={styles.sectionTitle}>Members ({members.length})</Text>
         {isAdmin && (
-          <TouchableOpacity style={styles.addButton} onPress={() => setMemberModalVisible(true)}>
-            <Ionicons name="person-add-outline" size={18} color={GLASS_PURPLE} />
-            <Text style={styles.addText}>Add people to Circle</Text>
-          </TouchableOpacity>
+          <GlassButton
+            variant="secondary"
+            onPress={() => setMemberModalVisible(true)}
+            fullWidth
+            height={40}
+            radius={GLASS_RADIUS_MD}
+          >
+            <View style={styles.addRow}>
+              <Ionicons name="person-add-outline" size={18} color={GLASS_PURPLE} />
+              <Text style={styles.addText}>Add people to Circle</Text>
+            </View>
+          </GlassButton>
         )}
       </View>
 
@@ -360,13 +469,48 @@ export default function CircleSettingsScreen() {
 
       {/* Leave circle */}
       <View style={styles.sectionLabel}>
-        <TouchableOpacity
-          style={styles.leaveButton}
-          onPress={() => setLeaveModalVisible(true)}
+        <GlassButton
+          variant="secondary"
+          onPress={() => {
+            if (!circle?.id || !deviceId) return;
+            const doLeave = async () => {
+              setDialog((d) => (d ? { ...d, loading: true, error: undefined } : d));
+              try {
+                await leaveCircle(circle!.id, deviceId!);
+                setDialog(null);
+                router.back();
+              } catch (e) {
+                setDialog((d) =>
+                  d
+                    ? {
+                        ...d,
+                        loading: false,
+                        error: e instanceof Error ? e.message : String(e),
+                      }
+                    : d
+                );
+              }
+            };
+            setDialog({
+              type: "danger",
+              icon: "log-out-outline",
+              title: "Leave Circle?",
+              message: "You won't see this circle's members on the map anymore.",
+              confirmLabel: "Leave Circle",
+              cancelLabel: "Cancel",
+              onConfirm: doLeave,
+              onCancel: () => setDialog(null),
+            });
+          }}
+          fullWidth
+          height={48}
+          radius={GLASS_RADIUS_MD}
         >
-          <Ionicons name="log-out-outline" size={18} color="#dc2626" />
-          <Text style={styles.leaveText}>Leave Circle</Text>
-        </TouchableOpacity>
+          <View style={styles.leaveRow}>
+            <Ionicons name="log-out-outline" size={18} color={GLASS_RED} />
+            <Text style={styles.leaveText}>Leave Circle</Text>
+          </View>
+        </GlassButton>
       </View>
 
       {/* Add member modal */}
@@ -378,9 +522,15 @@ export default function CircleSettingsScreen() {
           </Text>
           <View style={styles.modalCodeContainer}>
             <Text style={styles.modalCode}>{circle.inviteCode}</Text>
-            <TouchableOpacity style={styles.modalCopy} onPress={handleCopyInvite}>
-              <Ionicons name="copy-outline" size={18} color={GLASS_PURPLE} />
-            </TouchableOpacity>
+            <GlassIconButton
+              icon="copy-outline"
+              size={18}
+              tint={GLASS_PURPLE}
+              wash="none"
+              buttonSize={36}
+              accessibilityLabel="Copy invite code"
+              onPress={handleCopyInvite}
+            />
           </View>
           <GlassPill style={styles.modalClose} onPress={() => setMemberModalVisible(false)}>
             <Text style={styles.modalCloseText}>Got it</Text>
@@ -388,41 +538,27 @@ export default function CircleSettingsScreen() {
         </View>
       </GlassSheet>
 
-      {/* Leave confirmation modal */}
-      <GlassSheet visible={leaveModalVisible} onClose={() => setLeaveModalVisible(false)}>
-        <View style={styles.modalCard}>
-          <Text style={styles.modalTitle}>Leave Circle?</Text>
-          <Text style={styles.modalHint}>
-            You won&rsquo;t see this circle&rsquo;s members on the map anymore.
-          </Text>
-          <View style={styles.modalActions}>
-            <TouchableOpacity style={styles.modalCancel} onPress={() => setLeaveModalVisible(false)}>
-              <Text style={styles.modalCancelText}>Cancel</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.modalLeave}
-              onPress={async () => {
-                if (!circle?.id || !deviceId) return;
-                setSaving(true);
-                try {
-                  await leaveCircle(circle.id, deviceId);
-                  setLeaveModalVisible(false);
-                  router.back();
-                } catch (e) {
-                  Alert.alert(
-                    "Leave failed",
-                    e instanceof Error ? e.message : String(e)
-                  );
-                } finally {
-                  setSaving(false);
-                }
-              }}
-            >
-              <Text style={styles.modalLeaveText}>Leave Circle</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </GlassSheet>
+      {/* Shared dialog for info, confirm, and error messages */}
+      {dialog && (() => {
+        const isDanger = dialog.type === "danger";
+        return (
+          <GlassDialog
+            visible
+            icon={dialog.icon}
+            tone={isDanger ? "danger" : "default"}
+            title={dialog.title}
+            message={dialog.message}
+            // eslint-disable-next-line react/no-children-prop
+            children={dialog.children}
+            confirmLabel={dialog.confirmLabel}
+            cancelLabel={dialog.cancelLabel}
+            loading={dialog.loading ?? false}
+            error={dialog.error}
+            onConfirm={dialog.onConfirm}
+            onCancel={dialog.onCancel}
+          />
+        );
+      })()}
     </View>
   );
 }
@@ -440,16 +576,6 @@ const styles = StyleSheet.create({
     paddingBottom: 12,
     backgroundColor: "#fff",
   },
-  closeButton: {
-    padding: 8,
-  },
-  title: {
-    flex: 1,
-    fontSize: 18,
-    fontWeight: "600",
-    color: "#111",
-    textAlign: "center",
-  },
   closeSpacer: {
     width: 44,
   },
@@ -466,23 +592,30 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: "#333",
   },
-  addButton: {
+  title: {
+    flex: 1,
+    fontSize: 18,
+    fontWeight: "600",
+    color: "#111",
+    textAlign: "center",
+  },
+  addRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 4,
+    gap: 8,
   },
   addText: {
-    fontSize: 14,
-    fontWeight: "500",
+    fontSize: 15,
+    fontWeight: "600",
     color: GLASS_PURPLE,
   },
   card: {
-    backgroundColor: "#f8f9fa",
-    borderRadius: 12,
-    padding: 16,
     marginHorizontal: 16,
     marginBottom: 12,
+    overflow: "hidden",
+  },
+  cardInner: {
+    padding: 16,
   },
   row: {
     flexDirection: "row",
@@ -501,39 +634,10 @@ const styles = StyleSheet.create({
     gap: 8,
     flex: 1,
   },
-  nameInput: {
-    flex: 1,
-    color: "#111",
-    fontSize: 16,
-    borderBottomColor: "#e5e7eb",
-    borderBottomWidth: 1,
-    paddingVertical: 6,
-  },
   nameValue: {
     flex: 1,
     color: "#111",
     fontSize: 16,
-  },
-  saveButton: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  saveText: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: GLASS_PURPLE,
-  },
-  cancelButton: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  cancelText: {
-    fontSize: 14,
-    fontWeight: "500",
-    color: "#666",
-  },
-  editButton: {
-    padding: 6,
   },
   divider: {
     height: 1,
@@ -556,9 +660,6 @@ const styles = StyleSheet.create({
     color: "#111",
     letterSpacing: 1,
     fontFamily: "monospace",
-  },
-  copyButton: {
-    padding: 6,
   },
   hint: {
     fontSize: 13,
@@ -611,20 +712,6 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     gap: 8,
   },
-  adminToggle: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
-    backgroundColor: "rgba(124, 58, 237, 0.1)",
-  },
-  adminToggleText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: GLASS_PURPLE,
-  },
-  removeButton: {
-    padding: 6,
-  },
   separator: {
     height: 1,
     backgroundColor: "#f2f2f2",
@@ -638,17 +725,34 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: "#666",
   },
-  leaveButton: {
+  leaveRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    justifyContent: "center",
   },
   leaveText: {
     fontSize: 15,
     fontWeight: "600",
     color: "#dc2626",
+  },
+  dialogCodeContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "rgba(255,255,255,0.5)",
+    padding: 12,
+    borderRadius: 10,
+    marginTop: 12,
+    width: "100%",
+    justifyContent: "center",
+  },
+  dialogCode: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: GLASS_INK,
+    letterSpacing: 1,
+    fontFamily: "monospace",
   },
   modalCard: {
     padding: 24,
@@ -686,9 +790,6 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     fontFamily: "monospace",
   },
-  modalCopy: {
-    padding: 6,
-  },
   modalClose: {
     marginTop: 8,
   },
@@ -696,30 +797,5 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "600",
     color: GLASS_PURPLE,
-  },
-  modalActions: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: 20,
-    width: "100%",
-  },
-  modalCancel: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-  },
-  modalCancelText: {
-    fontSize: 15,
-    color: "#666",
-  },
-  modalLeave: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    backgroundColor: "#fee2e2",
-    borderRadius: 8,
-  },
-  modalLeaveText: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#dc2626",
   },
 });

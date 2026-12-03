@@ -5,7 +5,7 @@ import express from "express";
 import cors from "cors";
 import compression from "compression";
 import { db, devices, circles, circleMembers, places, placeStates, locationHistory } from "./db/client";
-import { eq, and, desc, sql, ne } from "drizzle-orm";
+import { eq, and, desc, sql, ne, inArray } from "drizzle-orm";
 import { getDevicePresence } from "./presence";
 
 const app = express();
@@ -132,7 +132,7 @@ async function sendPushToDevices(
   const devicesWithTokens = await db
     .select({ id: devices.id, pushToken: devices.pushToken })
     .from(devices)
-    .where(sql`${devices.id} IN (${deviceIds.map((id) => `'${id}'`).join(", ")})`);
+    .where(inArray(devices.id, deviceIds));
 
   await Promise.all(
     devicesWithTokens
@@ -419,6 +419,8 @@ app.post("/api/circles/:circleId/members/:deviceId/role", async (req, res) => {
       role,
     });
 
+    invalidateCirclePresence(circleId);
+
     return res.json({ callerRole: "admin" });
   } catch (error) {
     console.error("Change role error:", error);
@@ -485,6 +487,8 @@ app.delete("/api/circles/:circleId/members/:deviceId", async (req, res) => {
       circleId,
       deviceId: targetDeviceId,
     });
+
+    invalidateCirclePresence(circleId);
 
     return res.json({ callerRole: isAdmin ? "admin" : null });
   } catch (error) {
@@ -566,6 +570,8 @@ app.post("/api/circles/:circleId/leave", async (req, res) => {
       circleId,
       deviceId,
     });
+
+    invalidateCirclePresence(circleId);
 
     return res.json({ ok: true });
   } catch (error) {
@@ -955,6 +961,56 @@ app.get("/api/devices/:deviceId/presence", async (req, res) => {
     return res.status(500).json({ error: "Internal server error" });
   }
 });
+
+// ============================================================
+// Circle Presence — presence for every member of a circle
+// ============================================================
+const circlePresenceCache = new Map<
+  string,
+  { data: Awaited<ReturnType<typeof getDevicePresence>>[]; ts: number }
+>();
+const CIRCLE_PRESENCE_TTL_MS = 30_000;
+
+app.get("/api/circles/:circleId/presence", async (req, res) => {
+  try {
+    const { circleId } = req.params;
+    const hours = parseInt(req.query.hours as string) || 48;
+
+    // Fast path: in-process cache so re-opening the circle sheet doesn't
+    // re-run N presence queries per member.
+    const cached = circlePresenceCache.get(circleId);
+    if (cached && Date.now() - cached.ts < CIRCLE_PRESENCE_TTL_MS) {
+      return res.json(cached.data);
+    }
+
+    const [circle] = await db.select().from(circles).where(eq(circles.id, circleId)).limit(1);
+    if (!circle) {
+      return res.status(404).json({ error: "Circle not found" });
+    }
+
+    const members = await db
+      .select({ deviceId: circleMembers.deviceId })
+      .from(circleMembers)
+      .where(eq(circleMembers.circleId, circleId));
+
+    const presences = await Promise.all(
+      members.map((m) => getDevicePresence(m.deviceId, hours))
+    );
+
+    const payload = presences.filter(Boolean);
+    circlePresenceCache.set(circleId, { data: payload, ts: Date.now() });
+    return res.json(payload);
+  } catch (error) {
+    console.error("Circle presence error:", error);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// Invalidate the circle presence cache on membership changes so the sheet
+// reflects add/remove/role edits immediately.
+function invalidateCirclePresence(circleId: string | undefined) {
+  if (circleId) circlePresenceCache.delete(circleId);
+}
 
 // ============================================================
 // SOS Endpoint — high-priority push to all circle members

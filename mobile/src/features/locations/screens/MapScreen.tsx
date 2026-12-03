@@ -5,16 +5,15 @@ import * as Location from "expo-location";
 import * as Battery from "expo-battery";
 import * as Notifications from "expo-notifications";
 import {
+  ActivityIndicator,
   AppState,
   AppStateStatus,
   Linking,
-  Platform,
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
 import { Map, Camera, Marker, GeoJSONSource, Layer, type MapRef } from "@maplibre/maplibre-react-native";
 import { fetchSSE } from "@dawidzawada/expo-sse";
@@ -25,11 +24,14 @@ import {
   GlassIconButton,
   GlassPill,
   GlassSheet,
+  SolidSurface,
+  GlassButton,
 } from "@/shared/components";
 import {
   GLASS_PURPLE,
   GLASS_INK,
   GLASS_INK_ON_PURPLE,
+  GLASS_INK_MUTED,
 } from "@/shared/theme/glass";
 import { MAP_STYLE_SATELLITE, MAP_STYLE_STREETS } from "@/lib/mapStyles";
 import { APP_CONFIG } from "@/lib/config";
@@ -55,7 +57,9 @@ import {
   SosSheet,
   MemberPin,
   MemberCallout,
+  MemberSheet,
 } from "@/features/locations/components";
+import { useAuthStore } from "@/features/auth/store/authStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import { circlePolygon } from "@/features/locations/utils/geo";
@@ -100,8 +104,8 @@ const flushOfflineQueue = async (deviceId: string) => {
     if (batch.length > 0) {
       await sendLocationsBatch(deviceId, batch);
     }
-  } catch {
-    console.error("Failed to flush offline queue:");
+  } catch (e) {
+    console.error("Failed to flush offline queue:", e instanceof Error ? e.message : e);
   }
 };
 
@@ -118,19 +122,26 @@ export default function MapScreen() {
   const [appState, setAppState] = useState<AppStateStatus>("active");
   const [mapReady, setMapReady] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
-  const [awaitingFix, setAwaitingFix] = useState(false);
+  const [locatingStage, setLocatingStage] = useState<"initial" | "stalled" | null>(null);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
   const [satellite, setSatellite] = useState(false);
-  const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | null>(null);
+  const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | null>(null);
+  const insets = useSafeAreaInsets();
   const [cameraKey, setCameraKey] = useState(0);
 
-  const { members, setMember, setMembers } = useLocationStore();
+  const { members, setMember, setMembers, removeMember: removeMemberStore } = useLocationStore();
   const membersArray = Object.values(members).filter(Boolean);
+  const markMapReady = useAuthStore((s) => s.markMapReady);
+
+  const [myDeviceId, setMyDeviceId] = useState<string | null>(null);
+  const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
+  const [roles, setRoles] = useState<Record<string, string>>({});
 
   // --- Map style (streets vs satellite) ---
 
-  // --- My marker ---
-  const myMarker = location ? (
+  // --- My marker: skip it when our own member pin already marks us ---
+  const showMyDot = location != null && !(myDeviceId && members[myDeviceId]);
+  const myMarker = showMyDot && location ? (
     <Marker
       id="me"
       lngLat={[location.coords.longitude, location.coords.latitude]}
@@ -143,7 +154,10 @@ export default function MapScreen() {
   ) : null;
 
   // --- Member markers (rich pins with status dot) ---
-  const memberMarkers = membersArray.map((member: any) => {
+  const renderableMembers = membersArray.filter(
+    (m: any) => m.lat != null && m.lat !== 0 && m.lng != null && m.lng !== 0
+  );
+  const memberMarkers = renderableMembers.map((member: any) => {
     const isSelected = selectedMember === member.deviceId;
     return (
       <MemberPin
@@ -158,7 +172,10 @@ export default function MapScreen() {
         lastSeenAt={member.lastSeenAt}
         status={member.status}
         isSelected={isSelected}
-        onPress={() => setSelectedMember(member.deviceId)}
+        onPress={() => {
+          setSelectedMember(member.deviceId);
+          setActivePanel("member");
+        }}
       />
     );
   });
@@ -199,7 +216,7 @@ export default function MapScreen() {
     if (!m) return;
     setActivePanel(null);
     setSelectedMember(deviceId);
-    cameraRef.current?.jumpTo({ center: [m.lng, m.lat], zoom: 15 });
+    cameraRef.current?.flyTo({ center: [m.lng, m.lat], zoom: 15, duration: 700 });
   };
 
   // --- Initialize: load circleId, load circle data, start tracking, sync push token, connect SSE ---
@@ -209,16 +226,20 @@ export default function MapScreen() {
     async function init() {
       const deviceId = await getDeviceId();
       if (!deviceId) return;
+      setMyDeviceId(deviceId);
 
       // Load saved circleId
       const savedCircleId = await getCircleId();
       if (savedCircleId && mounted) {
         setCircleIdState(savedCircleId);
         try {
-          const circle = await apiGetCircle(savedCircleId);
+          const circle = await apiGetCircle(savedCircleId, deviceId);
           if (circle && mounted) {
             setCircleNameState(circle.name);
             setCircleInviteCodeState(circle.inviteCode ?? null);
+            if (circle.callerRole) {
+              setMyRole((circle.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
+            }
             if (circle.members) {
               const seeded = circle.members
                 .filter(Boolean)
@@ -230,8 +251,14 @@ export default function MapScreen() {
                   batteryLevel: m.batteryLevel ?? null,
                   isCharging: m.isCharging ?? false,
                   lastSeenAt: m.lastSeenAt || new Date().toISOString(),
+                  status: m.status,
                 }));
               setMembers(seeded);
+              const roleMap: Record<string, string> = {};
+              for (const m of circle.members) {
+                if (m && m.deviceId && m.role) roleMap[m.deviceId] = m.role;
+              }
+              setRoles(roleMap);
             }
           }
         } catch {
@@ -282,7 +309,6 @@ export default function MapScreen() {
         (next) => {
           if (mounted && next) {
             setLocation(next);
-            setAwaitingFix(false);
           }
         }
       );
@@ -302,7 +328,6 @@ export default function MapScreen() {
         });
         if (mounted && last) {
           setLocation(last);
-          setAwaitingFix(false);
         }
       } catch {
         // Ignore — fused provider below is the fallback.
@@ -314,7 +339,6 @@ export default function MapScreen() {
         });
         if (mounted && loc) {
           setLocation(loc);
-          setAwaitingFix(false);
         }
       } catch (e) {
         const [servicesOn, fgPerm] = await Promise.all([
@@ -377,12 +401,37 @@ export default function MapScreen() {
     centeredOnce.current = true;
   }, [mapReady, location]);
 
-  // --- Show "Waiting for GPS…" chip if no fix arrives within 20 s ---
+  // --- Fly camera to the selected member when selection changes ---
+  // Reads refs here (outside render), never during render. `membersArray` is
+  // read from the render that changed `selectedMember`, so it's current.
   useEffect(() => {
-    if (location) return;
-    const t = setTimeout(() => setAwaitingFix(true), 20000);
+    if (!selectedMember || !cameraRef.current) return;
+    const m = membersArray.find((x: any) => x.deviceId === selectedMember);
+    if (!m) return;
+    cameraRef.current.flyTo({ center: [m.lng, m.lat], zoom: 15, duration: 700 });
+  }, [selectedMember]);
+
+  // --- "Getting your location…" chip immediately, escalate after 20 s ---
+  useEffect(() => {
+    const update = () => {
+      if (permissionDenied) {
+        setLocatingStage(null);
+        return;
+      }
+      if (location) {
+        setLocatingStage(null);
+        return;
+      }
+      // Immediate feedback so the user knows we're trying to get a fix.
+      setLocatingStage("initial");
+    };
+    update();
+
+    const t = setTimeout(() => {
+      if (!location) setLocatingStage("stalled");
+    }, 20000);
     return () => clearTimeout(t);
-  }, [location]);
+  }, [location, permissionDenied]);
 
   // --- Reconnect SSE when coming to foreground ---
   useEffect(() => {
@@ -412,7 +461,20 @@ export default function MapScreen() {
                       placeId: data.placeId ?? null,
                       placeName: data.placeName ?? null,
                       distanceMeters: data.distanceMeters ?? null,
+                      status: data.status,
                     });
+                  } else if (data.type === "member_removed" && data.deviceId) {
+                    removeMemberStore(data.deviceId);
+                    setRoles((prev) => {
+                      const { [data.deviceId]: _, ...rest } = prev;
+                      return rest;
+                    });
+                    if (selectedMember === data.deviceId) {
+                      setSelectedMember(null);
+                      setActivePanel(null);
+                    }
+                  } else if (data.type === "member_updated" && data.deviceId && data.role) {
+                    setRoles((prev) => ({ ...prev, [data.deviceId]: data.role }));
                   }
                 } catch {
                   // Ignore parse errors
@@ -438,7 +500,7 @@ export default function MapScreen() {
     return () => {
       controller.abort();
     };
-  }, [appState, circleId, setMember]);
+  }, [appState, circleId, setMember, removeMemberStore, selectedMember]);
 
   // --- Circle switcher: save, reseed members, reconnect SSE ---
   const handleCircleChange = useCallback(
@@ -448,9 +510,12 @@ export default function MapScreen() {
       setCircleNameState(name);
       await setCircleId(id);
       try {
-        const circle = await apiGetCircle(id);
+        const circle = await apiGetCircle(id, myDeviceId ?? undefined);
         if (circle) {
           setCircleInviteCodeState(circle.inviteCode ?? null);
+          if (circle.callerRole) {
+            setMyRole((circle.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
+          }
           setMembers([]);
           if (circle.members) {
             const seeded = circle.members
@@ -463,15 +528,21 @@ export default function MapScreen() {
                 batteryLevel: m.batteryLevel ?? null,
                 isCharging: m.isCharging ?? false,
                 lastSeenAt: m.lastSeenAt || new Date().toISOString(),
+                status: m.status,
               }));
             setMembers(seeded);
+            const roleMap: Record<string, string> = {};
+            for (const m of circle.members) {
+              if (m && m.deviceId && m.role) roleMap[m.deviceId] = m.role;
+            }
+            setRoles(roleMap);
           }
         }
       } catch {
         // ignore
       }
     },
-    [setMembers]
+    [setMembers, myDeviceId]
   );
 
   const sendCurrentLocation = useCallback(async () => {
@@ -529,24 +600,28 @@ export default function MapScreen() {
   if (permissionDenied) {
     return (
       <View style={styles.permissionContainer}>
-        <StatusBar style="auto" />
-        <View style={styles.permissionCard}>
+        <StatusBar style="dark" />
+        <SolidSurface style={styles.permissionCard} washColor="#FFFFFF">
           <Text style={styles.permissionTitle}>Location permission needed</Text>
           <Text style={styles.permissionText}>
             Allow location access &quot;While using the app&quot; to see yourself and
             circle members on the map.
           </Text>
-          <TouchableOpacity style={styles.openSettingsButton} onPress={() => Linking.openSettings()}>
-            <Text style={styles.openSettingsText}>Open Settings</Text>
-          </TouchableOpacity>
-        </View>
+          <GlassButton
+            variant="primary"
+            onPress={() => Linking.openSettings()}
+            fullWidth
+          >
+            Open Settings
+          </GlassButton>
+        </SolidSurface>
       </View>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar style="auto" />
+    <View style={[styles.container, { paddingTop: insets.top }]}>
+      <StatusBar style="dark" />
 
       {/* Map wrapped in blur target so GlassSurface overlays can blur the map on Android 12+ */}
       <GlassBlurTarget style={styles.mapFill} background={
@@ -559,9 +634,13 @@ export default function MapScreen() {
           androidView="texture"
           onDidFinishLoadingMap={() => {
             setMapReady(true);
+            markMapReady();
             console.log("Map style loaded");
           }}
-          onDidFailLoadingMap={(e) => console.warn("Map style failed:", e.nativeEvent)}
+          onDidFailLoadingMap={(e) => {
+            console.warn("Map style failed:", e.nativeEvent);
+            markMapReady();
+          }}
           onRegionIsChanging={() => setCameraKey((k) => k + 1)}
         >
           <Camera
@@ -600,7 +679,7 @@ export default function MapScreen() {
       }>
 
         {/* Header: circle menu (left) + mail / chat (right) */}
-        <View style={styles.header}>
+        <View style={[styles.header, { top: insets.top + 8 }]}>
           <CircleMenu
             open={activePanel === "circle-menu"}
             onOpenChange={(open) => setActivePanel(open ? "circle-menu" : null)}
@@ -628,7 +707,7 @@ export default function MapScreen() {
         </View>
 
         {/* Right stack: locate / layers / plus */}
-        <View style={styles.rightStack}>
+        <View style={[styles.rightStack, { top: insets.top + 64 }]}>
           <GlassIconButton
             icon="locate-outline"
             accessibilityLabel="Recenter map"
@@ -652,37 +731,60 @@ export default function MapScreen() {
           />
         </View>
 
-        {/* Bottom-left: Set Up SOS */}
-        {awaitingFix && (
-          <GlassPill onPress={() => {}} disabled style={styles.awaitingPill}>
-            <Text style={styles.awaitingText}>Waiting for GPS…</Text>
+        {/* Bottom-left: locating feedback */}
+        {!location && !permissionDenied && (
+          <GlassPill
+            onPress={() => {}}
+            disabled
+            style={[styles.locatingPill, { bottom: insets.bottom + 85 }]}
+          >
+            <ActivityIndicator size="small" color={GLASS_INK} style={{ marginRight: 2 }} />
+            <Text style={styles.locatingText}>
+              {locatingStage === "stalled"
+                ? "Still locating… check that GPS is on."
+                : "Getting your location…"}
+            </Text>
           </GlassPill>
         )}
         <GlassPill
           onPress={handleSOS}
           disabled={!circleId || !location}
-          style={styles.sosPill}
+          style={[styles.sosPill, { bottom: insets.bottom + 20 }]}
         >
           <Text style={styles.sosText}>
-            {!circleId || !location ? "Set Up SOS" : "SOS"}
+            {!location ? "Locating…" : !circleId ? "Set Up SOS" : "SOS"}
           </Text>
         </GlassPill>
 
         {/* Member callout overlay: absolute positioned by pixel projection */}
-        {selectedMemberData && selectedMember && mapReady && presence != null && (
+        {selectedMemberData && selectedMember && mapReady && (
           <MemberCallout
             mapRef={mapRef}
             lng={selectedMemberData.lng}
             lat={selectedMemberData.lat}
             cameraKey={cameraKey}
             presence={presence}
-            address={address}
+            member={selectedMemberData}
             onPress={() => {
               setSelectedMember(null);
-              router.push(`/member/${selectedMemberData.deviceId}`);
+              setActivePanel(null);
             }}
           />
         )}
+
+        {/* Member bottom sheet: name, place status, dwell/since, actions */}
+        <GlassSheet
+          visible={activePanel === "member"}
+          onClose={() => setActivePanel(null)}
+        >
+          <MemberSheet
+            member={selectedMemberData ?? null}
+            presence={presence ?? null}
+            address={address}
+            onClose={() => setActivePanel(null)}
+            onMemberFocus={handleMemberFocus}
+          />
+        </GlassSheet>
 
         {/* Sheets: only one panel visible at a time; opening a panel closes CircleMenu */}
         <GlassSheet
@@ -692,6 +794,12 @@ export default function MapScreen() {
           <MembersSheet
             onClose={() => setActivePanel(null)}
             onMemberFocus={handleMemberFocus}
+            circleId={circleId}
+            myRole={myRole}
+            roles={roles}
+            myLat={location?.coords.latitude ?? null}
+            myLng={location?.coords.longitude ?? null}
+            selectedDeviceId={selectedMember}
           />
         </GlassSheet>
         <GlassSheet
@@ -713,7 +821,7 @@ export default function MapScreen() {
       </GlassBlurTarget>
 
       {/* Status bar stays on top of everything */}
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -730,7 +838,6 @@ const styles = StyleSheet.create({
   },
   header: {
     position: "absolute",
-    top: Platform.OS === "android" ? 50 : 20,
     left: 16,
     right: 16,
     flexDirection: "row",
@@ -743,13 +850,11 @@ const styles = StyleSheet.create({
   },
   rightStack: {
     position: "absolute",
-    top: Platform.OS === "android" ? 110 : 80,
     right: 16,
     gap: 10,
   },
   sosPill: {
     position: "absolute",
-    bottom: Platform.OS === "android" ? 30 : 20,
     left: 16,
   },
   sosText: {
@@ -757,12 +862,12 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: GLASS_INK,
   },
-  awaitingPill: {
+  locatingPill: {
     position: "absolute",
-    bottom: Platform.OS === "android" ? 95 : 85,
     left: 16,
+    gap: 8,
   },
-  awaitingText: {
+  locatingText: {
     fontSize: 12,
     fontWeight: "600",
     color: GLASS_INK,
@@ -779,20 +884,6 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: "#fff",
   },
-  memberMarker: {
-    alignItems: "center",
-    justifyContent: "center",
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: "rgba(255,255,255,0.85)",
-    overflow: "hidden",
-  },
-  memberInitial: {
-    fontSize: 12,
-    fontWeight: "bold",
-    color: GLASS_INK,
-  },
   permissionContainer: {
     flex: 1,
     backgroundColor: "#fff",
@@ -801,31 +892,23 @@ const styles = StyleSheet.create({
     padding: 32,
   },
   permissionCard: {
-    backgroundColor: "#f2f2f2",
-    borderRadius: 12,
-    padding: 24,
-    alignItems: "center",
+    width: "100%",
     maxWidth: 300,
+    overflow: "hidden",
   },
   permissionTitle: {
     fontSize: 18,
     fontWeight: "600",
-    color: "#333",
+    color: GLASS_INK,
     marginBottom: 8,
     textAlign: "center",
   },
   permissionText: {
     fontSize: 14,
-    color: "#666",
+    color: GLASS_INK_MUTED,
     textAlign: "center",
     lineHeight: 20,
     marginBottom: 20,
-  },
-  openSettingsButton: {
-    backgroundColor: "#007AFF",
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 8,
   },
   openSettingsText: {
     color: "#fff",

@@ -1,13 +1,27 @@
 import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, FlatList } from "react-native";
+import { StyleSheet, Text, View, FlatList } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { Map, Camera, Marker } from "@maplibre/maplibre-react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
 
 import { APP_CONFIG } from "@/lib/config";
 import { createPlace, deletePlace } from "../services/places";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import { getCircleId, getDeviceId } from "@/lib/db";
+import {
+  SolidSurface,
+  GlassTextField,
+  GlassButton,
+  GlassIconButton,
+} from "@/shared/components";
+import {
+  GLASS_INK,
+  GLASS_INK_MUTED,
+  GLASS_PURPLE,
+  GLASS_RED,
+  GLASS_RADIUS_MD,
+} from "@/shared/theme/glass";
 
 export default function PlacesScreen() {
   const router = useRouter();
@@ -108,12 +122,18 @@ export default function PlacesScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar style="auto" />
+      <StatusBar style="dark" />
       <View style={styles.header}>
         <Text style={styles.title}>Places</Text>
-        <TouchableOpacity style={styles.closeButton} onPress={() => router.back()}>
-          <Text style={styles.closeText}>Close</Text>
-        </TouchableOpacity>
+        <GlassIconButton
+          icon="close-outline"
+          size={20}
+          tint={GLASS_INK}
+          wash="none"
+          buttonSize={40}
+          accessibilityLabel="Close"
+          onPress={() => router.back()}
+        />
       </View>
 
       <Map style={styles.map} mapStyle={APP_CONFIG.mapStyleUrl} logo={false} attribution>
@@ -121,41 +141,68 @@ export default function PlacesScreen() {
         {memberMarkers}
       </Map>
 
-      <View style={styles.form}>
-        <TextInput
-          style={styles.input}
-          placeholder="Place name (e.g., Home)"
-          value={placeName}
-          onChangeText={setPlaceName}
-          autoCapitalize="words"
-        />
-        <TouchableOpacity style={styles.saveButton} onPress={handleSavePlace} disabled={!circleId}>
-          <Text style={styles.saveText}>Save Place</Text>
-        </TouchableOpacity>
-      </View>
+      <SolidSurface style={styles.card} washColor="#FFFFFF">
+        <View style={styles.cardInner}>
+          <GlassTextField
+            label="Place name"
+            icon="location-outline"
+            placeholder="Place name (e.g., Home)"
+            value={placeName}
+            onChangeText={setPlaceName}
+            autoCapitalize="words"
+            maxLength={50}
+            returnKeyType="done"
+            onSubmitEditing={handleSavePlace}
+            helper="Give the place a name so your circle can find it."
+          />
+          <GlassButton
+            variant="primary"
+            loading={loading}
+            disabled={loading || !placeName.trim() || !circleId}
+            onPress={handleSavePlace}
+            fullWidth
+          >
+            {loading ? "Saving…" : "Save Place"}
+          </GlassButton>
+        </View>
+      </SolidSurface>
+
+      {error && (
+        <View style={styles.errorBanner}>
+          <View style={styles.errorBannerIcon}>
+            <Ionicons name="alert-circle-outline" size={16} color={GLASS_RED} />
+          </View>
+          <Text style={styles.errorBannerText}>{error}</Text>
+        </View>
+      )}
 
       <Text style={styles.listTitle}>Saved Places</Text>
       <FlatList
         data={places}
         keyExtractor={(item) => item.id}
         renderItem={({ item }: { item: { id: string; name: string; lat: number; lng: number; radiusMeters: number } }) => (
-          <View style={styles.placeRow}>
-            <View>
-              <Text style={styles.placeName}>{item.name}</Text>
-              <Text style={styles.placeRadius}>{item.radiusMeters}m radius</Text>
+          <SolidSurface style={styles.placeRow} washColor="#FFFFFF">
+            <View style={styles.placeRowInner}>
+              <View>
+                <Text style={styles.placeName}>{item.name}</Text>
+                <Text style={styles.placeRadius}>{item.radiusMeters}m radius</Text>
+              </View>
+              <GlassIconButton
+                icon="trash-outline"
+                size={16}
+                tint={GLASS_RED}
+                wash="none"
+                buttonSize={36}
+                accessibilityLabel={`Delete ${item.name}`}
+                onPress={() => handleDeletePlace(item.id)}
+              />
             </View>
-            <TouchableOpacity
-              style={styles.deleteButton}
-              onPress={() => handleDeletePlace(item.id)}
-            >
-              <Text style={styles.deleteText}>Delete</Text>
-            </TouchableOpacity>
-          </View>
+          </SolidSurface>
         )}
+        ItemSeparatorComponent={() => <View style={styles.separator} />}
       />
 
       {loading && <Text style={styles.loading}>Saving...</Text>}
-      {error && <Text style={styles.error}>{error}</Text>}
     </View>
   );
 }
@@ -163,24 +210,22 @@ export default function PlacesScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: "#fff",
   },
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
-    padding: 16,
-    backgroundColor: "rgba(255, 255, 255, 0.95)",
+    alignItems: "center",
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 8,
+    backgroundColor: "#fff",
   },
   title: {
     fontSize: 18,
     fontWeight: "600",
-    color: "#333",
-  },
-  closeButton: {
-    padding: 8,
-  },
-  closeText: {
-    fontSize: 14,
-    color: "#007AFF",
+    color: "#111",
+    textAlign: "center",
   },
   map: {
     height: 200,
@@ -194,76 +239,74 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "bold",
     color: "#fff",
-    backgroundColor: "#666",
+    backgroundColor: GLASS_PURPLE,
     paddingHorizontal: 5,
     paddingVertical: 3,
     borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#fff",
   },
-  form: {
+  card: {
+    marginHorizontal: 16,
+    marginBottom: 12,
+    overflow: "hidden",
+  },
+  cardInner: {
     padding: 16,
+  },
+  errorBanner: {
     flexDirection: "row",
-    gap: 8,
+    alignItems: "center",
+    backgroundColor: "rgba(239, 68, 68, 0.08)",
+    borderRadius: GLASS_RADIUS_MD,
+    padding: 12,
+    marginHorizontal: 16,
+    marginBottom: 12,
+    width: "100%",
   },
-  input: {
-    flex: 1,
-    height: 50,
-    borderColor: "#ddd",
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    fontSize: 16,
+  errorBannerIcon: {
+    marginRight: 8,
   },
-  saveButton: {
-    backgroundColor: "#007AFF",
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderRadius: 8,
-  },
-  saveText: {
-    color: "#fff",
+  errorBannerText: {
+    fontSize: 13,
+    color: GLASS_RED,
     fontWeight: "600",
+    flex: 1,
+    lineHeight: 18,
   },
   listTitle: {
     paddingHorizontal: 16,
     fontSize: 16,
     fontWeight: "600",
-    color: "#333",
+    color: GLASS_INK,
     marginTop: 8,
   },
   placeRow: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    overflow: "hidden",
+  },
+  placeRowInner: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     padding: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: "#eee",
   },
   placeName: {
     fontSize: 16,
     fontWeight: "500",
-    color: "#333",
+    color: GLASS_INK,
   },
   placeRadius: {
     fontSize: 14,
-    color: "#666",
+    color: GLASS_INK_MUTED,
   },
-  deleteButton: {
-    padding: 8,
-  },
-  deleteText: {
-    fontSize: 14,
-    color: "#ff3b30",
+  separator: {
+    height: 1,
+    backgroundColor: "#f2f2f2",
+    marginHorizontal: 16,
   },
   loading: {
     padding: 16,
-    color: "#666",
-    fontSize: 14,
-  },
-  error: {
-    padding: 16,
-    color: "#dc2626",
+    color: GLASS_INK_MUTED,
     fontSize: 14,
     textAlign: "center",
   },

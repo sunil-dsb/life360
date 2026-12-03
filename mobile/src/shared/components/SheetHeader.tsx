@@ -21,28 +21,33 @@ export function SheetHeader({
   showDragHandle = false,
 }: SheetHeaderProps) {
   return (
-    <View style={styles.container}>
-      {leadingIcon ? (
-        <Ionicons name={leadingIcon} size={22} color={leadingColor} />
-      ) : (
-        <View style={styles.iconSpacer} />
-      )}
-      <Text style={styles.title}>{title}</Text>
-      <GlassIconButton
-        icon="close-outline"
-        size={20}
-        tint={GLASS_INK}
-        buttonSize={40}
-        wash="none"
-        accessibilityLabel="Close"
-        onPress={onClose}
-      />
+    <View style={showDragHandle ? styles.wrapWithHandle : undefined}>
       {showDragHandle ? <View style={styles.dragHandle} /> : null}
+      <View style={styles.container}>
+        {leadingIcon ? (
+          <Ionicons name={leadingIcon} size={22} color={leadingColor} />
+        ) : (
+          <View style={styles.iconSpacer} />
+        )}
+        <Text style={styles.title}>{title}</Text>
+        <GlassIconButton
+          icon="close-outline"
+          size={20}
+          tint={GLASS_INK}
+          buttonSize={40}
+          wash="none"
+          accessibilityLabel="Close"
+          onPress={onClose}
+        />
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  wrapWithHandle: {
+    paddingTop: 8,
+  },
   container: {
     flexDirection: "row",
     alignItems: "center",
@@ -66,5 +71,6 @@ const styles = StyleSheet.create({
     backgroundColor: "#CBD5E1",
     borderRadius: 3,
     alignSelf: "center",
+    marginBottom: 2,
   },
 });

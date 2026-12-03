@@ -1,6 +1,10 @@
 export { GlassBlurTarget } from "./GlassBlurTarget";
+export { GlassDialog } from "./GlassDialog";
 export { GlassPill } from "./GlassPill";
 export { GlassSurface } from "./GlassSurface";
 export { GlassIconButton } from "./GlassIconButton";
 export { GlassSheet } from "./GlassSheet";
+export { GlassButton } from "./GlassButton";
+export { GlassTextField } from "./GlassTextField";
+export { SolidSurface } from "./SolidSurface";
 export { SheetHeader } from "./SheetHeader";

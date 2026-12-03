@@ -1,34 +1,46 @@
-import { StyleSheet, Text, View, ViewProps, TouchableOpacity, useWindowDimensions } from "react-native";
+import {
+  Image,
+  LayoutChangeEvent,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+  ViewProps,
+} from "react-native";
 import { MapRef, type PixelPoint } from "@maplibre/maplibre-react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useCallback, useEffect, useState } from "react";
 
+import houseIcon from "../../../../assets/place-home.png";
+import { buildCallout } from "@/features/locations/utils/callout";
+import type { DevicePresence, MemberLocation } from "@/features/locations/types";
 import {
-  GLASS_INK,
-  GLASS_INK_MUTED,
-} from "@/shared/theme/glass";
-import { formatDuration, sinceLabel, statusLabel } from "@/features/locations/utils/geo";
-import type { DevicePresence } from "@/features/locations/types";
+  PIN_DISC_CENTER_Y,
+  PIN_HEIGHT,
+  PIN_OUTER,
+  PIN_WIDTH,
+} from "./MemberPin";
 
-type MemberCalloutProps = ViewProps & {
-  mapRef: React.RefObject<MapRef | null> | null;
-  lng: number;
-  lat: number;
-  cameraKey: number;
-  presence: DevicePresence | null;
-  address: string | null;
-  onPress?: () => void;
-};
+/** Muted purple-grey label, near-black value — sampled from the reference. */
+const CALLOUT_LABEL = "#7B7287";
+const CALLOUT_VALUE = "#0A090D";
+const CALLOUT_BG = "#FFFFFF";
 
-/** Offset between the pin tip and the callout bottom edge. */
-const PIN_GAP = 10;
-/** Height of the pin marker (disc + tail) for non-selected size 56. */
-const PIN_HEIGHT = 72;
+/** How far the pill's corner tucks into the pin, as a fraction of its width. */
+const PIN_OVERLAP_X = PIN_OUTER * 0.232;
+/** Pill's bottom edge sits this far above the disc centre. */
+const PIN_OVERLAP_Y = PIN_OUTER * 0.234;
+/** Space between the pill and the screen edge. */
+const SCREEN_MARGIN = 8;
 
 /**
- * Rich Life360-style callout: place icon + "Here for" dwell, place/address,
- * since time, battery, and charging state. Positioned above the pin via
- * mapRef.project() and re-projected as the camera moves.
+ * Compact Life360-style callout pill: place icon + "Here for" dwell (or a
+ * status fallback), attached to the upper-right of a member pin. Positioned
+ * above the map via mapRef.project() and re-projected as the camera moves.
+ *
+ * Renders immediately from member state, then enriches when presence arrives
+ * — the pin is never a blank bubble.
  */
 export function MemberCallout({
   mapRef,
@@ -36,11 +48,23 @@ export function MemberCallout({
   lat,
   cameraKey,
   presence,
-  address,
+  member,
   onPress,
-}: MemberCalloutProps) {
-  const { width: screenWidth } = useWindowDimensions();
+}: ViewProps & {
+  mapRef: React.RefObject<MapRef | null> | null;
+  lng: number;
+  lat: number;
+  cameraKey: number;
+  presence: DevicePresence | null;
+  member: MemberLocation | null;
+  onPress?: () => void;
+}) {
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const [pixel, setPixel] = useState<{ x: number; y: number } | null>(null);
+  const [pillSize, setPillSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
 
   const projectPosition = useCallback(async () => {
     const current = mapRef?.current ?? null;
@@ -57,195 +81,157 @@ export function MemberCallout({
     void projectPosition();
   }, [projectPosition, cameraKey]);
 
-  // Only show when the member has a meaningful presence to report.
-  const show = presence != null && pixel != null && !presence.isStale;
+  const handlePillLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    setPillSize((prev) =>
+      prev && prev.width === width && prev.height === height
+        ? prev
+        : { width, height }
+    );
+  }, []);
 
-  const place = presence?.place;
-  const duration = presence?.durationMinutes ?? 0;
-  const since = presence?.since;
-  const status = presence?.status;
-  const battery = presence?.batteryLevel;
-  const isCharging = presence?.isCharging;
+  const content = member && buildCallout(member, presence);
 
-  // Content lines
-  const topLabel = place
-    ? `Here for`
-    : statusLabel(status ?? "—");
-  const topValue = place ? formatDuration(duration) : statusLabel(status ?? "—");
-  const middleLine = address || place?.name || "Location unavailable";
-  const bottomLeft = since ? `Since ${sinceLabel(since)}` : "";
-  const bottomRight =
-    battery != null ? `${Math.round(battery)}%${isCharging ? " · Charging" : ""}` : "";
+  const onScreen =
+    pixel != null &&
+    pixel.x > -PIN_WIDTH &&
+    pixel.x < screenWidth + PIN_WIDTH &&
+    pixel.y > -PIN_HEIGHT &&
+    pixel.y < screenHeight + PIN_HEIGHT;
 
-  const cardWidth = 230;
-  const cardHeight = 144;
+  if (!member || !content || !pixel || !onScreen) return null;
 
-  // Place the callout above the pin, horizontally centered on the member.
-  const left = pixel
-    ? Math.max(8, Math.min(pixel.x - cardWidth / 2, screenWidth - cardWidth - 8))
-    : 8;
-  const top = pixel
-    ? Math.max(8, pixel.y - PIN_HEIGHT - PIN_GAP - cardHeight)
-    : 8;
+  const pillWidth = pillSize?.width ?? 0;
+  const pillHeight = pillSize?.height ?? 0;
+  const measured = pillSize != null;
+
+  const discCenterY = pixel.y - PIN_DISC_CENTER_Y;
+
+  // Reference placement: the pill's bottom-left corner tucks inside the
+  // disc's upper-right, cutting the crescent notch. Mirror it near the edge.
+  const fitsRight =
+    pixel.x + PIN_OVERLAP_X + pillWidth <= screenWidth - SCREEN_MARGIN;
+  const fitsLeft = pixel.x - PIN_OVERLAP_X - pillWidth >= SCREEN_MARGIN;
+
+  let left: number;
+  let top: number;
+  if (fitsRight) {
+    left = pixel.x + PIN_OVERLAP_X;
+    top = discCenterY - PIN_OVERLAP_Y - pillHeight;
+  } else if (fitsLeft) {
+    left = pixel.x - PIN_OVERLAP_X - pillWidth;
+    top = discCenterY - PIN_OVERLAP_Y - pillHeight;
+  } else {
+    left = pixel.x - pillWidth / 2;
+    top = pixel.y - PIN_HEIGHT - SCREEN_MARGIN - pillHeight;
+  }
+
+  left = Math.max(
+    SCREEN_MARGIN,
+    Math.min(left, screenWidth - pillWidth - SCREEN_MARGIN)
+  );
+  top = Math.max(
+    SCREEN_MARGIN,
+    Math.min(top, screenHeight - pillHeight - SCREEN_MARGIN)
+  );
 
   return (
-    <>
-      {show && (
-        <View
-          style={[
-            styles.container,
-            { left, top, width: cardWidth },
-            { opacity: presence?.isStale ? 0.5 : 1 },
-          ]}
-        >
-          <View
-            style={[
-              styles.card,
-              {
-                opacity: presence?.isStale ? 0.5 : 1,
-              },
-            ]}
-          >
-            <View style={styles.pointer}>
-              <View style={styles.pointerTriangle} />
-            </View>
-            <TouchableOpacity style={styles.content} onPress={onPress} activeOpacity={0.8}>
-              {/* Top row: place icon + "Here for" + duration */}
-              <View style={styles.topRow}>
-                <View style={[styles.iconTile, { backgroundColor: iconBg(place?.kind) }]}>
-                  <Ionicons
-                    name={(place?.icon ?? "location-outline") as any}
-                    size={18}
-                    color="#FFFFFF"
-                  />
-                </View>
-                <View style={styles.topText}>
-                  <Text style={styles.topLabel}>{topLabel}</Text>
-                  <Text style={styles.topValue}>{topValue}</Text>
-                </View>
-              </View>
-
-              <View style={styles.divider} />
-
-              {/* Middle: place / address */}
-              <View style={styles.middleRow}>
-                <Text style={styles.middleText}>{middleLine}</Text>
-              </View>
-
-              {/* Bottom: since + battery */}
-              <View style={styles.bottomRow}>
-                {bottomLeft ? (
-                  <Text style={styles.bottomText}>{bottomLeft}</Text>
-                ) : null}
-                {bottomRight ? (
-                  <Text style={styles.bottomText}>{bottomRight}</Text>
-                ) : null}
-              </View>
-            </TouchableOpacity>
-          </View>
+    <View
+      pointerEvents="box-none"
+      style={[styles.container, { left, top, opacity: measured ? 1 : 0 }]}
+    >
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={onPress}
+        onLayout={handlePillLayout}
+        style={[styles.pill, { maxWidth: screenWidth - SCREEN_MARGIN * 2 }]}
+      >
+        <PlaceIcon iconName={content.iconName} iconColor={content.iconBg} />
+        <View style={styles.textBlock}>
+          <Text style={styles.label} numberOfLines={1}>
+            {content.label}
+          </Text>
+          <Text style={styles.value} numberOfLines={1}>
+            {content.value}
+          </Text>
         </View>
-      )}
-    </>
+      </TouchableOpacity>
+    </View>
   );
 }
 
-function iconBg(kind: string | undefined): string {
-  switch (kind) {
-    case "home": return "#10B981";
-    case "work": return "#3B82F6";
-    case "school": return "#8B5CF6";
-    case "fitness": return "#EF4444";
-    case "shop": return "#F59E0B";
-    default: return "#6B7280";
+/** Illustrated home for "home"; single-colour Ionicons for every other kind. */
+function PlaceIcon({
+  iconName,
+  iconColor,
+}: {
+  iconName: string;
+  iconColor: string;
+}) {
+  if (iconName === "home") {
+    return (
+      <Image
+        source={houseIcon}
+        style={styles.houseImage}
+        resizeMode="contain"
+        accessibilityIgnoresInvertColors
+      />
+    );
   }
+
+  return (
+    <View style={styles.iconSlot}>
+      <Ionicons name={iconName as any} size={22} color={iconColor} />
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
   container: {
     position: "absolute",
-    alignItems: "center",
   },
-  card: {
-    width: 230,
-    backgroundColor: "#FFFFFF",
-    borderRadius: 16,
-    padding: 12,
-    gap: 8,
-    overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.22,
-    shadowRadius: 16,
-    elevation: 16,
-  },
-  pointer: {
-    position: "absolute",
-    bottom: -10,
-    left: 0,
-    width: 230,
-    alignItems: "center",
-  },
-  pointerTriangle: {
-    width: 0,
-    height: 0,
-    borderLeftWidth: 8,
-    borderRightWidth: 8,
-    borderTopWidth: 12,
-    borderLeftColor: "transparent",
-    borderRightColor: "transparent",
-    borderTopColor: "#FFFFFF",
-  },
-  content: {
-    padding: 2,
-  },
-  topRow: {
+  pill: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
+    backgroundColor: CALLOUT_BG,
+    borderRadius: 14,
+    paddingVertical: 3,
+    paddingHorizontal: 10,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 6,
   },
-  iconTile: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    justifyContent: "center",
-    alignItems: "center",
+  textBlock: {
+    flexShrink: 1,
   },
-  topText: {
-    flex: 1,
-  },
-  topLabel: {
+  label: {
     fontSize: 11,
     fontWeight: "600",
-    color: GLASS_INK_MUTED,
+    lineHeight: 13,
+    color: CALLOUT_LABEL,
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
-  topValue: {
-    fontSize: 15,
-    fontWeight: "800",
-    color: GLASS_INK,
-  },
-  divider: {
-    height: 1,
-    backgroundColor: "rgba(0,0,0,0.08)",
-    marginVertical: 2,
-  },
-  middleRow: {
-    paddingHorizontal: 2,
-  },
-  middleText: {
+  value: {
     fontSize: 14,
-    fontWeight: "600",
-    color: GLASS_INK,
-    flex: 1,
+    fontWeight: "800",
+    lineHeight: 17,
+    color: CALLOUT_VALUE,
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
-  bottomRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    paddingHorizontal: 2,
+  iconSlot: {
+    width: 24,
+    height: 24,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  bottomText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: GLASS_INK_MUTED,
+  houseImage: {
+    width: 26,
+    height: 21,
   },
 });
 

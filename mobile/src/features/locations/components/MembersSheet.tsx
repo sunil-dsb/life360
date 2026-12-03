@@ -1,20 +1,70 @@
-import { Text, TouchableOpacity, View } from "react-native";
-import React from "react";
+import { StyleSheet, Text, TouchableOpacity, View, ActivityIndicator } from "react-native";
+import React, { useCallback, useState } from "react";
 
-import { GlassIconButton } from "@/shared/components/GlassIconButton";
+import { GlassDialog, GlassIconButton } from "@/shared/components";
 import { SheetHeader } from "@/shared/components/SheetHeader";
-import { GLASS_PURPLE, GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
+import {
+  GLASS_GREEN,
+  GLASS_INK,
+  GLASS_INK_MUTED,
+  GLASS_PURPLE,
+  GLASS_RED,
+} from "@/shared/theme/glass";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import { getDeviceId } from "@/lib/db";
+import { removeMember } from "@/features/circles/services/circles";
+import { formatDuration, sinceLabel, statusLabel } from "@/features/locations/utils/geo";
+import { useCirclePresence } from "@/features/locations/hooks/useCirclePresence";
 
 type MembersSheetProps = {
   onClose: () => void;
   onMemberFocus?: (deviceId: string) => void;
+  circleId: string | null;
+  myRole: "admin" | "member" | null;
+  roles: Record<string, string>;
+  myLat: number | null;
+  myLng: number | null;
+  /** Member currently selected on the map — only this row is highlighted. */
+  selectedDeviceId?: string | null;
 };
 
-export function MembersSheet({ onClose, onMemberFocus }: MembersSheetProps) {
+function presenceColor(status: string | undefined): string {
+  switch (status) {
+    case "offline": return "#9CA3AF";
+    case "idle": return "#F59E0B";
+    default: return GLASS_GREEN;
+  }
+}
+
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.sqrt(a));
+}
+
+export function MembersSheet({
+  onClose,
+  onMemberFocus,
+  circleId,
+  myRole,
+  roles,
+  myLat,
+  myLng,
+  selectedDeviceId,
+}: MembersSheetProps) {
   const { members } = useLocationStore();
-  const [myDeviceId, setMyDeviceId] = React.useState<string | null>(null);
+  const [myDeviceId, setMyDeviceId] = useState<string | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<{
+    deviceId: string;
+    displayName: string;
+  } | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const isAdmin = myRole === "admin";
 
   React.useEffect(() => {
     (async () => {
@@ -35,11 +85,54 @@ export function MembersSheet({ onClose, onMemberFocus }: MembersSheetProps) {
     batteryLevel: number | null;
     isCharging: boolean;
     lastSeenAt: string;
+    status?: string;
   }[];
+
+  const { presenceMap, loading: presenceLoading } = useCirclePresence(
+    circleId ?? null,
+    !!circleId
+  );
 
   const handleRowPress = (deviceId: string) => {
     void onMemberFocus?.(deviceId);
   };
+
+  const handleRemove = useCallback(
+    (target: { deviceId: string; displayName: string }) => {
+      if (!circleId || !myDeviceId) return;
+      const isSelf = target.deviceId === myDeviceId;
+      if (!isAdmin && !isSelf) return;
+      setRemoveError(null);
+      setConfirmTarget(target);
+    },
+    [circleId, myDeviceId, isAdmin]
+  );
+
+  const dialogTarget = confirmTarget;
+  const dialogIsSelf = dialogTarget?.deviceId === myDeviceId;
+
+  const handleDialogConfirm = useCallback(async () => {
+    if (!circleId || !myDeviceId || !dialogTarget) return;
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      await removeMember(circleId, dialogTarget.deviceId, myDeviceId);
+      setConfirmTarget(null);
+      if (dialogIsSelf) {
+        onClose();
+      }
+    } catch (e) {
+      setRemoveError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRemoving(false);
+    }
+  }, [circleId, myDeviceId, dialogTarget, dialogIsSelf, onClose]);
+
+  const handleDialogCancel = useCallback(() => {
+    if (removing) return;
+    setConfirmTarget(null);
+    setRemoveError(null);
+  }, [removing]);
 
   return (
     <View style={styles.container}>
@@ -50,53 +143,162 @@ export function MembersSheet({ onClose, onMemberFocus }: MembersSheetProps) {
         onClose={onClose}
       />
 
-      <View style={styles.list}>
-        {membersArray.map((m) => (
-          <TouchableOpacity
-            key={m.deviceId}
-            style={[styles.row, m.deviceId === myDeviceId && styles.rowMine]}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel={`Center map on ${m.displayName}`}
-            onPress={() => handleRowPress(m.deviceId)}
-          >
-            <View style={styles.avatarWrap}>
-              <View style={[styles.avatar, { backgroundColor: GLASS_PURPLE }]}>
-                <Text style={styles.avatarText}>{m.displayName.charAt(0).toUpperCase()}</Text>
-              </View>
+      {presenceLoading && circleId && !presenceMap && Object.keys(presenceMap).length === 0 ? (
+        <View style={styles.empty}>
+          <ActivityIndicator size="small" color={GLASS_PURPLE} />
+          <Text style={styles.emptyText}>Checking locations…</Text>
+        </View>
+      ) : (
+        <View style={styles.list}>
+          {membersArray.map((m) => {
+            const p = presenceMap[m.deviceId];
+            const status = p?.status ?? m.status;
+            const isStale = p?.isStale ?? false;
+            const place = p?.place;
+            const duration = p?.durationMinutes ?? 0;
+            const since = p?.since ?? m.lastSeenAt;
+            const battery = p?.batteryLevel ?? m.batteryLevel ?? null;
+            const isCharging = p?.isCharging ?? m.isCharging;
+            const dotColor = presenceColor(status);
+            const role = roles[m.deviceId];
+            const isSelf = m.deviceId === myDeviceId;
+
+            // Status line text.
+            let statusText: string;
+            let statusSub: string;
+            if (!p && presenceLoading) {
+              statusText = "Checking location…";
+              statusSub = battery != null ? `${Math.round(battery)}%` : "—";
+            } else if (isStale || status === "offline") {
+              statusText = statusLabel(status ?? "offline");
+              statusSub = since ? `Last seen ${sinceLabel(since)}` : "—";
+            } else if (status === "at_place" && place) {
+              statusText = `At ${place.name}`;
+              statusSub = `Here for ${formatDuration(duration)}`;
+            } else if (status === "moving") {
+              statusText = "On the move";
+              statusSub = since ? `Since ${sinceLabel(since)}` : "—";
+            } else {
+              statusText = "Idle";
+              statusSub = since ? `Since ${sinceLabel(since)}` : "—";
+            }
+
+            // Battery subtext.
+            let batteryText: string;
+            if (battery != null) {
+              batteryText = `${Math.round(battery)}%`;
+              if (isCharging) batteryText += " · charging";
+              else if (battery < 20) batteryText += " · low";
+            } else {
+              batteryText = "—";
+            }
+
+            // Distance from you.
+            let distanceText: string | null = null;
+            if (myLat != null && myLng != null && m.lat && m.lng) {
+              const d = haversineMeters(myLat, myLng, m.lat, m.lng);
+              distanceText = d < 1000 ? `${Math.round(d)} m away` : `${(d / 1000).toFixed(1)} km away`;
+            }
+
+            return (
+              <TouchableOpacity
+                key={m.deviceId}
+                style={[
+                  styles.row,
+                  m.deviceId === selectedDeviceId && styles.rowSelected,
+                ]}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={`${m.displayName}, ${statusText}`}
+                onPress={() => handleRowPress(m.deviceId)}
+              >
+                <View style={styles.avatarWrap}>
+                  <View style={styles.avatarRing}>
+                    <View style={[styles.avatar, { borderColor: dotColor }]}>
+                      <Text style={styles.avatarText}>
+                        {(m.displayName ?? m.deviceId ?? "?").charAt(0).toUpperCase()}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.statusDot,
+                        { backgroundColor: dotColor },
+                      ]}
+                    />
+                  </View>
+                </View>
+                <View style={styles.info}>
+                  <View style={styles.nameRow}>
+                    <Text style={styles.name}>{m.displayName}</Text>
+                    {isSelf && (
+                      <Text style={styles.badge}>You</Text>
+                    )}
+                    {role === "admin" && (
+                      <Text style={styles.badgeAdmin}>Admin</Text>
+                    )}
+                  </View>
+                  <Text style={styles.statusText}>{statusText}</Text>
+                  <View style={styles.metaRow}>
+                    <Text style={styles.meta}>{batteryText}</Text>
+                    {distanceText && (
+                      <Text style={styles.meta}>· {distanceText}</Text>
+                    )}
+                    <Text style={styles.meta}>{statusSub}</Text>
+                  </View>
+                </View>
+                <View style={styles.actions}>
+                  <GlassIconButton
+                    icon="locate-outline"
+                    size={18}
+                    tint={GLASS_INK_MUTED}
+                    buttonSize={40}
+                    wash="none"
+                    accessibilityLabel={`Center map on ${m.displayName}`}
+                    onPress={() => handleRowPress(m.deviceId)}
+                  />
+                  {isAdmin && !isSelf && (
+                    <TouchableOpacity
+                      style={styles.removeButton}
+                      accessibilityLabel={`Remove ${m.displayName}`}
+                      onPress={() => handleRemove(m)}
+                    >
+                      <Text style={styles.removeText}>Remove</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+          {membersArray.length === 0 && (
+            <View style={styles.empty}>
+              <Text style={styles.emptyText}>No members in circle</Text>
             </View>
-            <View style={styles.info}>
-              <Text style={[styles.name, m.deviceId === myDeviceId && styles.nameMine]}>
-                {m.displayName}
-                {m.deviceId === myDeviceId && "  (you)"}
-              </Text>
-              <Text style={styles.meta}>
-                {m.batteryLevel != null ? `${Math.round(m.batteryLevel)}%` : "—%"}
-                {m.isCharging ? "  •  charging" : ""}
-              </Text>
-            </View>
-            <GlassIconButton
-              icon="locate-outline"
-              size={18}
-              tint={GLASS_INK_MUTED}
-              buttonSize={44}
-              wash="none"
-              accessibilityLabel={`Center map on ${m.displayName}`}
-              onPress={() => handleRowPress(m.deviceId)}
-            />
-          </TouchableOpacity>
-        ))}
-        {membersArray.length === 0 && (
-          <View style={styles.empty}>
-            <Text style={styles.emptyText}>No members online</Text>
-          </View>
-        )}
-      </View>
+          )}
+        </View>
+      )}
+      {/* Remove / Leave confirmation dialog */}
+      <GlassDialog
+        visible={!!confirmTarget}
+        icon={dialogIsSelf ? "log-out-outline" : "person-remove-outline"}
+        tone="danger"
+        title={dialogIsSelf ? "Leave Circle?" : `Remove ${dialogTarget?.displayName ?? ""}?`}
+        message={
+          dialogIsSelf
+            ? "You will no longer see this circle's members on the map."
+            : "This member will be removed from the circle."
+        }
+        confirmLabel={dialogIsSelf ? "Leave" : "Remove"}
+        cancelLabel="Cancel"
+        loading={removing}
+        error={removeError}
+        onConfirm={handleDialogConfirm}
+        onCancel={handleDialogCancel}
+      />
     </View>
   );
 }
 
-const styles: Record<string, any> = {
+const styles = StyleSheet.create({
   container: {},
   list: {
     paddingVertical: 8,
@@ -104,51 +306,125 @@ const styles: Record<string, any> = {
   row: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
     paddingVertical: 12,
+    backgroundColor: "rgba(255,255,255,0.5)",
+    borderRadius: 12,
+    marginHorizontal: 16,
+    marginBottom: 8,
   },
-  rowMine: {
+  rowSelected: {
     backgroundColor: "rgba(124, 58, 237, 0.10)",
   },
   avatarWrap: {
     alignItems: "center",
     justifyContent: "center",
   },
-  avatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  avatarRing: {
+    position: "relative",
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 2.5,
     justifyContent: "center",
     alignItems: "center",
+    overflow: "hidden",
+  },
+  avatar: {
+    width: 39,
+    height: 39,
+    borderRadius: 19.5,
+    borderWidth: 1.5,
+    borderColor: "#FFFFFF",
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: GLASS_PURPLE,
   },
   avatarText: {
     color: "#FFFFFF",
     fontWeight: "700",
-    fontSize: 14,
+    fontSize: 15,
+  },
+  statusDot: {
+    position: "absolute",
+    right: 2,
+    bottom: 2,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
   },
   info: {
     flex: 1,
     marginLeft: 12,
+  },
+  nameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   name: {
     fontSize: 15,
     fontWeight: "600",
     color: GLASS_INK,
   },
-  nameMine: {
+  badge: {
+    fontSize: 10,
+    fontWeight: "700",
     color: GLASS_PURPLE,
+    backgroundColor: "rgba(124, 58, 237, 0.12)",
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  badgeAdmin: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#0B5FFF",
+    backgroundColor: "rgba(11, 95, 255, 0.12)",
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  statusText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: GLASS_INK,
+    marginTop: 2,
+  },
+  metaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 2,
   },
   meta: {
-    fontSize: 13,
+    fontSize: 12,
     color: GLASS_INK_MUTED,
-    marginTop: 2,
+  },
+  actions: {
+    alignItems: "flex-end",
+    gap: 8,
+  },
+  removeButton: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  removeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: GLASS_RED,
   },
   empty: {
     alignItems: "center",
     paddingVertical: 40,
+    gap: 8,
   },
   emptyText: {
     fontSize: 14,
     color: GLASS_INK_MUTED,
   },
-};
+});
+
+MembersSheet.displayName = "MembersSheet";

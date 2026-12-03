@@ -64,8 +64,11 @@ export async function sendSOS(
   return res.json();
 }
 
-export async function getCircle(circleId: string) {
-  const res = await apiRequest(`/api/circles/${circleId}`);
+export async function getCircle(circleId: string, deviceId?: string) {
+  const url = deviceId
+    ? `/api/circles/${circleId}?deviceId=${encodeURIComponent(deviceId)}`
+    : `/api/circles/${circleId}`;
+  const res = await apiRequest(url);
   return res.json();
 }
 

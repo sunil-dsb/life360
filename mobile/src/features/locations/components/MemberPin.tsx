@@ -17,34 +17,45 @@ type MemberPinProps = ViewProps & {
   onPress?: () => void;
 };
 
-/** Deep purple used for the member pin disc, matching the reference. */
-const PIN_PURPLE = "#2E0B4F";
+/** Deep purple used for the member pin disc, sampled from the reference. */
+const PIN_PURPLE = "#240047";
 
-function statusColor(status: string | undefined): string {
-  switch (status) {
-    case "offline": return "#9CA3AF";
-    case "idle": return "#F59E0B";
-    case "moving":
-    case "at_place":
-    default: return "#10B981";
-  }
-}
+/**
+ * Pin geometry in dp. Exported so the callout can attach itself to the exact
+ * same disc without duplicating magic numbers.
+ */
+export const PIN_OUTER = 68;
+export const PIN_RING = 3;
+export const PIN_INNER = PIN_OUTER - PIN_RING * 2;
+/**
+ * The reference pin is a squircle, not a circle: its corner radius is ~40% of
+ * the width (measured 74px on a 190px face, 82px on the 208px ring), which
+ * leaves a flat top/bottom edge and fuller shoulders.
+ */
+const PIN_CORNER_RATIO = 0.4;
+export const PIN_RING_RADIUS = PIN_OUTER * PIN_CORNER_RATIO;
+export const PIN_DISC_RADIUS = PIN_RING_RADIUS - PIN_RING;
+/** Tail triangle height; its base sits at the bottom of the purple disc. */
+export const PIN_TAIL_HEIGHT = 10;
+/** Bottom of the purple face — where the tail's wide base starts. */
+export const PIN_DISC_BOTTOM = PIN_OUTER - PIN_RING;
+export const PIN_HEIGHT = PIN_DISC_BOTTOM + PIN_TAIL_HEIGHT;
+export const PIN_WIDTH = PIN_OUTER;
+/** Distance from the pin tip (the anchor point) up to the disc centre. */
+export const PIN_DISC_CENTER_Y = PIN_HEIGHT - PIN_OUTER / 2;
 
+/**
+ * Life360-style member pin: deep purple disc, thick white ring, short white
+ * tapered tail and a large white initial. Built from plain Views so it needs
+ * no native SVG module (the current dev build does not include one).
+ */
 export function MemberPin({
   deviceId,
   lat,
   lng,
   initials,
-  displayName,
-  batteryLevel,
-  isCharging,
-  lastSeenAt,
-  status,
-  isSelected = false,
   onPress,
 }: MemberPinProps) {
-  const size = isSelected ? 70 : 56;
-
   return (
     <Marker
       id={deviceId}
@@ -52,81 +63,76 @@ export function MemberPin({
       anchor="bottom"
       onPress={() => onPress?.()}
     >
-      <View
-        style={[
-          styles.markerWrap,
-          { width: size + 30, height: size + 20, transform: isSelected ? [{ scale: 1.06 }] : [] },
-        ]}
-      >
-        <View
-          style={[
-            styles.discBase,
-            isSelected && styles.discSelected,
-            { width: size, height: size, borderRadius: size / 2, backgroundColor: PIN_PURPLE },
-          ]}
-        >
-          <Text style={[styles.initials, { fontSize: isSelected ? 24 : 18 }]}>
-            {initials}
-          </Text>
-          <View
-            style={[
-              styles.statusDot,
-              { backgroundColor: statusColor(status) },
-            ]}
-          />
+      <View style={styles.marker}>
+        <View style={styles.ring}>
+          <View style={styles.disc}>
+            <Text style={styles.initials} allowFontScaling={false}>
+              {initials}
+            </Text>
+          </View>
         </View>
-        <View style={[styles.tail, { top: size - 10 }]} />
+        {/* Tail after the ring so it paints on top of it. The marker's single
+            drop shadow is cast from the combined silhouette, not the ring. */}
+        <View style={styles.tail} />
       </View>
     </Marker>
   );
 }
 
 const styles = StyleSheet.create({
-  markerWrap: {
+  marker: {
+    width: PIN_WIDTH,
+    height: PIN_HEIGHT,
     alignItems: "center",
-    justifyContent: "flex-start",
-  },
-  discBase: {
-    borderWidth: 4,
-    borderColor: "#FFFFFF",
-    justifyContent: "center",
-    alignItems: "center",
-    overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 10,
-    elevation: 8,
-  },
-  discSelected: {
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.4,
-    shadowRadius: 18,
-    elevation: 14,
-  },
-  initials: {
-    color: GLASS_INK_ON_PURPLE,
-    fontWeight: "800",
-    backgroundColor: "transparent",
-  },
-  statusDot: {
-    position: "absolute",
-    top: 8,
-    right: 8,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    borderWidth: 2.5,
-    borderColor: "#FFFFFF",
+    // One shadow for the whole silhouette (disc + tail), instead of an
+    // elevation shadow on the ring that gets painted over the tail.
+    filter: [
+      {
+        dropShadow: {
+          offsetX: 0,
+          offsetY: 3,
+          standardDeviation: 4,
+          color: "rgba(0,0,0,0.28)",
+        },
+      },
+    ],
   },
   tail: {
     position: "absolute",
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    bottom: 0,
+    left: (PIN_OUTER - 24) / 2,
+    width: 0,
+    height: 0,
+    borderLeftWidth: 12,
+    borderRightWidth: 12,
+    borderTopWidth: PIN_TAIL_HEIGHT,
+    borderLeftColor: "transparent",
+    borderRightColor: "transparent",
+    borderTopColor: "#FFFFFF",
+  },
+  ring: {
+    width: PIN_OUTER,
+    height: PIN_OUTER,
+    borderRadius: PIN_RING_RADIUS,
     backgroundColor: "#FFFFFF",
-    alignSelf: "center",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  disc: {
+    width: PIN_INNER,
+    height: PIN_INNER,
+    borderRadius: PIN_DISC_RADIUS,
+    backgroundColor: PIN_PURPLE,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  initials: {
+    color: GLASS_INK_ON_PURPLE,
+    fontSize: 24,
+    fontWeight: "800",
+    lineHeight: 27,
+    textAlign: "center",
+    includeFontPadding: false,
   },
 });
 

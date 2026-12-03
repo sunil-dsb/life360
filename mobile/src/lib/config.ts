@@ -1,4 +1,4 @@
-const API_BASE = process.env.EXPO_PUBLIC_API_BASE || "http://localhost:3000";
+const API_BASE = process.env.EXPO_PUBLIC_API_BASE || "http://10.0.2.2:3000";
 
 export const APP_CONFIG = {
   apiBase: API_BASE,

@@ -32,7 +32,7 @@ export default function MemberHistoryScreen() {
   if (loading) {
     return (
       <View style={styles.container}>
-        <StatusBar style="auto" />
+        <StatusBar style="dark" />
         <Text>Loading history...</Text>
       </View>
     );
@@ -41,7 +41,7 @@ export default function MemberHistoryScreen() {
   if (history.length === 0) {
     return (
       <View style={styles.container}>
-        <StatusBar style="auto" />
+        <StatusBar style="dark" />
         <View style={styles.emptyCard}>
           <Text style={styles.emptyTitle}>No movement history</Text>
           <Text style={styles.emptyText}>
@@ -62,7 +62,7 @@ export default function MemberHistoryScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar style="auto" />
+      <StatusBar style="dark" />
       <View style={styles.header}>
         <Text style={styles.title}>Movement History (24h)</Text>
         <TouchableOpacity style={styles.closeButton} onPress={() => {}}>

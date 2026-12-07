@@ -1,7 +1,7 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { View } from "react-native";
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import BootSplash from "@/features/auth/components/BootSplash";
 import { useAuthStore } from "@/features/auth/store/authStore";
@@ -11,30 +11,45 @@ import "@/features/locations/tasks/backgroundLocation";
 
 import * as SplashScreen from "expo-splash-screen";
 
+// Keep the native splash on screen until our JS BootSplash has laid out,
+// so there is never a frame where the window background shows through.
+// Calling this at module scope runs it as early as the module is evaluated,
+// before the first commit — which is what stops expo-splash-screen from
+// auto-hiding on the CONTENT_APPEARED marker while the bundle is still loading.
+void SplashScreen.preventAutoHideAsync();
+
 export default function RootLayout() {
   const status = useAuthStore((s) => s.status);
   const bootstrap = useAuthStore((s) => s.bootstrap);
   const mapReady = useAuthStore((s) => s.mapReady);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
+  const [bootReady, setBootReady] = useState(false);
+
+  const onBootLayout = useCallback(() => {
+    setBootReady(true);
+  }, []);
+
   useEffect(() => {
-    void SplashScreen.preventAutoHideAsync();
     void bootstrap();
   }, [bootstrap]);
 
-  // Hide the native splash as soon as bootstrap finishes. Signed-in users keep
-  // seeing the JS BootSplash overlay until the map's first frame; signed-out
-  // users must see onboarding instead of a permanent native splash.
+  // Release the native splash only once BootSplash is visible underneath it,
+  // so the handoff is purple → purple with no gap.
   useEffect(() => {
-    if (status === "ready") {
+    if (bootReady) {
       void SplashScreen.hideAsync();
     }
-  }, [status]);
+  }, [bootReady]);
 
-  const showBoot = status !== "ready" || (isAuthenticated && !mapReady);
+  // `true` when boot is genuinely done: auth resolved and, for signed-in users,
+  // the map has warmed up. BootSplash stays on screen (with a %) until then.
+  const isReady = status === "ready" && (!isAuthenticated || mapReady);
+
+  const showBoot = !bootReady || !isReady;
 
   return (
-    <View style={{ flex: 1 }}>
+    <View style={{ flex: 1, backgroundColor: "#240047" }}>
       <StatusBar style="dark" />
       <Stack>
         <Stack.Screen name="index" options={{ headerShown: false }} />
@@ -51,7 +66,7 @@ export default function RootLayout() {
       </Stack>
       {showBoot && (
         <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}>
-          <BootSplash onFinish={() => {}} />
+          <BootSplash onFinish={() => {}} onLayout={onBootLayout} isReady={isReady} />
         </View>
       )}
     </View>

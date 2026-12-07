@@ -1,26 +1,44 @@
 import { StatusBar } from "expo-status-bar";
-import { Animated, Easing, StyleSheet, Text, View } from "react-native";
-import React, { useCallback, useEffect, useMemo } from "react";
+import { Animated, Easing, Image, StyleSheet, Text, View } from "react-native";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { GLASS_PURPLE, GLASS_GREEN } from "@/shared/theme/glass";
-import {
-  PIN_OUTER,
-  PIN_RING,
-  PIN_TAIL_HEIGHT,
-  PIN_HEIGHT,
-  PIN_RING_RADIUS,
-  PIN_DISC_RADIUS,
-} from "@/features/locations/components/MemberPin";
+// Same asset the native splash uses (app.json expo-splash-screen image), at the
+// same 200dp width, so the mark never jumps when the native splash hands off.
+import splashIcon from "../../../../assets/splash-icon.png";
 
-/** Deep purple disc colour shared with MemberPin. */
 const PIN_PURPLE = "#240047";
+const MIN_DISPLAY_MS = 800; // never flash away on a fast boot
+const FADE_OUT_MS = 300;
 
-export default function BootSplash({ onFinish }: { onFinish: () => void }) {
+export default function BootSplash({
+  onFinish,
+  onLayout,
+  isReady = false,
+}: {
+  onFinish: () => void;
+  onLayout?: () => void;
+  isReady?: boolean;
+}) {
   const spin = useMemo(() => new Animated.Value(0), []);
   const rippleScale = useMemo(() => new Animated.Value(0), []);
   const rippleOpacity = useMemo(() => new Animated.Value(1), []);
   const float = useMemo(() => new Animated.Value(0), []);
   const progress = useMemo(() => new Animated.Value(0), []);
+  const contentOpacity = useMemo(() => new Animated.Value(0), []);
+  const fadeOut = useMemo(() => new Animated.Value(0), []);
+
+  const [pct, setPct] = useState(0);
+  const started = useRef(false);
+  const minTimeReached = useRef(false);
+  const completing = useRef(false);
+
+  // Read the animated progress into state so we can show a real percentage.
+  useEffect(() => {
+    const sub = progress.addListener(({ value }) => {
+      setPct(Math.round(value * 100));
+    });
+    return () => progress.removeListener(sub);
+  }, [progress]);
 
   const start = useCallback(() => {
     Animated.parallel([
@@ -50,7 +68,6 @@ export default function BootSplash({ onFinish }: { onFinish: () => void }) {
         ]),
         { iterations: -1 }
       ),
-      // Ripple rings expand behind the pin.
       Animated.loop(
         Animated.sequence([
           Animated.parallel([
@@ -82,28 +99,67 @@ export default function BootSplash({ onFinish }: { onFinish: () => void }) {
         ]),
         { iterations: -1 }
       ),
-      Animated.loop(
-        Animated.timing(progress, {
+      // Wordmark/tagline fade in after the mark establishes.
+      Animated.sequence([
+        Animated.delay(400),
+        Animated.timing(contentOpacity, {
           toValue: 1,
-          duration: 1500,
+          duration: 500,
           useNativeDriver: false,
         }),
-        { iterations: -1 }
-      ),
+      ]),
     ]).start();
-  }, [spin, float, rippleScale, rippleOpacity, progress]);
+  }, [spin, float, rippleScale, rippleOpacity, contentOpacity]);
+
+  // Ramp toward 90% while booting; snap to 100% once genuinely ready.
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: isReady ? 1 : 0.9,
+      duration: isReady ? 400 : 2500,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [progress, isReady]);
+
+  const maybeComplete = useCallback(() => {
+    if (completing.current) return;
+    if (!isReady || !minTimeReached.current) return;
+    completing.current = true;
+    Animated.sequence([
+      Animated.delay(250),
+      Animated.timing(fadeOut, {
+        toValue: 1,
+        duration: FADE_OUT_MS,
+        useNativeDriver: false,
+      }),
+    ]).start(() => {
+      onFinish();
+    });
+  }, [isReady, fadeOut, onFinish]);
 
   useEffect(() => {
     start();
-    // Keep the splash visible for a minimum time so it never blinks.
-    const t = setTimeout(onFinish, 700);
+    started.current = true;
+    const t = setTimeout(() => {
+      minTimeReached.current = true;
+      maybeComplete();
+    }, MIN_DISPLAY_MS);
     return () => clearTimeout(t);
-  }, [start, onFinish]);
+  }, [start, maybeComplete]);
+
+  useEffect(() => {
+    if (isReady) maybeComplete();
+  }, [isReady, maybeComplete]);
 
   return (
-    <View style={styles.root}>
-      <StatusBar style="dark" />
-      <View style={styles.center}>
+    <Animated.View
+      style={[
+        styles.root,
+        { opacity: fadeOut.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) },
+      ]}
+    >
+      <StatusBar style="light" />
+      <View style={styles.center} onLayout={onLayout}>
         {/* Background tint rings */}
         <View style={styles.tintRing1} />
         <View style={styles.tintRing2} />
@@ -112,45 +168,31 @@ export default function BootSplash({ onFinish }: { onFinish: () => void }) {
         <Animated.View style={[styles.ripple, { transform: [{ scale: rippleScale }], opacity: rippleOpacity }]} />
         <Animated.View style={[styles.rippleInner, { transform: [{ scale: rippleScale }], opacity: rippleOpacity }]} />
 
-        {/* Teardrop pin */}
-        <Animated.View style={[styles.pinWrap, { transform: [{ translateY: float }] }]}>
-          {/* Thick white ring */}
-          <View style={styles.ring}>
-            {/* Purple disc */}
-            <View style={styles.disc}>
-              <Animated.View
-                style={[
-                  styles.mark,
-                  { transform: [{ rotateZ: spin.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] }) }] },
-                ]}
-              >
-                <Text style={styles.markText}>◐</Text>
-              </Animated.View>
-            </View>
-            {/* Tail inside the ring so its shadow doesn't grey it out */}
-            <View style={styles.tail} />
-          </View>
+        {/* Brand mark — same asset + size as the native splash */}
+        <Animated.View style={[styles.markWrap, { transform: [{ translateY: float }] }]}>
+          <Image source={splashIcon} style={styles.mark} resizeMode="contain" />
         </Animated.View>
 
-        {/* Wordmark */}
-        <View style={styles.wordmarkWrap}>
-          <Text style={styles.wordmark}>Life360</Text>
-          <Text style={styles.tagline}>Keeping your circle close</Text>
-        </View>
-
-        {/* Slim progress bar */}
-        <View style={styles.progressTrack}>
-          <Animated.View style={[styles.progressFill, { width: progress.interpolate({ inputRange: [0, 1], outputRange: [0, 70] }) }]} />
-        </View>
+        {/* Wordmark + tagline + loader (stacked below the pin) */}
+        <Animated.View style={[styles.bottomBlock, { opacity: contentOpacity }]}>
+          <View style={styles.wordmarkWrap}>
+            <Text style={styles.wordmark}>Life360</Text>
+            <Text style={styles.tagline}>Keeping your circle close</Text>
+          </View>
+          <View style={styles.progressTrack}>
+            <Animated.View style={[styles.progressFill, { width: progress.interpolate({ inputRange: [0, 1], outputRange: [0, 200] }) }]} />
+          </View>
+          <Text style={styles.pct}>{pct}%</Text>
+        </Animated.View>
       </View>
-    </View>
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: "#FFFFFF",
+    backgroundColor: PIN_PURPLE,
   },
   center: {
     flex: 1,
@@ -164,7 +206,7 @@ const styles = StyleSheet.create({
     width: 300,
     height: 300,
     borderRadius: 150,
-    backgroundColor: "rgba(124, 58, 237, 0.06)",
+    backgroundColor: "rgba(255, 255, 255, 0.05)",
   },
   tintRing2: {
     position: "absolute",
@@ -173,7 +215,7 @@ const styles = StyleSheet.create({
     width: 340,
     height: 340,
     borderRadius: 170,
-    backgroundColor: "rgba(124, 58, 237, 0.04)",
+    backgroundColor: "rgba(255, 255, 255, 0.03)",
   },
   ripple: {
     position: "absolute",
@@ -193,100 +235,58 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  pinWrap: {
-    width: PIN_OUTER,
-    height: PIN_HEIGHT,
-    alignItems: "center",
-    justifyContent: "flex-start",
-    filter: [
-      {
-        dropShadow: {
-          offsetX: 0,
-          offsetY: 3,
-          standardDeviation: 4,
-          color: "rgba(0,0,0,0.28)",
-        },
-      },
-    ],
-  },
-  tail: {
-    position: "absolute",
-    bottom: -(PIN_HEIGHT - PIN_OUTER),
-    left: (PIN_OUTER - 24) / 2,
-    width: 0,
-    height: 0,
-    borderLeftWidth: 12,
-    borderRightWidth: 12,
-    borderTopWidth: PIN_TAIL_HEIGHT,
-    borderLeftColor: "transparent",
-    borderRightColor: "transparent",
-    borderTopColor: "#FFFFFF",
-  },
-  ring: {
-    width: PIN_OUTER,
-    height: PIN_OUTER,
-    borderRadius: PIN_RING_RADIUS,
-    backgroundColor: "#FFFFFF",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  disc: {
-    width: PIN_OUTER - PIN_RING * 2,
-    height: PIN_OUTER - PIN_RING * 2,
-    borderRadius: PIN_DISC_RADIUS,
-    backgroundColor: PIN_PURPLE,
+  markWrap: {
+    width: 200,
+    height: 200,
     alignItems: "center",
     justifyContent: "center",
   },
   mark: {
-    width: "52%",
-    height: "52%",
-    borderRadius: 999,
-    backgroundColor: GLASS_GREEN,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 4,
-  },
-  markText: {
-    color: "#FFFFFF",
-    fontSize: 18,
-    lineHeight: 22,
-    textAlign: "center",
+    width: 200,
+    height: 200,
   },
   wordmarkWrap: {
-    marginTop: 28,
     alignItems: "center",
+    marginTop: 12,
   },
   wordmark: {
     fontSize: 40,
     fontWeight: "800",
-    color: "#1A1A1E",
+    color: "#FFFFFF",
     letterSpacing: -0.5,
+    textAlign: "center",
   },
   tagline: {
     fontSize: 13,
-    color: GLASS_PURPLE,
+    color: "rgba(255, 255, 255, 0.75)",
     fontWeight: "600",
     letterSpacing: 1,
     marginTop: 6,
     textAlign: "center",
   },
+  bottomBlock: {
+    alignItems: "center",
+    marginTop: 44,
+  },
   progressTrack: {
     width: 200,
     height: 4,
     borderRadius: 2,
-    backgroundColor: "rgba(124, 58, 237, 0.10)",
+    backgroundColor: "rgba(255, 255, 255, 0.18)",
     marginTop: 24,
     overflow: "hidden",
   },
   progressFill: {
     height: 4,
-    backgroundColor: GLASS_PURPLE,
+    backgroundColor: "#FFFFFF",
     borderRadius: 2,
+  },
+  pct: {
+    marginTop: 10,
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#FFFFFF",
+    letterSpacing: 1,
   },
 });
 

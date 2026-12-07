@@ -10,7 +10,6 @@ import {
   GLASS_INK_ON_PURPLE,
   GLASS_RADIUS_MD,
   GLASS_RED,
-  glassShadow,
 } from "@/shared/theme/glass";
 
 type GlassButtonVariant = "primary" | "secondary" | "danger";
@@ -88,19 +87,16 @@ export function GlassButton({
         return {
           wash: GLASS_PURPLE,
           textColor: GLASS_INK_ON_PURPLE,
-          shadow: glassShadow(8),
         };
       case "danger":
         return {
           wash: GLASS_RED,
           textColor: GLASS_INK_ON_PURPLE,
-          shadow: glassShadow(8),
         };
       default: // secondary
         return {
           wash: GLASS_BUTTON_WASH,
           textColor: GLASS_INK,
-          shadow: glassShadow(6),
         };
     }
   }, [variant]);
@@ -131,7 +127,14 @@ export function GlassButton({
         style={[
           { transform: [{ scale: scaleAnimValue }] },
           styles.inner,
-          { backgroundColor: config.wash, borderRadius: radius, overflow: "hidden" },
+          {
+            backgroundColor: isDisabled
+              ? "rgba(124, 58, 237, 0.10)"
+              : config.wash,
+            borderRadius: radius,
+            overflow: "hidden",
+            opacity: 1,
+          },
         ]}
       >
         <View style={styles.row}>
@@ -152,7 +155,14 @@ export function GlassButton({
           ) : (
             <View style={styles.childrenWrap}>
               {typeof children === "string" ? (
-                <Text style={[styles.text, { color: config.textColor }]}>
+                <Text
+                  style={[
+                    styles.text,
+                    {
+                      color: isDisabled ? GLASS_INK_MUTED : config.textColor,
+                    },
+                  ]}
+                >
                   {children}
                 </Text>
               ) : (
@@ -173,6 +183,7 @@ const styles = StyleSheet.create({
     alignSelf: "stretch",
   },
   inner: {
+    flex: 1,
     alignItems: "center",
     justifyContent: "center",
   },

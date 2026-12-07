@@ -8,7 +8,6 @@ import {
   GLASS_PURPLE,
   GLASS_RED,
   GLASS_RADIUS_MD,
-  glassShadow,
 } from "@/shared/theme/glass";
 
 type GlassTextFieldProps = ViewProps & TextInputProps & {
@@ -62,9 +61,9 @@ export function GlassTextField({
   );
 
   const wash = useMemo(() => {
-    if (hasError) return "rgba(239, 68, 68, 0.10)";
-    if (focused) return "rgba(124, 58, 237, 0.16)";
-    return backgroundColor ?? "rgba(255, 255, 255, 0.90)";
+    if (hasError) return "rgba(239, 68, 68, 0.08)";
+    if (focused) return "#FFFFFF";
+    return backgroundColor ?? "#F4F4F7";
   }, [hasError, focused, backgroundColor]);
 
   const inputStyle = useMemo(() => [
@@ -86,11 +85,20 @@ export function GlassTextField({
         style={[
           styles.field,
           {
-            ...glassShadow(focused ? 6 : 4),
             backgroundColor: wash,
+            borderWidth: 1.5,
+            borderColor: hasError
+              ? "rgba(239, 68, 68, 0.6)"
+              : focused
+                ? GLASS_PURPLE
+                : "transparent",
+            shadowColor: "#000000",
+            shadowOffset: { width: 0, height: 1 },
+            shadowOpacity: 0.06,
+            shadowRadius: 2,
+            elevation: 1,
           },
         ]}
-        accessibilityRole="textbox"
         accessibilityState={{ disabled: !editable }}
       >
         <View style={styles.row}>
@@ -116,9 +124,10 @@ export function GlassTextField({
             editable={editable}
             selectTextOnFocus={false}
             placeholderTextColor={GLASS_INK_MUTED}
+            underlineColorAndroid="transparent"
             {...(Platform.OS === "web" || Platform.OS === "ios"
-              ? { autoCorrect: false }
-              : {})}
+              ? { autoCorrect: false, cursorColor: GLASS_PURPLE }
+              : { selectionColor: GLASS_PURPLE })}
             {...props}
           />
         </View>
@@ -178,7 +187,7 @@ const styles = StyleSheet.create({
     color: GLASS_INK,
     paddingVertical: 0,
     paddingHorizontal: 0,
-    height: undefined,
+    backgroundColor: "transparent",
     textAlignVertical: "center",
   },
   helper: {

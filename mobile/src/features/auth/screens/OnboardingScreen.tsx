@@ -1,6 +1,14 @@
 import { useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import {
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useState } from "react";
@@ -136,13 +144,23 @@ export default function OnboardingScreen() {
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
-      <View style={[styles.content, { paddingTop: topPadding }]}>
-        {/* Single subtle top glow */}
-        <View style={styles.topGlow} />
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        keyboardVerticalOffset={0}
+      >
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={[styles.contentInner, { paddingTop: topPadding }]}>
+            <BrandMark compact animate={false} />
 
-        <BrandMark compact />
-
-        <Text style={styles.stepText}>Step 1 of 2</Text>
+        <View style={styles.steps}>
+          <View style={[styles.dot, styles.dotActive]} />
+          <View style={styles.dot} />
+        </View>
 
         {/* Card: solid white surface with shadow */}
         <SolidSurface style={styles.card} washColor="#FFFFFF">
@@ -152,9 +170,7 @@ export default function OnboardingScreen() {
                 <View style={styles.iconChip}>
                   <Ionicons name="person-outline" size={22} color={GLASS_PURPLE} />
                 </View>
-                <Text style={styles.title}>
-                  What should we call you on the map?
-                </Text>
+                <Text style={styles.title}>What&apos;s your name?</Text>
                 <GlassTextField
                   label="Display name"
                   icon="person-outline"
@@ -166,6 +182,7 @@ export default function OnboardingScreen() {
                   returnKeyType="done"
                   onSubmitEditing={handleSaveName}
                   maxLength={50}
+                  helper="This is how your circle sees you."
                 />
                 <GlassButton
                   variant="primary"
@@ -288,6 +305,8 @@ export default function OnboardingScreen() {
 
         <View style={styles.spacer} />
       </View>
+    </ScrollView>
+  </KeyboardAvoidingView>
     </View>
   );
 }
@@ -297,29 +316,34 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#FFFFFF",
   },
-  content: {
-    flex: 1,
+  flex: { flex: 1 },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: "center",
     alignItems: "center",
     paddingHorizontal: 24,
     paddingBottom: 24,
   },
-  topGlow: {
-    position: "absolute",
-    top: -80,
-    left: -60,
-    width: 220,
-    height: 220,
-    borderRadius: 110,
-    backgroundColor: "rgba(124, 58, 237, 0.06)",
+  contentInner: {
+    alignItems: "center",
+    width: "100%",
   },
-  stepText: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: GLASS_INK_MUTED,
-    letterSpacing: 1,
-    marginTop: 8,
-    marginBottom: 16,
-    textAlign: "center",
+  steps: {
+    flexDirection: "row",
+    gap: 6,
+    marginTop: 20,
+    marginBottom: 20,
+  },
+  dot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "rgba(124, 58, 237, 0.20)",
+  },
+  dotActive: {
+    backgroundColor: GLASS_PURPLE,
+    width: 18,
+    borderRadius: 3,
   },
   card: {
     width: "100%",
@@ -329,6 +353,7 @@ const styles = StyleSheet.create({
   cardContent: {
     padding: 24,
     alignItems: "center",
+    gap: 16,
   },
   iconChip: {
     width: 44,

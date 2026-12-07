@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import { DeviceIdentity } from "../types";
 
-import { getDeviceId, getDisplayName } from "@/lib/db";
+import {
+  generateAndSetDeviceId,
+  getDeviceId,
+  getDisplayName,
+} from "@/lib/db";
 
 interface AuthState {
   deviceId: string | null;
@@ -36,10 +40,15 @@ export const useAuthStore = create<AuthState>((set) => ({
       mapReady: false,
     }),
   bootstrap: async () => {
-    const [deviceId, displayName] = await Promise.all([
+    let [deviceId, displayName] = await Promise.all([
       getDeviceId(),
       getDisplayName(),
     ]);
+    // Every app install needs a stable device identity before onboarding can
+    // register the device with the backend. Create one on first launch.
+    if (!deviceId) {
+      deviceId = await generateAndSetDeviceId();
+    }
     set({
       deviceId,
       displayName,

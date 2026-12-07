@@ -1,19 +1,36 @@
 import { Animated, Easing, StyleSheet, Text, View } from "react-native";
+import {
+  Svg,
+  Rect,
+  Circle,
+  Polygon,
+  Path,
+  Defs,
+  RadialGradient,
+  LinearGradient,
+  Stop,
+  G as SvgGroup,
+} from "react-native-svg";
 import React, { useCallback, useEffect, useMemo } from "react";
 
 import {
   PIN_OUTER,
   PIN_TAIL_HEIGHT,
   PIN_RING,
-  PIN_DISC_RADIUS,
 } from "@/features/locations/components/MemberPin";
-import { GLASS_GREEN, GLASS_PURPLE } from "@/shared/theme/glass";
+import { GLASS_PURPLE } from "@/shared/theme/glass";
 
 /** Deep purple disc colour shared with MemberPin. */
 const PIN_PURPLE = "#240047";
 
 /** Container width keeps the mark centered and prevents layout shifts. */
 const MARK_CONTAINER_WIDTH = 260;
+
+/** Local canvas the pin geometry is authored on (mirrors assets/brand/pin.svg). */
+const PIN_LOCAL_W = 68;
+const PIN_LOCAL_H = 75;
+const DISC_LOCAL_INSET = PIN_RING; // 3
+const DISC_LOCAL_SIZE = PIN_LOCAL_W - DISC_LOCAL_INSET * 2; // 62
 
 type BrandMarkProps = {
   /** Compact variant used inside headers / onboarding title area. */
@@ -42,12 +59,10 @@ export function BrandMark({
   const haloSize = compact ? 64 : PIN_OUTER * 1.2;
   const tailHeight = compact ? 6 : PIN_TAIL_HEIGHT;
   const haloRadius = haloSize / 2;
-  const discRadius = compact ? pinSize * 0.3 : PIN_DISC_RADIUS;
   const wordmarkSize = fontSize ?? (compact ? 24 : 40);
   const taglineSize = compact ? 11 : 13;
-  const gap = compact ? 14 : 28;
+  const gap = compact ? 20 : 28;
 
-  const spin = useMemo(() => new Animated.Value(0), []);
   const rippleScale = useMemo(() => new Animated.Value(0), []);
   const rippleOpacity = useMemo(() => new Animated.Value(1), []);
   const float = useMemo(() => new Animated.Value(0), []);
@@ -57,15 +72,6 @@ export function BrandMark({
 
     if (animate) {
       animations.push(
-        Animated.loop(
-          Animated.timing(spin, {
-            toValue: 1,
-            duration: 1400,
-            easing: Easing.inOut(Easing.linear),
-            useNativeDriver: true,
-          }),
-          { iterations: -1 },
-        ),
         Animated.loop(
           Animated.sequence([
             Animated.timing(float, {
@@ -118,17 +124,16 @@ export function BrandMark({
     }
 
     Animated.parallel(animations).start();
-  }, [animate, spin, float, rippleScale, rippleOpacity]);
+  }, [animate, float, rippleScale, rippleOpacity]);
 
   useEffect(() => {
     start();
     return () => {
-      spin.stopAnimation();
       float.stopAnimation();
       rippleScale.stopAnimation();
       rippleOpacity.stopAnimation();
     };
-  }, [start, spin, float, rippleScale, rippleOpacity]);
+  }, [start, float, rippleScale, rippleOpacity]);
 
   return (
     <View style={[styles.root, { width: MARK_CONTAINER_WIDTH }]}>
@@ -149,12 +154,13 @@ export function BrandMark({
         <Animated.View
           style={[
             styles.ripple,
+            { width: haloSize, height: haloSize },
             { transform: [{ scale: rippleScale }], opacity: rippleOpacity },
           ]}
         />
       )}
 
-      {/* Pin: white ring → purple disc → green spinning mark → tail */}
+      {/* Pin: white ring → purple disc → green spinning globe → white tail */}
       <Animated.View
         style={[
           styles.pinWrap,
@@ -162,73 +168,79 @@ export function BrandMark({
           { transform: [{ translateY: float }] },
         ]}
       >
-        <View
-          style={[
-            styles.tail,
-            {
-              width: 0,
-              height: 0,
-              borderLeftWidth: pinSize / 4,
-              borderRightWidth: pinSize / 4,
-              borderTopWidth: tailHeight,
-              borderLeftColor: "transparent",
-              borderRightColor: "transparent",
-              borderTopColor: "#FFFFFF",
-            },
-          ]}
-        />
-        <View
-          style={[
-            styles.ring,
-            {
-              width: haloSize * 0.7,
-              height: haloSize * 0.7,
-              borderRadius: haloRadius * 0.7,
-              backgroundColor: "#FFFFFF",
-              alignSelf: "center",
-            },
-          ]}
-        />
-        <View
-          style={[
-            styles.disc,
-            {
-              width: pinSize - PIN_RING * 2,
-              height: pinSize - PIN_RING * 2,
-              borderRadius: discRadius,
-              backgroundColor: PIN_PURPLE,
-              alignSelf: "center",
-            },
-          ]}
+        <Svg
+          width={pinSize}
+          height={pinSize + tailHeight}
+          viewBox={`0 0 ${PIN_LOCAL_W} ${PIN_LOCAL_H}`}
         >
-          <Animated.View
-            style={[
-              styles.mark,
-              {
-                width: "52%",
-                height: "52%",
-                borderRadius: 999,
-                backgroundColor: GLASS_GREEN,
-                alignSelf: "center",
-                transform: [
-                  {
-                    rotateZ: spin.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: ["0deg", "360deg"],
-                    }),
-                  },
-                ],
-              },
-            ]}
-          >
-            <Text style={styles.markText}>◐</Text>
-          </Animated.View>
-        </View>
+          <Defs>
+            <LinearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+              <Stop offset="0" stopColor="#FFFFFF" />
+              <Stop offset="1" stopColor="#EFE9FA" />
+            </LinearGradient>
+            <RadialGradient id="disc" cx="0.32" cy="0.22" r="0.95">
+              <Stop offset="0" stopColor="#3D0070" />
+              <Stop offset="0.55" stopColor="#240047" />
+              <Stop offset="1" stopColor="#14002A" />
+            </RadialGradient>
+            <RadialGradient id="globe" cx="0.35" cy="0.28" r="0.8">
+              <Stop offset="0" stopColor="#3EE0A0" />
+              <Stop offset="0.55" stopColor="#10B981" />
+              <Stop offset="1" stopColor="#0B8A61" />
+            </RadialGradient>
+          </Defs>
+
+          {/* Tail */}
+          <Polygon points="22,65 46,65 34,75" fill="#FFFFFF" />
+
+          {/* White ring */}
+          <Rect
+            x="0"
+            y="0"
+            width={PIN_LOCAL_W}
+            height={PIN_LOCAL_W}
+            rx={PIN_LOCAL_W * 0.4}
+            fill="url(#ring)"
+          />
+
+          {/* Purple disc */}
+          <Rect
+            x={DISC_LOCAL_INSET}
+            y={DISC_LOCAL_INSET}
+            width={DISC_LOCAL_SIZE}
+            height={DISC_LOCAL_SIZE}
+            rx={24.2}
+            fill="url(#disc)"
+          />
+
+          {/* Spinning green globe with white highlight */}
+          <SvgGroup>
+            <Circle cx="34" cy="34" r="16.12" fill="url(#globe)" />
+            <Circle
+              cx="34"
+              cy="34"
+              r="12.4"
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth={2.2}
+              opacity={0.95}
+            />
+            <Path
+              d="M34 21.6 A12.4 12.4 0 0 0 34 46.4 Z"
+              fill="#FFFFFF"
+              opacity={0.95}
+            />
+          </SvgGroup>
+        </Svg>
       </Animated.View>
 
       <View style={[styles.wordmarkWrap, { marginTop: gap }]}>
-        <Text style={[styles.wordmark, { fontSize: wordmarkSize }]}>{wordmark}</Text>
-        <Text style={[styles.tagline, { fontSize: taglineSize }]}>{tagline}</Text>
+        <Text style={[styles.wordmark, { fontSize: wordmarkSize }]}>
+          {wordmark}
+        </Text>
+        <Text style={[styles.tagline, { fontSize: taglineSize }]}>
+          {tagline}
+        </Text>
       </View>
     </View>
   );
@@ -253,46 +265,12 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 0,
     left: 0,
-    right: 0,
-    bottom: 0,
     alignItems: "center",
     justifyContent: "center",
   },
   pinWrap: {
     alignItems: "center",
     justifyContent: "flex-start",
-  },
-  tail: {
-    position: "absolute",
-    bottom: 0,
-  },
-  ring: {
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.28,
-    shadowRadius: 5,
-    elevation: 8,
-  },
-  disc: {
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  mark: {
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 4,
-  },
-  markText: {
-    color: "#FFFFFF",
-    fontSize: 18,
-    lineHeight: 22,
-    textAlign: "center",
   },
   wordmarkWrap: {
     alignItems: "center",

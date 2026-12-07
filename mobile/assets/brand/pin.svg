@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  
+  <defs>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EFE9FA"/>
+    </linearGradient>
+    <radialGradient id="disc" cx="0.32" cy="0.22" r="0.95">
+      <stop offset="0" stop-color="#3D0070"/>
+      <stop offset="0.55" stop-color="#240047"/>
+      <stop offset="1" stop-color="#14002A"/>
+    </radialGradient>
+    <radialGradient id="globe" cx="0.35" cy="0.28" r="0.8">
+      <stop offset="0" stop-color="#3EE0A0"/>
+      <stop offset="0.55" stop-color="#10B981"/>
+      <stop offset="1" stop-color="#0B8A61"/>
+    </radialGradient>
+    <radialGradient id="bg" cx="0.5" cy="0.42" r="0.78">
+      <stop offset="0" stop-color="#3E0078"/>
+      <stop offset="0.55" stop-color="#2A0055"/>
+      <stop offset="1" stop-color="#16002C"/>
+    </radialGradient>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3.4"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <g transform="translate(149.91 112.64) scale(10.6496)">
+    
+    <g opacity="0.20" filter="url(#soft)" transform="translate(0 1.6)">
+      <polygon points="22,65 46,65 34,75" fill="#000000"/>
+      <rect x="0" y="0" width="68" height="68" rx="27.200000000000003" fill="#000000"/>
+    </g>
+  
+    <polygon points="22,65 46,65 34,75" fill="url(#ring)"/>
+    <rect x="0" y="0" width="68" height="68" rx="27.200000000000003" fill="url(#ring)"/>
+    <rect x="3" y="3" width="62" height="62" rx="24.200000000000003" fill="#FFFFFF"/>
+    <circle cx="34" cy="34" r="16.12" fill="url(#globe)"/>
+    <circle cx="34" cy="34" r="12.4" fill="none" stroke="#FFFFFF" stroke-width="2.2" opacity="0.95"/>
+    <path d="M34 21.6 A12.4 12.4 0 0 0 34 46.4 Z" fill="#FFFFFF" opacity="0.95"/>
+    <ellipse cx="28.5" cy="27.5" rx="4.6" ry="3.2" fill="#FFFFFF" opacity="0.16" transform="rotate(-22 28.5 27.5)"/>
+  
+  </g>
+</svg>

@@ -11,8 +11,9 @@
     },
     "scheme": "life360",
     "android": {
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#240047",
+        "adaptiveIcon": {
+        "backgroundColor": "#240047",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -36,17 +37,18 @@
       "expo-router",
       "expo-notifications",
       "expo-task-manager",
+      "expo-system-ui",
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#FFFFFF",
+          "backgroundColor": "#240047",
           "image": "./assets/splash-icon.png",
-          "imageWidth": 180,
+          "imageWidth": 200,
           "resizeMode": "contain",
           "dark": {
-            "backgroundColor": "#000000",
+            "backgroundColor": "#240047",
             "image": "./assets/splash-icon.png",
-            "imageWidth": 180
+            "imageWidth": 200
           }
         }
       ]

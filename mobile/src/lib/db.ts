@@ -28,6 +28,23 @@ export async function getDatabase() {
   return db;
 }
 
+function generateDeviceId(): string {
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(
+    /[xy]/g,
+    (c) => {
+      const r = (Math.random() * 16) | 0;
+      const v = c === "x" ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    }
+  );
+}
+
+export async function generateAndSetDeviceId(): Promise<string> {
+  const deviceId = generateDeviceId();
+  await setDeviceId(deviceId);
+  return deviceId;
+}
+
 export async function getDeviceId(): Promise<string | null> {
   const database = await getDatabase();
   const result = await database.getAllAsync<{ key: string; value: string }>(

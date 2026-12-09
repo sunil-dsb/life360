@@ -8,5 +8,4 @@ export type {
 export {
   sendLocationsBatch,
   getDeviceHistory,
-  sendSOS,
 } from "./services/locations";

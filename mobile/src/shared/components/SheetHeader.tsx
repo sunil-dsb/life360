@@ -1,4 +1,4 @@
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View, Pressable } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React from "react";
 
@@ -18,11 +18,19 @@ export function SheetHeader({
   leadingIcon,
   leadingColor = GLASS_PURPLE,
   title,
-  showDragHandle = false,
+  showDragHandle = true,
 }: SheetHeaderProps) {
   return (
     <View style={showDragHandle ? styles.wrapWithHandle : undefined}>
-      {showDragHandle ? <View style={styles.dragHandle} /> : null}
+      {showDragHandle ? (
+        <Pressable
+          style={styles.handleTarget}
+          hitSlop={{ top: 8, bottom: 8, left: 12, right: 12 }}
+          onPress={() => {}}
+        >
+          <View style={styles.dragHandle} />
+        </Pressable>
+      ) : null}
       <View style={styles.container}>
         {leadingIcon ? (
           <Ionicons name={leadingIcon} size={22} color={leadingColor} />
@@ -48,6 +56,17 @@ const styles = StyleSheet.create({
   wrapWithHandle: {
     paddingTop: 8,
   },
+  handleTarget: {
+    alignSelf: "center",
+    marginBottom: 4,
+  },
+  dragHandle: {
+    width: 36,
+    height: 6,
+    backgroundColor: "#9CA3AF",
+    borderRadius: 3,
+    alignSelf: "center",
+  },
   container: {
     flexDirection: "row",
     alignItems: "center",
@@ -64,13 +83,5 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: GLASS_INK,
     textAlign: "center",
-  },
-  dragHandle: {
-    width: 36,
-    height: 5,
-    backgroundColor: "#CBD5E1",
-    borderRadius: 3,
-    alignSelf: "center",
-    marginBottom: 2,
   },
 });

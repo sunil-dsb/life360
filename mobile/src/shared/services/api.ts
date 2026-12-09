@@ -1,4 +1,29 @@
-import { APP_CONFIG, fetchWithTimeout } from "@/lib/config";
+import {
+  APP_CONFIG,
+  fetchWithTimeout,
+  requestJson,
+} from "@/lib/config";
+
+export interface CircleMember {
+  deviceId: string;
+  displayName?: string | null;
+  lastLat?: number | null;
+  lastLng?: number | null;
+  batteryLevel?: number | null;
+  isCharging?: boolean;
+  lastSeenAt?: string;
+  role?: string;
+  status?: string;
+}
+
+export interface CircleResponse {
+  id: string;
+  name: string;
+  inviteCode: string;
+  members?: CircleMember[];
+  places?: unknown[];
+  callerRole?: string | null;
+}
 
 export async function apiRequest(
   path: string,
@@ -19,19 +44,24 @@ export async function registerDevice(
   displayName: string,
   pushToken?: string
 ) {
-  const res = await apiRequest("/api/devices/register", {
+  const res = await requestJson(`${APP_CONFIG.apiBase}/api/devices/register`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ deviceId, displayName, pushToken }),
   });
-  return res.json();
+  return res;
 }
 
 export async function syncPushToken(deviceId: string, pushToken: string) {
-  const res = await apiRequest(`/api/devices/${deviceId}/push-token`, {
-    method: "PUT",
-    body: JSON.stringify({ pushToken }),
-  });
-  return res.json();
+  const res = await requestJson(
+    `${APP_CONFIG.apiBase}/api/devices/${deviceId}/push-token`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pushToken }),
+    }
+  );
+  return res;
 }
 
 export async function sendLocationsBatch(
@@ -44,11 +74,12 @@ export async function sendLocationsBatch(
     recordedAt?: string;
   }[]
 ) {
-  const res = await apiRequest("/api/locations/batch", {
+  const res = await requestJson(`${APP_CONFIG.apiBase}/api/locations/batch`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ deviceId, points }),
   });
-  return res.json();
+  return res;
 }
 
 export async function sendSOS(
@@ -57,19 +88,23 @@ export async function sendSOS(
   lat: number,
   lng: number
 ) {
-  const res = await apiRequest("/api/sos", {
+  const res = await requestJson(`${APP_CONFIG.apiBase}/api/sos`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ deviceId, circleId, lat, lng }),
   });
-  return res.json();
+  return res;
 }
 
-export async function getCircle(circleId: string, deviceId?: string) {
+export async function getCircle(
+  circleId: string,
+  deviceId?: string
+): Promise<CircleResponse> {
   const url = deviceId
     ? `/api/circles/${circleId}?deviceId=${encodeURIComponent(deviceId)}`
     : `/api/circles/${circleId}`;
-  const res = await apiRequest(url);
-  return res.json();
+  const res = await requestJson<CircleResponse>(`${APP_CONFIG.apiBase}${url}`);
+  return res;
 }
 
 export async function createPlace(
@@ -79,20 +114,25 @@ export async function createPlace(
   lng: number,
   radiusMeters?: number
 ) {
-  const res = await apiRequest(`/api/circles/${circleId}/places`, {
-    method: "POST",
-    body: JSON.stringify({ name, lat, lng, radiusMeters }),
-  });
-  return res.json();
+  const res = await requestJson(
+    `${APP_CONFIG.apiBase}/api/circles/${circleId}/places`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, lat, lng, radiusMeters }),
+    }
+  );
+  return res;
 }
 
 export async function deletePlace(
   placeId: string,
   deviceId: string
 ) {
-  const res = await apiRequest(`/api/places/${placeId}`, {
+  const res = await requestJson(`${APP_CONFIG.apiBase}/api/places/${placeId}`, {
     method: "DELETE",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ deviceId }),
   });
-  return res.json();
+  return res;
 }

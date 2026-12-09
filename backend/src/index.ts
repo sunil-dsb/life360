@@ -11,8 +11,9 @@ import { getDevicePresence } from "./presence";
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Critical routing rule: JSON body parsing + compression only on /api/*
-app.use("/api", cors());
+// CORS at app level so /health (and any future non-/api route) is reachable
+// from the mobile app / web. JSON body parsing + compression stay /api-only.
+app.use(cors());
 app.use("/api", compression());
 app.use("/api", express.json());
 
@@ -21,12 +22,14 @@ app.use("/api", express.json());
 // Map<circleId, Set<Response>>
 // ============================================================
 const sseConnections = new Map<string, Set<http.ServerResponse>>();
+const sseConnectionDeviceId = new WeakMap<http.ServerResponse, string | undefined>();
 
-function addSseConnection(circleId: string, res: http.ServerResponse) {
+function addSseConnection(circleId: string, res: http.ServerResponse, deviceId?: string) {
   if (!sseConnections.has(circleId)) {
     sseConnections.set(circleId, new Set());
   }
   sseConnections.get(circleId)!.add(res);
+  if (deviceId) sseConnectionDeviceId.set(res, deviceId);
 }
 
 function removeSseConnection(circleId: string, res: http.ServerResponse) {
@@ -36,7 +39,11 @@ function removeSseConnection(circleId: string, res: http.ServerResponse) {
   }
 }
 
-function broadcastToCircle(circleId: string, data: unknown) {
+function broadcastToCircle(
+  circleId: string,
+  data: unknown,
+  opts?: { excludeDeviceId?: string },
+) {
   const payload = `data: ${JSON.stringify(data)}\n\n`;
   const connections = sseConnections.get(circleId);
   if (!connections) return;
@@ -45,6 +52,11 @@ function broadcastToCircle(circleId: string, data: unknown) {
     try {
       if (res.writableEnded) {
         connections.delete(res);
+        return;
+      }
+      // Never send a broadcast back to the connection that triggered it
+      // (e.g. an SOS sender should not alert themself).
+      if (opts?.excludeDeviceId && sseConnectionDeviceId.get(res) === opts.excludeDeviceId) {
         return;
       }
       res.write(payload);
@@ -142,10 +154,15 @@ async function sendPushToDevices(
 }
 
 // ============================================================
-// Health check
+// Health check — verifies the DB is reachable, not just the process.
 // ============================================================
-app.get("/health", (_req, res) => {
-  res.json({ status: "ok" });
+app.get("/health", async (_req, res) => {
+  try {
+    await db.execute(sql`SELECT 1`);
+    res.json({ status: "ok" });
+  } catch {
+    res.status(503).json({ status: "error" });
+  }
 });
 
 // ============================================================
@@ -1063,6 +1080,17 @@ app.post("/api/sos", async (req, res) => {
       }
     );
 
+    // Broadcast to live foreground members over SSE so they see it instantly
+    // even without a push token. The sender is excluded so they never alert themself.
+    broadcastToCircle(circleId, {
+      type: "sos",
+      deviceId,
+      displayName: device?.displayName ?? null,
+      circleId,
+      lat,
+      lng,
+    }, { excludeDeviceId: deviceId });
+
     console.log(
       `SOS from device ${deviceId} in circle ${circleId} at (${lat}, ${lng}) — notifying ${memberIds.length} members`
     );
@@ -1098,7 +1126,13 @@ app.get("/stream/circles/:circleId", (req, res) => {
     return;
   }
 
-  addSseConnection(circleId, res as http.ServerResponse);
+  const sseDeviceId = typeof req.query.deviceId === "string"
+    ? req.query.deviceId
+    : undefined;
+  addSseConnection(circleId, res as http.ServerResponse, sseDeviceId);
+  console.log(
+    `sse connection circle=${circleId} device=${sseDeviceId ?? "(anonymous)"}`,
+  );
 
   const cleanup = () => {
     removeSseConnection(circleId, res as http.ServerResponse);

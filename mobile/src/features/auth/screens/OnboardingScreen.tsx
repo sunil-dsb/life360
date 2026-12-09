@@ -210,7 +210,8 @@ export default function OnboardingScreen() {
                       setError("");
                     }}
                     disabled={loading}
-                    fullWidth
+                    fullWidth={false}
+                    style={styles.segmentedButton}
                   >
                     Create
                   </GlassButton>
@@ -221,7 +222,8 @@ export default function OnboardingScreen() {
                       setError("");
                     }}
                     disabled={loading}
-                    fullWidth
+                    fullWidth={false}
+                    style={styles.segmentedButton}
                   >
                     Join
                   </GlassButton>
@@ -377,6 +379,9 @@ const styles = StyleSheet.create({
     gap: 8,
     width: "100%",
     marginBottom: 20,
+  },
+  segmentedButton: {
+    flex: 1,
   },
   errorBanner: {
     flexDirection: "row",

@@ -45,6 +45,8 @@ import {
   getDeviceId,
   getCircleId,
   setCircleId,
+  getLocationConfigVersion,
+  setLocationConfigVersion,
   enqueueOfflinePoints,
   getOfflineQueue,
   removeOfflineQueueItem,
@@ -55,21 +57,23 @@ import {
   MembersSheet,
   ActivitySheet,
   SosSheet,
+  SosAlertDialog,
   MemberPin,
   MemberCallout,
   MemberSheet,
 } from "@/features/locations/components";
+import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useAuthStore } from "@/features/auth/store/authStore";
+import { useConnectionStore } from "@/shared/store/connectionStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import { circlePolygon } from "@/features/locations/utils/geo";
 
-declare const __DEV__: boolean;
-
 const BACKGROUND_LOCATION_TASK = "BACKGROUND_LOCATION_TASK";
 const MAX_QUEUE_SIZE = 200;
-const WATCH_DISTANCE_INTERVAL = 20; // meters
-const WATCH_TIME_INTERVAL = 15000; // ms
+const WATCH_DISTANCE_INTERVAL = 0; // meters — time-based, live feel
+const WATCH_TIME_INTERVAL = 3000; // ms — 3s sampling
+const LOCATION_CONFIG_VERSION = 2; // bumped so the running task re-registers
 
 const flushOfflineQueue = async (deviceId: string) => {
   try {
@@ -84,6 +88,7 @@ const flushOfflineQueue = async (deviceId: string) => {
       isCharging?: boolean;
       recordedAt?: string;
     }[] = [];
+    const toDelete: number[] = [];
 
     for (const q of queued) {
       try {
@@ -95,14 +100,19 @@ const flushOfflineQueue = async (deviceId: string) => {
           recordedAt?: string;
         }[];
         batch.push(...parsed);
+        toDelete.push(q.id);
       } catch {
-        // Skip malformed entries
+        // Skip malformed entries — drop them so they can't block the queue.
+        await removeOfflineQueueItem(q.id);
       }
-      await removeOfflineQueueItem(q.id);
     }
 
     if (batch.length > 0) {
+      // Only remove successfully-sent rows; on failure everything stays queued.
       await sendLocationsBatch(deviceId, batch);
+      for (const id of toDelete) {
+        await removeOfflineQueueItem(id);
+      }
     }
   } catch (e) {
     console.error("Failed to flush offline queue:", e instanceof Error ? e.message : e);
@@ -122,12 +132,27 @@ export default function MapScreen() {
   const [appState, setAppState] = useState<AppStateStatus>("active");
   const [mapReady, setMapReady] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
-  const [locatingStage, setLocatingStage] = useState<"initial" | "stalled" | null>(null);
+  const [locatingStage, setLocatingStage] = useState<"initial" | "stalled" | "gpsOff" | null>(null);
+  const [providerStatus, setProviderStatus] = useState<Location.LocationProviderStatus | null>(null);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
+
+  const mountedRef = useRef(false);
+  const hasLocationRef = useRef(!!location);
+  const isRetryingRef = useRef(false);
   const [satellite, setSatellite] = useState(false);
   const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | null>(null);
   const insets = useSafeAreaInsets();
   const [cameraKey, setCameraKey] = useState(0);
+
+  // Incoming SOS alert shown to circle members (never the sender).
+  const [sosAlert, setSosAlert] = useState<{
+    deviceId: string;
+    displayName: string | null;
+    lat: number;
+    lng: number;
+    receivedAt: number;
+  } | null>(null);
+  const lastSosRef = useRef<{ deviceId: string; receivedAt: number } | null>(null);
 
   const { members, setMember, setMembers, removeMember: removeMemberStore } = useLocationStore();
   const membersArray = Object.values(members).filter(Boolean);
@@ -136,6 +161,41 @@ export default function MapScreen() {
   const [myDeviceId, setMyDeviceId] = useState<string | null>(null);
   const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
   const [roles, setRoles] = useState<Record<string, string>>({});
+  const [circleError, setCircleError] = useState<string | null>(null);
+  const { status: connStatus, markReachable, markUnreachable } =
+    useConnectionStore();
+  const bannerOffset = connStatus === "offline" ? 48 : 0;
+
+  const applyCircle = useCallback(
+    (circle: any) => {
+      setCircleNameState(circle.name);
+      setCircleInviteCodeState(circle.inviteCode ?? null);
+      if (circle.callerRole) {
+        setMyRole((circle.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
+      }
+      if (circle.members) {
+        const seeded = circle.members
+          .filter(Boolean)
+          .map((m: any) => ({
+            deviceId: m.deviceId,
+            displayName: m.displayName || m.deviceId || "Unknown",
+            lat: m.lastLat ?? 0,
+            lng: m.lastLng ?? 0,
+            batteryLevel: m.batteryLevel ?? null,
+            isCharging: m.isCharging ?? false,
+            lastSeenAt: m.lastSeenAt || new Date().toISOString(),
+            status: m.status,
+          }));
+        setMembers(seeded);
+        const roleMap: Record<string, string> = {};
+        for (const m of circle.members) {
+          if (m && m.deviceId && m.role) roleMap[m.deviceId] = m.role;
+        }
+        setRoles(roleMap);
+      }
+    },
+    [setMembers, setMyRole, setRoles]
+  );
 
   // --- Map style (streets vs satellite) ---
 
@@ -203,6 +263,20 @@ export default function MapScreen() {
     return () => subscription.remove();
   }, []);
 
+  // Keep a ref mirroring `location` so the retry loop (defined outside init)
+  // can read a current value without stale closures.
+  useEffect(() => {
+    hasLocationRef.current = !!location;
+  }, [location]);
+
+  // Mark mounted for the duration of this screen's lifecycle.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const recenter = useCallback(() => {
     if (!location) return;
     cameraRef.current?.jumpTo({
@@ -218,6 +292,46 @@ export default function MapScreen() {
     setSelectedMember(deviceId);
     cameraRef.current?.flyTo({ center: [m.lng, m.lat], zoom: 15, duration: 700 });
   };
+
+  const handleLocatingPress = useCallback(() => {
+    if (locatingStage === "gpsOff") {
+      Linking.openSettings();
+    } else if (locatingStage === "stalled") {
+      void retryInitialLocation();
+    }
+  }, [locatingStage]);
+
+  // --- Retry loop: keep trying a fresh GPS fix every 20 s (10 s timeout per
+  //     attempt) until we get one or the screen unmounts. Self-heals when the
+  //     emulator's mock provider is stale or GPS needs a warm-up. ---
+  async function retryInitialLocation() {
+    if (isRetryingRef.current || !mountedRef.current || hasLocationRef.current) return;
+    isRetryingRef.current = true;
+
+    while (mountedRef.current && !hasLocationRef.current) {
+      try {
+        const loc = await Promise.race([
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("location timeout")), 10000)
+          ),
+        ]);
+        if (mountedRef.current && loc) {
+          setLocation(loc);
+          hasLocationRef.current = true;
+          break;
+        }
+      } catch {
+        // Ignore individual failures — the loop keeps retrying.
+      }
+
+      if (mountedRef.current && !hasLocationRef.current) {
+        await new Promise<void>((resolve) => setTimeout(() => resolve(), 20000));
+      }
+    }
+
+    isRetryingRef.current = false;
+  }
 
   // --- Initialize: load circleId, load circle data, start tracking, sync push token, connect SSE ---
   useEffect(() => {
@@ -235,34 +349,13 @@ export default function MapScreen() {
         try {
           const circle = await apiGetCircle(savedCircleId, deviceId);
           if (circle && mounted) {
-            setCircleNameState(circle.name);
-            setCircleInviteCodeState(circle.inviteCode ?? null);
-            if (circle.callerRole) {
-              setMyRole((circle.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
-            }
-            if (circle.members) {
-              const seeded = circle.members
-                .filter(Boolean)
-                .map((m: any) => ({
-                  deviceId: m.deviceId,
-                  displayName: m.displayName || m.deviceId || "Unknown",
-                  lat: m.lastLat ?? 0,
-                  lng: m.lastLng ?? 0,
-                  batteryLevel: m.batteryLevel ?? null,
-                  isCharging: m.isCharging ?? false,
-                  lastSeenAt: m.lastSeenAt || new Date().toISOString(),
-                  status: m.status,
-                }));
-              setMembers(seeded);
-              const roleMap: Record<string, string> = {};
-              for (const m of circle.members) {
-                if (m && m.deviceId && m.role) roleMap[m.deviceId] = m.role;
-              }
-              setRoles(roleMap);
-            }
+            setCircleError(null);
+            applyCircle(circle);
           }
-        } catch {
-          // circle fetch failed; continue with empty state
+        } catch (err) {
+          setCircleError(
+            err instanceof Error ? err.message : "Failed to load circle."
+          );
         }
       }
 
@@ -280,9 +373,13 @@ export default function MapScreen() {
           const bg = await Location.requestBackgroundPermissionsAsync();
           if (bg.status === "granted") {
             const already = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK).catch(() => false);
-            if (!already) {
+            const savedVersion = await getLocationConfigVersion();
+            const needsStart = !already || savedVersion !== LOCATION_CONFIG_VERSION;
+            if (needsStart) {
+              // Stop any stale registration so new intervals take effect.
+              await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK).catch(() => {});
               await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
-                accuracy: Location.Accuracy.Balanced,
+                accuracy: Location.Accuracy.High,
                 distanceInterval: APP_CONFIG.backgroundLocationDistanceInterval,
                 timeInterval: APP_CONFIG.backgroundLocationTimeInterval,
                 foregroundService: {
@@ -291,6 +388,7 @@ export default function MapScreen() {
                   notificationColor: "#007AFF",
                 },
               });
+              await setLocationConfigVersion(LOCATION_CONFIG_VERSION);
             }
           }
         } catch (e) {
@@ -309,62 +407,45 @@ export default function MapScreen() {
         (next) => {
           if (mounted && next) {
             setLocation(next);
+            hasLocationRef.current = true;
           }
         }
       );
       watchRef.current = sub;
 
       // Initial fix — best-effort, never blocks live updates.
-      // Prefer last-known for an instant center; fall back to fused provider only
-      // when we have nothing cached. Warn only when location services are genuinely
-      // off or foreground permission is denied (an emulator/image limitation is
-      // logged quietly instead of showing a scary warning).
-      let warnedOnce = false;
+      // 1. Last-known fix (up to 24 h old) for an instant map center.
+      // 2. Provider status check so the chip can say "GPS is off" vs "waiting".
+      // 3. Retry loop: keep trying a fresh fix every 20 s (10 s timeout per
+      //    attempt) until we get one or the screen unmounts. Self-heals when
+      //    the emulator's mock provider is stale or GPS needs a warm-up.
+
+      // Provider status (fires once; non-fatal if it fails).
+      try {
+        setProviderStatus(await Location.getProviderStatusAsync());
+      } catch {
+        // Non-fatal — chip falls back to generic wording.
+      }
 
       try {
         const last = await Location.getLastKnownPositionAsync({
-          maxAge: 5 * 60 * 1000,
+          maxAge: 24 * 60 * 60 * 1000,
           requiredAccuracy: 100,
         });
         if (mounted && last) {
           setLocation(last);
         }
       } catch {
-        // Ignore — fused provider below is the fallback.
+        // Ignore — retry loop below is the fallback.
       }
 
-      try {
-        const loc = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-        });
-        if (mounted && loc) {
-          setLocation(loc);
-        }
-      } catch (e) {
-        const [servicesOn, fgPerm] = await Promise.all([
-          Location.hasServicesEnabledAsync(),
-          Location.getForegroundPermissionsAsync(),
-        ]);
-        const reallyUnavailable =
-          !servicesOn || fgPerm.status !== "granted";
-        if (reallyUnavailable && mounted && !warnedOnce) {
-          warnedOnce = true;
-          console.warn(
-            "Initial one-shot fix unavailable:",
-            e instanceof Error ? e.message : e
-          );
-        } else if (__DEV__ && mounted && !warnedOnce) {
-          warnedOnce = true;
-          console.log(
-            "[location] no current fix yet; waiting for live updates",
-            e instanceof Error ? e.message : e
-          );
-        }
+      if (!location && mounted) {
+        void retryInitialLocation();
       }
 
       // Sync push token
       const projectId = Constants.expoConfig?.extra?.eas?.projectId as string | undefined;
-      if (projectId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(projectId)) {
+      if (projectId) {
         try {
           const { status } = await Notifications.requestPermissionsAsync();
           if (status === "granted") {
@@ -422,6 +503,12 @@ export default function MapScreen() {
         setLocatingStage(null);
         return;
       }
+      // No location yet — decide message from provider status.
+      const gpsOn = providerStatus?.gpsAvailable ?? providerStatus?.locationServicesEnabled ?? true;
+      if (!gpsOn) {
+        setLocatingStage("gpsOff");
+        return;
+      }
       // Immediate feedback so the user knows we're trying to get a fix.
       setLocatingStage("initial");
     };
@@ -431,18 +518,44 @@ export default function MapScreen() {
       if (!location) setLocatingStage("stalled");
     }, 20000);
     return () => clearTimeout(t);
-  }, [location, permissionDenied]);
+  }, [location, permissionDenied, providerStatus]);
+
+  const reloadCircle = useCallback(async () => {
+    if (!circleId || !myDeviceId) return;
+    setCircleError(null);
+    try {
+      const circle = await apiGetCircle(circleId, myDeviceId);
+      if (circle) {
+        setCircleInviteCodeState(circle.inviteCode ?? null);
+        applyCircle(circle);
+      }
+    } catch (err) {
+      setCircleError(
+        err instanceof Error ? err.message : "Failed to reload circle."
+      );
+    }
+  }, [circleId, myDeviceId, applyCircle]);
+
+  // --- Resync circle snapshot when app comes to foreground ---
+  // SSE only delivers events emitted after it connects. On foreground we
+  // refetch the server snapshot so any updates missed while backgrounded
+  // (or while SSE was down) are shown immediately.
+  useEffect(() => {
+    if (appState !== "active" || !circleId || !myDeviceId) return;
+    // Defer so setState isn't called synchronously inside the effect body.
+    setTimeout(() => void reloadCircle(), 0);
+  }, [appState, circleId, myDeviceId, reloadCircle]);
 
   // --- Reconnect SSE when coming to foreground ---
   useEffect(() => {
-    if (appState !== "active" || !circleId) return;
+    if (appState !== "active" || !circleId || !myDeviceId) return;
 
     const controller = new AbortController();
 
     async function connectSSE() {
       try {
         await fetchSSE(
-          `${APP_CONFIG.apiBase}/stream/circles/${circleId}`,
+          `${APP_CONFIG.apiBase}/stream/circles/${circleId}?deviceId=${encodeURIComponent(myDeviceId!)}`,
           {
             signal: controller.signal,
             onMessage: (event: any) => {
@@ -475,16 +588,48 @@ export default function MapScreen() {
                     }
                   } else if (data.type === "member_updated" && data.deviceId && data.role) {
                     setRoles((prev) => ({ ...prev, [data.deviceId]: data.role }));
+                  } else if (data.type === "sos") {
+                    // Never alert the sender themselves (server already excludes
+                    // the sender's SSE connection, but this is belt and braces).
+                    if (data.deviceId === myDeviceId) return;
+
+                    // De-dup reconnect storms: ignore a repeat of the same
+                    // alert within 60 seconds.
+                    const now = Date.now();
+                    if (
+                      lastSosRef.current &&
+                      lastSosRef.current.deviceId === data.deviceId &&
+                      now - lastSosRef.current.receivedAt < 60_000
+                    ) {
+                      return;
+                    }
+                    lastSosRef.current = { deviceId: data.deviceId, receivedAt: now };
+
+                    setSosAlert({
+                      deviceId: data.deviceId,
+                      displayName: data.displayName ?? null,
+                      lat: typeof data.lat === "number" ? data.lat : 0,
+                      lng: typeof data.lng === "number" ? data.lng : 0,
+                      receivedAt: now,
+                    });
                   }
                 } catch {
                   // Ignore parse errors
                 }
               }
             },
+            onOpen: () => {
+              // Live stream is up — clear any offline banner from SSE failures.
+              markReachable();
+              // Reseed member positions from the server so we recover any
+              // updates that were missed while the SSE stream was disconnected.
+              void reloadCircle();
+            },
             // Auto-reconnect instead of throwing: expo-sse backs off with
             // exponential backoff + jitter. Returning a number overrides the
             // base delay; returning void lets the library choose.
             onError: (err: Error) => {
+              markUnreachable(err);
               console.warn("SSE transport error, retrying:", err.message);
               return 3000;
             },
@@ -500,7 +645,16 @@ export default function MapScreen() {
     return () => {
       controller.abort();
     };
-  }, [appState, circleId, setMember, removeMemberStore, selectedMember]);
+  }, [
+    appState,
+    circleId,
+    myDeviceId,
+    setMember,
+    removeMemberStore,
+    reloadCircle,
+    markReachable,
+    markUnreachable,
+  ]);
 
   // --- Circle switcher: save, reseed members, reconnect SSE ---
   const handleCircleChange = useCallback(
@@ -510,39 +664,20 @@ export default function MapScreen() {
       setCircleNameState(name);
       await setCircleId(id);
       try {
+        setCircleError(null);
         const circle = await apiGetCircle(id, myDeviceId ?? undefined);
         if (circle) {
           setCircleInviteCodeState(circle.inviteCode ?? null);
-          if (circle.callerRole) {
-            setMyRole((circle.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
-          }
-          setMembers([]);
-          if (circle.members) {
-            const seeded = circle.members
-              .filter(Boolean)
-              .map((m: any) => ({
-                deviceId: m.deviceId,
-                displayName: m.displayName || m.deviceId || "Unknown",
-                lat: m.lastLat ?? 0,
-                lng: m.lastLng ?? 0,
-                batteryLevel: m.batteryLevel ?? null,
-                isCharging: m.isCharging ?? false,
-                lastSeenAt: m.lastSeenAt || new Date().toISOString(),
-                status: m.status,
-              }));
-            setMembers(seeded);
-            const roleMap: Record<string, string> = {};
-            for (const m of circle.members) {
-              if (m && m.deviceId && m.role) roleMap[m.deviceId] = m.role;
-            }
-            setRoles(roleMap);
-          }
+          applyCircle(circle);
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        // Keep the previous members visible on failure — never blank the map.
+        setCircleError(
+          err instanceof Error ? err.message : "Failed to switch circle."
+        );
       }
     },
-    [setMembers, myDeviceId]
+    [myDeviceId, applyCircle]
   );
 
   const sendCurrentLocation = useCallback(async () => {
@@ -596,6 +731,28 @@ export default function MapScreen() {
     if (!circleId || !location) return;
     setActivePanel("sos");
   }, [circleId, location]);
+
+  const handleViewSosOnMap = useCallback(
+    (alert: { deviceId: string; lat: number; lng: number }) => {
+      if (alert.lat != null && alert.lng != null) {
+        cameraRef.current?.flyTo({
+          center: [alert.lng, alert.lat],
+          zoom: 16,
+          duration: 800,
+        });
+        // Only open the member sheet if we already know this member; the
+        // matching location_update SSE frame will populate the pin shortly.
+        const m = Object.values(members)
+          .filter(Boolean)
+          .find((x) => x.deviceId === alert.deviceId);
+        if (m) {
+          setSelectedMember(alert.deviceId);
+          setActivePanel("member");
+        }
+      }
+    },
+    [members],
+  );
 
   if (permissionDenied) {
     return (
@@ -679,7 +836,7 @@ export default function MapScreen() {
       }>
 
         {/* Header: circle menu (left) + mail / chat (right) */}
-        <View style={[styles.header, { top: insets.top + 8 }]}>
+        <View style={[styles.header, { top: insets.top + 8 + bannerOffset }]}>
           <CircleMenu
             open={activePanel === "circle-menu"}
             onOpenChange={(open) => setActivePanel(open ? "circle-menu" : null)}
@@ -707,7 +864,7 @@ export default function MapScreen() {
         </View>
 
         {/* Right stack: locate / layers / plus */}
-        <View style={[styles.rightStack, { top: insets.top + 64 }]}>
+        <View style={[styles.rightStack, { top: insets.top + 64 + bannerOffset }]}>
           <GlassIconButton
             icon="locate-outline"
             accessibilityLabel="Recenter map"
@@ -734,15 +891,18 @@ export default function MapScreen() {
         {/* Bottom-left: locating feedback */}
         {!location && !permissionDenied && (
           <GlassPill
-            onPress={() => {}}
-            disabled
+            onPress={handleLocatingPress}
             style={[styles.locatingPill, { bottom: insets.bottom + 85 }]}
           >
-            <ActivityIndicator size="small" color={GLASS_INK} style={{ marginRight: 2 }} />
+            {locatingStage !== "gpsOff" && (
+              <ActivityIndicator size="small" color={GLASS_INK} style={{ marginRight: 2 }} />
+            )}
             <Text style={styles.locatingText}>
-              {locatingStage === "stalled"
-                ? "Still locating… check that GPS is on."
-                : "Getting your location…"}
+              {locatingStage === "gpsOff"
+                ? "GPS is off — tap to open settings."
+                : locatingStage === "stalled"
+                  ? "Still locating… check that GPS is on. Tap to retry."
+                  : "Getting your location…"}
             </Text>
           </GlassPill>
         )}
@@ -816,8 +976,29 @@ export default function MapScreen() {
             onClose={() => setActivePanel(null)}
             lat={location?.coords.latitude ?? 0}
             lng={location?.coords.longitude ?? 0}
+            memberCount={membersArray.filter((m) => m.deviceId !== myDeviceId).length}
           />
         </GlassSheet>
+
+        {/* Incoming SOS alert — full attention, above every sheet. */}
+        <SosAlertDialog
+          visible={!!sosAlert}
+          alert={sosAlert}
+          myDeviceId={myDeviceId}
+          myLat={location?.coords.latitude ?? null}
+          myLng={location?.coords.longitude ?? null}
+          onDismiss={() => setSosAlert(null)}
+          onViewOnMap={handleViewSosOnMap}
+        />
+
+        {/* Circle load failure — honest error with a Retry that re-seeds members. */}
+        {circleError && (
+          <ErrorNotice
+            title="Couldn't load your circle"
+            message={circleError}
+            onRetry={reloadCircle}
+          />
+        )}
       </GlassBlurTarget>
 
       {/* Status bar stays on top of everything */}

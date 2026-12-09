@@ -1,7 +1,9 @@
 import { StyleSheet, Text, TouchableOpacity, View, ActivityIndicator } from "react-native";
+import { ScrollView } from "react-native-gesture-handler";
 import React, { useCallback, useState } from "react";
 
 import { GlassDialog, GlassIconButton } from "@/shared/components";
+import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { SheetHeader } from "@/shared/components/SheetHeader";
 import {
   GLASS_GREEN,
@@ -88,10 +90,12 @@ export function MembersSheet({
     status?: string;
   }[];
 
-  const { presenceMap, loading: presenceLoading } = useCirclePresence(
-    circleId ?? null,
-    !!circleId
-  );
+  const {
+    presenceMap,
+    loading: presenceLoading,
+    error: presenceError,
+    refresh: refreshPresence,
+  } = useCirclePresence(circleId ?? null, !!circleId);
 
   const handleRowPress = (deviceId: string) => {
     void onMemberFocus?.(deviceId);
@@ -143,13 +147,21 @@ export function MembersSheet({
         onClose={onClose}
       />
 
-      {presenceLoading && circleId && !presenceMap && Object.keys(presenceMap).length === 0 ? (
+      {presenceError ? (
+        <View style={styles.errorNoticeWrap}>
+          <ErrorNotice
+            title="Couldn't load member locations"
+            message={presenceError.message}
+            onRetry={refreshPresence}
+          />
+        </View>
+      ) : presenceLoading && circleId && Object.keys(presenceMap).length === 0 ? (
         <View style={styles.empty}>
           <ActivityIndicator size="small" color={GLASS_PURPLE} />
           <Text style={styles.emptyText}>Checking locations…</Text>
         </View>
       ) : (
-        <View style={styles.list}>
+        <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
           {membersArray.map((m) => {
             const p = presenceMap[m.deviceId];
             const status = p?.status ?? m.status;
@@ -274,7 +286,7 @@ export function MembersSheet({
               <Text style={styles.emptyText}>No members in circle</Text>
             </View>
           )}
-        </View>
+        </ScrollView>
       )}
       {/* Remove / Leave confirmation dialog */}
       <GlassDialog
@@ -302,6 +314,11 @@ const styles = StyleSheet.create({
   container: {},
   list: {
     paddingVertical: 8,
+  },
+  listContent: {
+    paddingVertical: 8,
+    alignItems: "center",
+    gap: 8,
   },
   row: {
     flexDirection: "row",
@@ -424,6 +441,11 @@ const styles = StyleSheet.create({
   emptyText: {
     fontSize: 14,
     color: GLASS_INK_MUTED,
+  },
+  errorNoticeWrap: {
+    marginHorizontal: 16,
+    marginVertical: 12,
+    height: 220,
   },
 });
 

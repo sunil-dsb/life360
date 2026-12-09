@@ -1,13 +1,14 @@
 import { useRouter } from "expo-router";
 import { useState, useEffect, useCallback } from "react";
 import {
+  ActivityIndicator,
   StyleSheet,
   Text,
   View,
-  FlatList,
-  Platform,
   StatusBar,
+  ScrollView,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Clipboard from "expo-clipboard";
 
@@ -22,8 +23,10 @@ import {
 } from "@/shared/components";
 import {
   GLASS_INK,
+  GLASS_INK_MUTED,
   GLASS_PURPLE,
   GLASS_RED,
+  GLASS_DIVIDER,
   GLASS_RADIUS_MD,
 } from "@/shared/theme/glass";
 import {
@@ -33,6 +36,7 @@ import {
   removeMember,
   leaveCircle,
 } from "@/features/circles/services/circles";
+import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { getDeviceId, getCircleId } from "@/lib/db";
 
 type Member = {
@@ -71,62 +75,90 @@ function MemberRow({
   onToggleRole,
   onRemove,
 }: MemberRowProps) {
+  const isSelf = item.deviceId === deviceId;
+  const roleBadgeColor = item.role === "admin" ? "rgba(11, 95, 255, 0.12)" : GLASS_PURPLE;
+  const roleBadgeTextColor =
+    item.role === "admin" ? "#0B5FFF" : GLASS_PURPLE;
+
   return (
-    <View style={styles.memberRow}>
-      <View style={styles.avatar}>
-        <Text style={styles.initial}>
-          {(item.displayName ?? item.deviceId ?? "?").charAt(0).toUpperCase()}
-        </Text>
+    <SolidSurface style={styles.cardMember} washColor="#FFFFFF">
+      <View style={styles.memberRowInner}>
+        <View style={styles.avatarWrap}>
+          <View style={styles.avatarRing}>
+            <View style={[styles.avatar, { backgroundColor: GLASS_PURPLE }]}>
+              <Text style={styles.initial}>
+                {(item.displayName ?? item.deviceId ?? "?").charAt(0).toUpperCase()}
+              </Text>
+            </View>
+            {isSelf && <View style={styles.selfDot} />}
+          </View>
+        </View>
+        <View style={styles.memberInfo}>
+          <View style={styles.nameRow2}>
+            <Text style={styles.memberName}>
+              {item.displayName ?? item.deviceId ?? "Unknown"}
+            </Text>
+            {isSelf && (
+              <Text style={styles.badge}>You</Text>
+            )}
+            {item.role === "admin" && (
+              <Text
+                style={[
+                  styles.badge,
+                  {
+                    backgroundColor: roleBadgeColor,
+                    color: roleBadgeTextColor,
+                  },
+                ]}
+              >
+                Admin
+              </Text>
+            )}
+          </View>
+          <Text style={styles.roleText}>
+            {item.role === "admin" ? "Admin" : "Member"}
+          </Text>
+        </View>
+        <View style={styles.memberActions}>
+          {isAdmin && item.role === "admin" && memberCount > 1 && (
+            <GlassButton
+              variant="secondary"
+              onPress={() => onToggleRole(item)}
+              disabled={saving}
+              fullWidth={false}
+              height={32}
+              radius={GLASS_RADIUS_MD}
+            >
+              Member
+            </GlassButton>
+          )}
+          {isAdmin && item.role === "member" && (
+            <GlassButton
+              variant="secondary"
+              onPress={() => onToggleRole(item)}
+              disabled={saving}
+              fullWidth={false}
+              height={32}
+              radius={GLASS_RADIUS_MD}
+            >
+              Admin
+            </GlassButton>
+          )}
+          {(isAdmin || item.deviceId === deviceId) && (
+            <GlassIconButton
+              icon="trash-outline"
+              size={18}
+              tint={GLASS_RED}
+              wash="none"
+              buttonSize={36}
+              accessibilityLabel={`Remove ${item.displayName ?? item.deviceId}`}
+              disabled={saving}
+              onPress={() => onRemove(item)}
+            />
+          )}
+        </View>
       </View>
-      <View style={styles.memberInfo}>
-        <Text style={styles.memberName}>
-          {item.displayName ?? item.deviceId ?? "Unknown"}
-        </Text>
-        {item.role === "admin" ? (
-          <Text style={styles.roleAdmin}>Admin</Text>
-        ) : (
-          <Text style={styles.roleMember}>Member</Text>
-        )}
-      </View>
-      <View style={styles.memberActions}>
-        {isAdmin && item.role === "admin" && memberCount > 1 && (
-          <GlassButton
-            variant="secondary"
-            onPress={() => onToggleRole(item)}
-            disabled={saving}
-            fullWidth
-            height={32}
-            radius={6}
-          >
-            Member
-          </GlassButton>
-        )}
-        {isAdmin && item.role === "member" && (
-          <GlassButton
-            variant="secondary"
-            onPress={() => onToggleRole(item)}
-            disabled={saving}
-            fullWidth
-            height={32}
-            radius={6}
-          >
-            Admin
-          </GlassButton>
-        )}
-        {(isAdmin || item.deviceId === deviceId) && (
-          <GlassIconButton
-            icon="trash-outline"
-            size={18}
-            tint={GLASS_RED}
-            wash="none"
-            buttonSize={36}
-            accessibilityLabel={`Remove ${item.displayName ?? item.deviceId}`}
-            disabled={saving}
-            onPress={() => onRemove(item)}
-          />
-        )}
-      </View>
-    </View>
+    </SolidSurface>
   );
 }
 
@@ -140,6 +172,7 @@ type CircleData = {
 
 export default function CircleSettingsScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [circle, setCircle] = useState<CircleData | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
@@ -147,6 +180,8 @@ export default function CircleSettingsScreen() {
   const [saving, setSaving] = useState(false);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   type DialogState = {
     type: "info" | "danger";
@@ -165,28 +200,38 @@ export default function CircleSettingsScreen() {
 
   const isAdmin = myRole === "admin";
 
-  useEffect(() => {
-    async function load() {
-      const savedCircleId = await getCircleId();
-      const savedDeviceId = await getDeviceId();
-      if (savedDeviceId) setDeviceId(savedDeviceId);
-      if (!savedCircleId) return;
-      try {
-        const data = await getCircle(savedCircleId, savedDeviceId || undefined);
-        if (!data) return;
-        setCircle(data);
-        setMyRole((data.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
-        setNameDraft(data.name);
-      } catch (e) {
-        console.error("Failed to load circle settings:", e);
-      }
+  const reload = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const savedCircleId = await getCircleId();
+    const savedDeviceId = await getDeviceId();
+    if (savedDeviceId) setDeviceId(savedDeviceId);
+    if (!savedCircleId) {
+      setLoading(false);
+      return;
     }
-    load();
+    try {
+      const data = await getCircle(savedCircleId, savedDeviceId || undefined);
+      if (!data) {
+        setError("Circle not found.");
+        setLoading(false);
+        return;
+      }
+      setCircle(data);
+      setMyRole((data.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
+      setNameDraft(data.name);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load circle settings.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const members = circle?.members ?? [];
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
-  const handleClose = () => router.back();
+  const members = circle?.members ?? [];
 
   const handleCopyInvite = async () => {
     if (!circle?.inviteCode) return;
@@ -319,25 +364,39 @@ export default function CircleSettingsScreen() {
     [circle?.id, deviceId, isAdmin]
   );
 
+  if (loading) {
+    return (
+      <View style={styles.loading}>
+        <ActivityIndicator size="large" color={GLASS_PURPLE} />
+      </View>
+    );
+  }
+  if (error) {
+    return (
+      <View style={styles.errorContainer}>
+        <ErrorNotice
+          title="Couldn't load circle settings"
+          message={error}
+          onRetry={() => {
+            setLoading(true);
+            void reload();
+          }}
+        />
+      </View>
+    );
+  }
   if (!circle) return null;
 
   return (
     <View style={styles.container}>
       <StatusBar barStyle="dark-content" />
-      <View style={styles.header}>
-        <GlassIconButton
-          icon="close-outline"
-          size={22}
-          tint={GLASS_INK}
-          wash="none"
-          buttonSize={40}
-          accessibilityLabel="Close"
-          onPress={handleClose}
-        />
-        <Text style={styles.title}>Circle Settings</Text>
-        <View style={styles.closeSpacer} />
-      </View>
-
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, 24) + 16 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
       {/* Circle details */}
       <View style={styles.sectionLabel}>
         <Text style={styles.sectionTitle}>Circle details</Text>
@@ -345,61 +404,64 @@ export default function CircleSettingsScreen() {
 
       <SolidSurface style={styles.card} washColor="#FFFFFF">
         <View style={styles.cardInner}>
-          <View style={styles.row}>
+          <View style={styles.fieldRow}>
             <Text style={styles.label}>Circle Name</Text>
             {isAdmin ? (
               <View style={styles.nameRow}>
                 {editingName ? (
-                  <GlassTextField
-                    label="Circle name"
-                    value={nameDraft}
-                    onChangeText={setNameDraft}
-                    placeholder={circle.name}
-                    autoCapitalize="words"
-                    returnKeyType="done"
-                    onSubmitEditing={handleRename}
-                    maxLength={50}
-                  />
-                ) : (
-                  <Text style={styles.nameValue}>{circle.name}</Text>
-                )}
-                {editingName ? (
                   <>
-                    <GlassButton
-                      variant="primary"
-                      onPress={handleRename}
-                      disabled={saving || !nameDraft.trim()}
-                      fullWidth
-                      height={40}
-                      radius={GLASS_RADIUS_MD}
-                    >
-                      Save
-                    </GlassButton>
-                    <GlassButton
-                      variant="secondary"
-                      onPress={() => {
-                        setNameDraft(circle.name);
-                        setEditingName(false);
-                      }}
-                      disabled={saving}
-                      fullWidth
-                      height={40}
-                      radius={GLASS_RADIUS_MD}
-                    >
-                      Cancel
-                    </GlassButton>
+                    <GlassTextField
+                      label="Circle name"
+                      value={nameDraft}
+                      onChangeText={setNameDraft}
+                      placeholder={circle.name}
+                      autoCapitalize="words"
+                      returnKeyType="done"
+                      onSubmitEditing={handleRename}
+                      maxLength={50}
+                    />
+                    <View style={styles.nameActions}>
+                      <GlassButton
+                        variant="primary"
+                        onPress={handleRename}
+                        disabled={saving || !nameDraft.trim()}
+                        fullWidth={false}
+                        height={40}
+                        radius={GLASS_RADIUS_MD}
+                      >
+                        Save
+                      </GlassButton>
+                      <GlassButton
+                        variant="secondary"
+                        onPress={() => {
+                          setNameDraft(circle.name);
+                          setEditingName(false);
+                        }}
+                        disabled={saving}
+                        fullWidth={false}
+                        height={40}
+                        radius={GLASS_RADIUS_MD}
+                      >
+                        Cancel
+                      </GlassButton>
+                    </View>
                   </>
                 ) : (
-                  <GlassIconButton
-                    icon="create-outline"
-                    size={18}
-                    tint={GLASS_PURPLE}
-                    wash="none"
-                    buttonSize={36}
-                    accessibilityLabel="Edit circle name"
-                    disabled={saving}
-                    onPress={() => setEditingName(true)}
-                  />
+                  <>
+                    <View style={styles.nameValueRow}>
+                      <Text style={styles.nameValue}>{circle.name}</Text>
+                      <GlassIconButton
+                        icon="create-outline"
+                        size={18}
+                        tint={GLASS_PURPLE}
+                        wash="none"
+                        buttonSize={36}
+                        accessibilityLabel="Edit circle name"
+                        disabled={saving}
+                        onPress={() => setEditingName(true)}
+                      />
+                    </View>
+                  </>
                 )}
               </View>
             ) : (
@@ -409,7 +471,7 @@ export default function CircleSettingsScreen() {
 
           <View style={styles.divider} />
 
-          <View style={styles.row}>
+          <View style={styles.fieldRow}>
             <Text style={styles.label}>Invite Code</Text>
             <View style={styles.codeContainer}>
               <Text style={styles.code}>{circle.inviteCode}</Text>
@@ -433,11 +495,13 @@ export default function CircleSettingsScreen() {
       {/* Members */}
       <View style={styles.sectionLabel}>
         <Text style={styles.sectionTitle}>Members ({members.length})</Text>
-        {isAdmin && (
+      </View>
+      {isAdmin && (
+        <SolidSurface style={styles.cardMember} washColor="#FFFFFF">
           <GlassButton
             variant="secondary"
             onPress={() => setMemberModalVisible(true)}
-            fullWidth
+            fullWidth={false}
             height={40}
             radius={GLASS_RADIUS_MD}
           >
@@ -446,29 +510,31 @@ export default function CircleSettingsScreen() {
               <Text style={styles.addText}>Add people to Circle</Text>
             </View>
           </GlassButton>
-        )}
-      </View>
+        </SolidSurface>
+      )}
 
-      <FlatList
-        data={members}
-        keyExtractor={(item) => item.deviceId}
-        renderItem={({ item }) => (
+      {members.length === 0 ? (
+        <EmptyMembers />
+      ) : (
+        members.map((item) => (
           <MemberRow
-            item={item}
-            isAdmin={isAdmin}
-            saving={saving}
-            deviceId={deviceId}
-            memberCount={members.length}
-            onToggleRole={handleToggleRole}
-            onRemove={handleRemoveMember}
-          />
-        )}
-        ItemSeparatorComponent={() => <View style={styles.separator} />}
-        ListEmptyComponent={<EmptyMembers />}
-      />
-
+            key={item.deviceId}
+              item={item}
+              isAdmin={isAdmin}
+              saving={saving}
+              deviceId={deviceId}
+              memberCount={members.length}
+              onToggleRole={handleToggleRole}
+              onRemove={handleRemoveMember}
+            />
+          )
+        ))
+      }
       {/* Leave circle */}
       <View style={styles.sectionLabel}>
+        <Text style={styles.sectionTitle}>Leave circle</Text>
+      </View>
+      <SolidSurface style={styles.cardLeave} washColor="#FFFFFF">
         <GlassButton
           variant="secondary"
           onPress={() => {
@@ -511,7 +577,7 @@ export default function CircleSettingsScreen() {
             <Text style={styles.leaveText}>Leave Circle</Text>
           </View>
         </GlassButton>
-      </View>
+      </SolidSurface>
 
       {/* Add member modal */}
       <GlassSheet visible={memberModalVisible} onClose={() => setMemberModalVisible(false)}>
@@ -559,45 +625,48 @@ export default function CircleSettingsScreen() {
           />
         );
       })()}
+    </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  scrollContent: {
+    flexGrow: 1,
+    paddingTop: 12,
+  },
   container: {
     flex: 1,
     backgroundColor: "#fff",
   },
-  header: {
-    flexDirection: "row",
+  loading: {
+    flex: 1,
     alignItems: "center",
-    paddingHorizontal: 16,
-    paddingTop: Platform.OS === "android" ? 10 : 4,
-    paddingBottom: 12,
-    backgroundColor: "#fff",
+    justifyContent: "center",
   },
-  closeSpacer: {
-    width: 44,
+  errorContainer: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+  },
+  errorText: {
+    fontSize: 15,
+    color: GLASS_RED,
+    textAlign: "center",
   },
   sectionLabel: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 16,
-    marginTop: 16,
+    marginTop: 12,
     marginBottom: 8,
   },
   sectionTitle: {
     fontSize: 16,
     fontWeight: "600",
-    color: "#333",
-  },
-  title: {
-    flex: 1,
-    fontSize: 18,
-    fontWeight: "600",
-    color: "#111",
-    textAlign: "center",
+    color: GLASS_INK,
   },
   addRow: {
     flexDirection: "row",
@@ -623,89 +692,140 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 14,
   },
+  fieldRow: {
+    flexDirection: "column",
+    gap: 6,
+    marginBottom: 14,
+  },
   label: {
-    fontSize: 14,
-    fontWeight: "500",
-    color: "#666",
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+    marginBottom: 6,
   },
   nameRow: {
+    flexDirection: "column",
+    gap: 6,
+    width: "100%",
+  },
+  nameValueRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    flex: 1,
+    justifyContent: "space-between",
   },
   nameValue: {
     flex: 1,
-    color: "#111",
+    color: GLASS_INK,
     fontSize: 16,
+  },
+  nameActions: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 4,
   },
   divider: {
     height: 1,
-    backgroundColor: "#e5e7eb",
+    backgroundColor: "rgba(0, 0, 0, 0.06)",
     marginVertical: 10,
   },
   codeContainer: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: "#fff",
+    backgroundColor: "rgba(255, 255, 255, 0.60)",
     padding: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#e5e7eb",
+    borderRadius: GLASS_RADIUS_MD,
   },
   code: {
     fontSize: 20,
     fontWeight: "700",
-    color: "#111",
-    letterSpacing: 1,
-    fontFamily: "monospace",
+    color: GLASS_INK,
+    letterSpacing: 2,
   },
   hint: {
     fontSize: 13,
-    color: "#666",
+    color: GLASS_INK_MUTED,
     marginTop: 6,
     lineHeight: 18,
   },
-  memberRow: {
+  cardMember: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    overflow: "hidden",
+  },
+  cardLeave: {
+    marginHorizontal: 16,
+    marginBottom: 24,
+    overflow: "hidden",
+  },
+  memberRowInner: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 10,
-    paddingHorizontal: 16,
+    padding: 12,
+  },
+  avatarWrap: {
+    alignItems: "center",
+  },
+  avatarRing: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 2.5,
+    justifyContent: "center",
+    alignItems: "center",
+    overflow: "hidden",
+    borderColor: "#FFFFFF",
   },
   avatar: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: "rgba(124, 58, 237, 0.15)",
-    alignItems: "center",
+    width: 39,
+    height: 39,
+    borderRadius: 19.5,
+    borderWidth: 1.5,
+    borderColor: "#FFFFFF",
     justifyContent: "center",
+    alignItems: "center",
   },
   initial: {
-    fontSize: 14,
-    fontWeight: "bold",
-    color: GLASS_PURPLE,
+    color: "#FFFFFF",
+    fontWeight: "700",
+    fontSize: 15,
+  },
+  selfDot: {
+    position: "absolute",
+    right: 2,
+    bottom: 2,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
   },
   memberInfo: {
     flex: 1,
     marginHorizontal: 12,
   },
+  nameRow2: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
   memberName: {
     fontSize: 15,
     fontWeight: "600",
-    color: "#111",
+    color: GLASS_INK,
   },
-  roleAdmin: {
-    fontSize: 12,
+  badge: {
+    fontSize: 10,
     fontWeight: "700",
-    color: GLASS_PURPLE,
-    marginTop: 2,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
   },
-  roleMember: {
+  roleText: {
     fontSize: 12,
     fontWeight: "500",
-    color: "#666",
+    color: GLASS_INK_MUTED,
     marginTop: 2,
   },
   memberActions: {
@@ -714,7 +834,7 @@ const styles = StyleSheet.create({
   },
   separator: {
     height: 1,
-    backgroundColor: "#f2f2f2",
+    backgroundColor: GLASS_DIVIDER,
     marginHorizontal: 16,
   },
   emptyMembers: {
@@ -723,7 +843,7 @@ const styles = StyleSheet.create({
   },
   emptyText: {
     fontSize: 14,
-    color: "#666",
+    color: GLASS_INK_MUTED,
   },
   leaveRow: {
     flexDirection: "row",
@@ -734,7 +854,7 @@ const styles = StyleSheet.create({
   leaveText: {
     fontSize: 15,
     fontWeight: "600",
-    color: "#dc2626",
+    color: GLASS_RED,
   },
   dialogCodeContainer: {
     flexDirection: "row",
@@ -767,7 +887,7 @@ const styles = StyleSheet.create({
   },
   modalHint: {
     fontSize: 14,
-    color: "#666",
+    color: GLASS_INK_MUTED,
     textAlign: "center",
     marginBottom: 16,
     lineHeight: 20,
@@ -776,17 +896,15 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: "#f8f9fa",
+    backgroundColor: "rgba(255, 255, 255, 0.60)",
     padding: 12,
     borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#e5e7eb",
     marginBottom: 20,
   },
   modalCode: {
     fontSize: 18,
     fontWeight: "700",
-    color: "#111",
+    color: GLASS_INK,
     letterSpacing: 1,
     fontFamily: "monospace",
   },

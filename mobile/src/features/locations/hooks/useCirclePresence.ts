@@ -15,6 +15,7 @@ export function useCirclePresence(circleId: string | null, enabled: boolean) {
     {}
   );
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const inFlightRef = useRef(false);
@@ -24,6 +25,7 @@ export function useCirclePresence(circleId: string | null, enabled: boolean) {
     if (!circleId || inFlightRef.current) return;
     inFlightRef.current = true;
     setLoading(true);
+    setError(null);
     try {
       const data = (await getCirclePresence(circleId)) as DevicePresence[];
       if (mountedRef.current) {
@@ -32,7 +34,9 @@ export function useCirclePresence(circleId: string | null, enabled: boolean) {
         );
       }
     } catch (e) {
-      console.warn("Circle presence load failed:", e instanceof Error ? e.message : e);
+      const err = e instanceof Error ? e : new Error(String(e));
+      console.warn("Circle presence load failed:", err.message);
+      if (mountedRef.current) setError(err);
     } finally {
       inFlightRef.current = false;
       if (mountedRef.current) setLoading(false);
@@ -84,5 +88,5 @@ export function useCirclePresence(circleId: string | null, enabled: boolean) {
     };
   }, [circleId, enabled, load]);
 
-  return { presenceMap, loading, refresh: load };
+  return { presenceMap, loading, error, refresh: load };
 }

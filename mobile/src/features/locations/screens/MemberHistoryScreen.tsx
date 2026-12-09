@@ -5,35 +5,62 @@ import { StatusBar } from "expo-status-bar";
 import { Map, Camera, Marker, GeoJSONSource, Layer } from "@maplibre/maplibre-react-native";
 
 import { APP_CONFIG } from "@/lib/config";
+import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { getDeviceHistory } from "../services/locations";
 
 export default function MemberHistoryScreen() {
   const { deviceId } = useLocalSearchParams();
   const [history, setHistory] = useState<Array<{ lat: number; lng: number; recordedAt: string }>>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<Error | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
-    async function loadHistory() {
-      if (!deviceId) return;
+    let cancelled = false;
+    (async () => {
       setLoading(true);
+      setError(null);
+      if (!deviceId) {
+        if (!cancelled) setLoading(false);
+        return;
+      }
       try {
         const result = await getDeviceHistory(deviceId as string, 24);
-        setHistory(result || []);
+        if (!cancelled) setHistory(Array.isArray(result) ? result : []);
       } catch (e) {
-        console.error("Failed to load history:", e instanceof Error ? e.message : e);
-        setHistory([]);
+        const err = e instanceof Error ? e : new Error(String(e));
+        console.error("Failed to load history:", err.message);
+        if (!cancelled) {
+          setError(err);
+          setHistory([]);
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    }
-    loadHistory();
-  }, [deviceId]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [deviceId, reloadKey]);
 
   if (loading) {
     return (
       <View style={styles.container}>
         <StatusBar style="dark" />
         <Text>Loading history...</Text>
+      </View>
+    );
+  }
+
+  if (error) {
+    return (
+      <View style={styles.container}>
+        <StatusBar style="dark" />
+        <ErrorNotice
+          title="Couldn't load history"
+          message={error.message}
+          onRetry={() => setReloadKey((k) => k + 1)}
+        />
       </View>
     );
   }

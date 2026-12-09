@@ -119,6 +119,61 @@ export async function getCircleId(): Promise<string | null> {
   return result.length > 0 ? result[0].value : null;
 }
 
+export async function getLastSentLocation(): Promise<{
+  lat: number | null;
+  lng: number | null;
+  sentAt: number | null;
+} | null> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ key: string; value: string }>(
+    "SELECT key, value FROM device_identity WHERE key IN (?, ?, ?)",
+    ["lastSentLat", "lastSentLng", "lastSentAt"]
+  );
+  const byKey: Record<string, string> = {};
+  for (const row of result) {
+    byKey[row.key] = row.value;
+  }
+  if (!byKey["lastSentLat"] || !byKey["lastSentLng"]) return null;
+  return {
+    lat: parseFloat(byKey["lastSentLat"]),
+    lng: parseFloat(byKey["lastSentLng"]),
+    sentAt: byKey["lastSentAt"] ? parseInt(byKey["lastSentAt"], 10) : null,
+  };
+}
+
+export async function setLastSentLocation(lat: number, lng: number, sentAt: number) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    ["lastSentLat", String(lat)]
+  );
+  await database.runAsync(
+    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    ["lastSentLng", String(lng)]
+  );
+  await database.runAsync(
+    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    ["lastSentAt", String(sentAt)]
+  );
+}
+
+export async function getLocationConfigVersion(): Promise<number | null> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ key: string; value: string }>(
+    "SELECT value FROM device_identity WHERE key = ?",
+    ["locationConfigVersion"]
+  );
+  return result.length > 0 ? parseInt(result[0].value, 10) : null;
+}
+
+export async function setLocationConfigVersion(version: number) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    ["locationConfigVersion", String(version)]
+  );
+}
+
 export async function setCircleId(circleId: string) {
   const database = await getDatabase();
   await database.runAsync(

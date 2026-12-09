@@ -1,10 +1,11 @@
-import { APP_CONFIG, fetchWithTimeout } from "@/lib/config";
+import { APP_CONFIG, requestJson } from "@/lib/config";
 
 export interface CircleDto {
   id: string;
   name: string;
   inviteCode: string;
   members?: { deviceId: string }[];
+  callerRole?: string | null;
 }
 
 export interface JoinResult {
@@ -12,56 +13,48 @@ export interface JoinResult {
   message?: string;
 }
 
-async function json<T>(res: Response): Promise<T> {
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const body = await res.json();
-      if (body?.error) message = body.error;
-    } catch {
-      // ignore parse errors, use status message
-    }
-    throw new Error(message);
-  }
-  return res.json();
-}
-
 export async function registerDevice(
   deviceId: string,
   displayName: string,
   pushToken?: string
 ) {
-  const res = await fetchWithTimeout(`${APP_CONFIG.apiBase}/api/devices/register`, {
+  const res = await requestJson(`${APP_CONFIG.apiBase}/api/devices/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ deviceId, displayName, pushToken }),
   });
-  return json(res);
+  return res;
 }
 
 export async function syncPushToken(deviceId: string, pushToken: string) {
-  const res = await fetchWithTimeout(`${APP_CONFIG.apiBase}/api/devices/${deviceId}/push-token`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pushToken }),
-  });
-  return json(res);
+  const res = await requestJson(
+    `${APP_CONFIG.apiBase}/api/devices/${deviceId}/push-token`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pushToken }),
+    }
+  );
+  return res;
 }
 
 export async function createCircle(name: string, createdBy: string) {
-  const res = await fetchWithTimeout(`${APP_CONFIG.apiBase}/api/circles`, {
+  const res = await requestJson<CircleDto>(`${APP_CONFIG.apiBase}/api/circles`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, createdBy }),
   });
-  return json<CircleDto>(res);
+  return res;
 }
 
 export async function joinCircle(deviceId: string, inviteCode: string) {
-  const res = await fetchWithTimeout(`${APP_CONFIG.apiBase}/api/circles/join`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ deviceId, inviteCode }),
-  });
-  return json<JoinResult>(res);
+  const res = await requestJson<JoinResult>(
+    `${APP_CONFIG.apiBase}/api/circles/join`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId, inviteCode }),
+    }
+  );
+  return res;
 }

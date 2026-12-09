@@ -2,8 +2,11 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { View } from "react-native";
 import { useCallback, useEffect, useState } from "react";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 import BootSplash from "@/features/auth/components/BootSplash";
+import { ConnectionBanner } from "@/shared/components/ConnectionBanner";
+import { useConnectionMonitor } from "@/shared/hooks/useConnectionMonitor";
 import { useAuthStore } from "@/features/auth/store/authStore";
 
 // Register background location task at app level so defineTask executes
@@ -23,6 +26,8 @@ export default function RootLayout() {
   const bootstrap = useAuthStore((s) => s.bootstrap);
   const mapReady = useAuthStore((s) => s.mapReady);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+
+  useConnectionMonitor();
 
   const [bootReady, setBootReady] = useState(false);
 
@@ -49,26 +54,29 @@ export default function RootLayout() {
   const showBoot = !bootReady || !isReady;
 
   return (
-    <View style={{ flex: 1, backgroundColor: "#240047" }}>
-      <StatusBar style="dark" />
-      <Stack>
-        <Stack.Screen name="index" options={{ headerShown: false }} />
-        <Stack.Screen name="map" options={{ headerShown: false }} />
-        <Stack.Screen
-          name="member/[deviceId]"
-          options={{ headerTitle: "Member History" }}
-        />
-        <Stack.Screen name="places" options={{ headerTitle: "Places" }} />
-        <Stack.Screen
-          name="circle-settings"
-          options={{ headerTitle: "Circle Settings" }}
-        />
-      </Stack>
-      {showBoot && (
-        <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}>
-          <BootSplash onFinish={() => {}} onLayout={onBootLayout} isReady={isReady} />
-        </View>
-      )}
-    </View>
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#240047" }}>
+      <View style={{ flex: 1 }}>
+        <StatusBar style="dark" />
+        <ConnectionBanner />
+        <Stack>
+          <Stack.Screen name="index" options={{ headerShown: false }} />
+          <Stack.Screen name="map" options={{ headerShown: false }} />
+          <Stack.Screen
+            name="member/[deviceId]"
+            options={{ headerTitle: "Member History" }}
+          />
+          <Stack.Screen name="places" options={{ headerTitle: "Places" }} />
+          <Stack.Screen
+            name="circle-settings"
+            options={{ headerTitle: "Circle Settings" }}
+          />
+        </Stack>
+        {showBoot && (
+          <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}>
+            <BootSplash onFinish={() => {}} onLayout={onBootLayout} isReady={isReady} />
+          </View>
+        )}
+      </View>
+    </GestureHandlerRootView>
   );
 }

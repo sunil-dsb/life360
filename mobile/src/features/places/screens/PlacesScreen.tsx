@@ -7,6 +7,8 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 
 import { APP_CONFIG } from "@/lib/config";
 import { createPlace, deletePlace } from "../services/places";
+import { getCircle } from "@/shared/services/api";
+import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import { getCircleId, getDeviceId } from "@/lib/db";
 import {
@@ -31,6 +33,7 @@ export default function PlacesScreen() {
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<Error | null>(null);
 
   const { members } = useLocationStore();
 
@@ -64,10 +67,7 @@ export default function PlacesScreen() {
         const savedDeviceId = await getDeviceId();
         if (savedDeviceId) setDeviceId(savedDeviceId);
         try {
-          const res = await fetch(
-            `${APP_CONFIG.apiBase}/api/circles/${savedCircleId}`
-          );
-          const circle = await res.json();
+          const circle = await getCircle(savedCircleId);
           if (circle && circle.places) {
             setPlaces(
               circle.places.map((p: any) => ({
@@ -80,7 +80,8 @@ export default function PlacesScreen() {
             );
           }
         } catch (e) {
-          console.error("Failed to load circle places:", e);
+          const err = e instanceof Error ? e : new Error(String(e));
+          setLoadError(err);
         }
       }
     }
@@ -99,7 +100,16 @@ export default function PlacesScreen() {
     try {
       const result = await createPlace(circleId, placeName.trim(), lat, lng, 150);
       if (result) {
-        setPlaces([...places, result]);
+        setPlaces([
+          ...places,
+          result as {
+            id: string;
+            name: string;
+            lat: number;
+            lng: number;
+            radiusMeters: number;
+          },
+        ]);
         setPlaceName("");
       }
     } catch (e) {
@@ -173,6 +183,36 @@ export default function PlacesScreen() {
             <Ionicons name="alert-circle-outline" size={16} color={GLASS_RED} />
           </View>
           <Text style={styles.errorBannerText}>{error}</Text>
+        </View>
+      )}
+      {loadError && (
+        <View style={styles.errorNoticeWrap}>
+          <ErrorNotice
+            title="Couldn't load places"
+            message={loadError.message}
+            onRetry={() => {
+              setLoadError(null);
+              // Re-run load by toggling a key; simplest is to reload the circle.
+              void (async () => {
+                const savedCircleId = await getCircleId();
+                if (savedCircleId) {
+                  setCircleId(savedCircleId);
+                  const circle = await getCircle(savedCircleId);
+                  if (circle?.places) {
+                    setPlaces(
+                      circle.places.map((p: any) => ({
+                        id: p.id,
+                        name: p.name,
+                        lat: p.lat,
+                        lng: p.lng,
+                        radiusMeters: p.radiusMeters,
+                      }))
+                    );
+                  }
+                }
+              })();
+            }}
+          />
         </View>
       )}
 
@@ -271,6 +311,11 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     flex: 1,
     lineHeight: 18,
+  },
+  errorNoticeWrap: {
+    marginHorizontal: 16,
+    marginVertical: 12,
+    height: 220,
   },
   listTitle: {
     paddingHorizontal: 16,

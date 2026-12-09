@@ -1,7 +1,10 @@
-import { StyleSheet, TouchableWithoutFeedback, View, ViewProps, useWindowDimensions, Animated } from "react-native";
+import { BackHandler, StyleSheet, TouchableWithoutFeedback, View, ViewProps, useWindowDimensions } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { scheduleOnRN } from "react-native-worklets";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 
 import { glassSheet } from "@/shared/theme/glass";
 import { GlassSurface } from "./GlassSurface";
@@ -10,60 +13,115 @@ type GlassSheetProps = ViewProps & {
   visible: boolean;
   onClose: () => void;
   children: React.ReactNode;
+  /** Snap points as fractions of window height. Defaults to content height clamped to 88%. */
+  snapPoints?: number[];
 };
 
-export function GlassSheet({ visible, onClose, children, ...props }: GlassSheetProps) {
+const CLOSE_DURATION = 220;
+const OPEN_DURATION = 260;
+
+export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPoints, ...props }: GlassSheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [shouldRender, setShouldRender] = useState(visible);
-  const anim = useMemo(() => new Animated.Value(0), []);
-  const heightRef = useRef(0);
-  const animatingRef = useRef(false);
-  const closeRequestedRef = useRef(false);
 
-  // Open: mount (deferred) + slide in. Close: slide out, then unmount once
-  // the exit animation finishes so the exit pass renders once.
+  const translateY = useSharedValue(windowHeight);
+  const startY = useSharedValue(0);
+  const contentHeight = useSharedValue(0);
+  const closing = useSharedValue(false);
+
+  const snapPoints = useMemo(() => {
+    const points = propsSnapPoints ?? [];
+    if (points.length > 0) return points.map((p) => windowHeight * (1 - p));
+    return [windowHeight * 0.12]; // expanded point = bottom 12% exposed
+  }, [windowHeight, propsSnapPoints]);
+
+  // Open: mount first, then animate in. Close: animate out, then unmount.
   useEffect(() => {
     if (visible) {
-      closeRequestedRef.current = false;
-      // Defer mount so re-opens animate in from scratch (matches original
-      // setShouldRender(visible, 0) pattern, not flagged by set-state-in-effect).
+      closing.value = false;
       const renderId = setTimeout(() => setShouldRender(true), 0);
-      Animated.timing(anim, {
-        toValue: 1,
-        duration: 300,
-        useNativeDriver: true,
-      }).start();
       return () => clearTimeout(renderId);
     }
 
-    closeRequestedRef.current = true;
-    animatingRef.current = true;
-    Animated.timing(anim, {
-      toValue: 0,
-      duration: 220,
-      useNativeDriver: true,
-    }).start(() => {
-      animatingRef.current = false;
-      if (closeRequestedRef.current) {
-        setTimeout(() => setShouldRender(false), 0);
+    closing.value = true;
+    translateY.value = withTiming(windowHeight, { duration: CLOSE_DURATION }, (finished) => {
+      // This callback is a worklet: it runs on the UI runtime, so React state
+      // has to hop back to the RN runtime with `scheduleOnRN`. `finished` is
+      // false when the animation gets cancelled by a re-open, and `closing`
+      // guards against unmounting a sheet that opened again in the meantime.
+      if (finished && closing.value) {
+        scheduleOnRN(setShouldRender, false);
       }
     });
     return undefined;
-  }, [visible, anim]);
+  }, [visible]);
+
+  // Enter animation: slide in from off-screen once the node exists.
+  useEffect(() => {
+    if (!shouldRender) return;
+    // eslint-disable-next-line react-hooks/immutability
+    translateY.value = withTiming(0, {
+      duration: OPEN_DURATION,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [shouldRender]);
+
+  // Back button dismisses the sheet without leaving the route. The `visible`
+  // effect above owns the exit animation, so this only asks the parent to close.
+  useEffect(() => {
+    if (!visible) return undefined;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, onClose]);
 
   const handleBackdrop = useCallback(() => onClose(), [onClose]);
 
-  const cardTranslateY = anim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [windowHeight, 0],
-  });
-  // The map stays at full brightness behind a sheet (matches Life360); the
-  // backdrop only captures tap-outside, it does not dim or tint the map.
-  const backdropOpacity = anim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, 0],
-  });
+  const sheetStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: translateY.value }],
+    opacity: interpolate(translateY.value, [0, windowHeight], [1, 0], Extrapolation.CLAMP),
+  }), [translateY, windowHeight]);
+
+  const pan = Gesture.Pan()
+    .activeOffsetY([-8, 8])
+    .onStart(() => {
+      // Remember the resting offset so the gesture is relative to it instead of
+      // always starting from the fully open position.
+      startY.value = translateY.value;
+    })
+    .onUpdate((e) => {
+      const next = startY.value + e.translationY;
+      const bottomLimit = -contentHeight.value;
+      let target = next;
+      if (next > 0) {
+        target = next * 0.45; // downward rubber band
+      } else if (next < bottomLimit) {
+        target = bottomLimit + (next - bottomLimit) * 0.25; // upward rubber band
+      }
+      // eslint-disable-next-line react-hooks/immutability
+      translateY.value = target;
+    })
+    .onEnd((e) => {
+      // Absolute offset from the fully open position, used for both thresholds.
+      const next = startY.value + e.translationY;
+      const expandedY = snapPoints[0];
+      const dismissThreshold = Math.max(contentHeight.value * 0.3, windowHeight * 0.18);
+
+      if (next > dismissThreshold || e.velocityY > 800) {
+        // Dismiss. The gesture callback is a worklet, so `onClose` (a parent
+        // prop defined on the RN runtime) must be scheduled, not called.
+        scheduleOnRN(onClose);
+        return;
+      }
+      const anim = next > expandedY * 0.5
+        ? withSpring(expandedY, { damping: 22, stiffness: 180 })
+        : withSpring(0, { damping: 22, stiffness: 180 });
+      // eslint-disable-next-line react-hooks/immutability
+      translateY.value = anim;
+    });
 
   if (!shouldRender) {
     return null;
@@ -71,34 +129,33 @@ export function GlassSheet({ visible, onClose, children, ...props }: GlassSheetP
 
   return (
     <>
-      {/* Backdrop: dims the map and closes the sheet on tap-outside. */}
       <TouchableWithoutFeedback onPress={handleBackdrop}>
-        <Animated.View style={[styles.backdrop, { opacity: backdropOpacity }]} />
+        <View style={styles.backdrop} />
       </TouchableWithoutFeedback>
 
       {/* True overlay: absolute-fill, pinned to the bottom edge. */}
       <View style={[styles.wrapper, ...(props.style ? [props.style] : [])]}>
         <StatusBar style="dark" />
         <View style={styles.safeArea}>
-          <Animated.View
-            style={[
-              styles.card,
-              {
-                transform: [{ translateY: cardTranslateY }],
-                opacity: anim,
-              },
-              ...(props.style ? [props.style] : []),
-            ]}
-            onLayout={(e) => {
-              heightRef.current = e.nativeEvent.layout.height;
-            }}
-          >
-            <GlassSurface
-              style={[glassSheet(), { paddingBottom: insets.bottom }]}
+          <GestureDetector gesture={pan}>
+            <Animated.View
+              style={[
+                styles.card,
+                sheetStyle,
+                ...(props.style ? [props.style] : []),
+              ]}
+              onLayout={(e) => {
+                // Shared value so the gesture worklets read the live height.
+                contentHeight.value = e.nativeEvent.layout.height;
+              }}
             >
-              {children}
-            </GlassSurface>
-          </Animated.View>
+              <GlassSurface
+                style={[glassSheet(), { paddingBottom: insets.bottom }]}
+              >
+                {children}
+              </GlassSurface>
+            </Animated.View>
+          </GestureDetector>
         </View>
       </View>
     </>

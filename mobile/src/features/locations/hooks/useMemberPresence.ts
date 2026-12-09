@@ -12,6 +12,7 @@ import type { DevicePresence } from "@/features/locations/types";
 export function useMemberPresence(deviceId: string | null) {
   const [presence, setPresence] = useState<DevicePresence | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const inFlightRef = useRef(false);
@@ -21,11 +22,14 @@ export function useMemberPresence(deviceId: string | null) {
     if (!deviceId || inFlightRef.current) return;
     inFlightRef.current = true;
     setLoading(true);
+    setError(null);
     try {
       const data = (await getDevicePresence(deviceId)) as DevicePresence;
       if (mountedRef.current) setPresence(data);
     } catch (e) {
-      console.warn("Presence load failed:", e instanceof Error ? e.message : e);
+      const err = e instanceof Error ? e : new Error(String(e));
+      console.warn("Presence load failed:", err.message);
+      if (mountedRef.current) setError(err);
     } finally {
       inFlightRef.current = false;
       if (mountedRef.current) setLoading(false);
@@ -65,5 +69,5 @@ export function useMemberPresence(deviceId: string | null) {
     };
   }, [deviceId, load]);
 
-  return { presence, loading, refresh: load };
+  return { presence, loading, error, refresh: load };
 }

@@ -39,17 +39,34 @@ export function GlassSurface({
   const contextTarget = useGlassBlurTarget();
   const target = blurTargetRef ?? contextTarget;
 
+  const surfaceStyle = [glassSurface(tint), ...(style ? [style] : [])];
+  const wash = washColor
+    ? { backgroundColor: washColor }
+    : null;
+
+  // No BlurTargetView above this surface (e.g. circle-settings screen).
+  // Render the wash directly instead of letting expo-blur fall back to
+  // `method: none` and log a warning on every mount.
+  if (!target) {
+    return (
+      <View style={surfaceStyle} {...props}>
+        {wash ? <View style={[StyleSheet.absoluteFill, wash]} /> : null}
+        {children}
+      </View>
+    );
+  }
+
   return (
     <BlurView
       intensity={intensity}
       tint={tint}
       blurMethod="dimezisBlurViewSdk31Plus"
       blurTarget={target ?? undefined}
-      style={[glassSurface(tint), ...(style ? [style] : [])]}
+      style={surfaceStyle}
       {...props}
     >
-      {washColor ? (
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: washColor }]} />
+      {wash ? (
+        <View style={[StyleSheet.absoluteFill, wash]} />
       ) : null}
       {children}
     </BlurView>

@@ -17,26 +17,23 @@ import { setCircleId } from "@/lib/db";
 import {
   createCircle,
   joinCircle,
-  signInWithEmail,
   signInWithGoogle,
-  signUpWithEmail,
   updateDisplayName,
 } from "../services/auth";
 import { useAuthStore } from "../store/authStore";
 
-import {
-  GlassButton,
-  GlassTextField,
-  SolidSurface,
-} from "@/shared/components";
+import { GlassButton, GlassTextField } from "@/shared/components";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_PURPLE,
   GLASS_RED,
   GLASS_RADIUS_MD,
+  glassSheet,
 } from "@/shared/theme/glass";
 import { BrandMark } from "../components/BrandMark";
+
+const BRAND_PURPLE = "#240047"; // matches native splash / BootSplash background
 
 type Step = "login" | "name" | "create-circle" | "join-circle";
 
@@ -49,8 +46,6 @@ export default function OnboardingScreen() {
   const setActiveCircleId = useAuthStore((s) => s.setActiveCircleId);
 
   const [step, setStep] = useState<Step>(userId ? "name" : "login");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [displayName, setDisplayNameText] = useState("");
   const [circleName, setCircleName] = useState("");
   const [inviteCode, setInviteCode] = useState("");
@@ -70,44 +65,6 @@ export default function OnboardingScreen() {
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId, storedDisplayName]);
-
-  async function handleSignIn() {
-    if (!email.trim() || !password) {
-      setError("Please enter your email and password.");
-      return;
-    }
-    setLoading(true);
-    setError("");
-    try {
-      await signInWithEmail(email, password);
-      setStep("name");
-    } catch (err: any) {
-      setError(err?.message || "Could not sign in. Try again.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleSignUp() {
-    if (!email.trim() || !password) {
-      setError("Please enter your email and password.");
-      return;
-    }
-    setLoading(true);
-    setError("");
-    try {
-      const data = await signUpWithEmail(email, password, displayName.trim() || undefined);
-      if (data.session) {
-        setStep("name");
-      } else {
-        setError("Account created. Confirm your email, then sign in.");
-      }
-    } catch (err: any) {
-      setError(err?.message || "Could not create account. Try again.");
-    } finally {
-      setLoading(false);
-    }
-  }
 
   async function handleGoogleSignIn() {
     setLoading(true);
@@ -210,7 +167,7 @@ export default function OnboardingScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar style="dark" />
+      <StatusBar style="light" />
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -221,16 +178,19 @@ export default function OnboardingScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={[styles.contentInner, { paddingTop: topPadding }]}>
-            <BrandMark compact animate={false} />
+          <View style={styles.contentInner}>
+            <View style={[styles.brandArea, { paddingTop: topPadding + 24 }]}>
+              <View style={styles.glowRingOuter} />
+              <View style={styles.glowRingInner} />
+              <BrandMark onDark animate={false} />
+            </View>
 
-        <View style={styles.steps}>
-          <View style={[styles.dot, styles.dotActive]} />
-          <View style={[styles.dot, step === "create-circle" || step === "join-circle" ? styles.dotActive : undefined]} />
-        </View>
-
-        <SolidSurface style={styles.card} washColor="#FFFFFF">
-          <View style={styles.cardContent}>
+            <View style={glassSheet()}>
+              <View style={styles.sheetContent}>
+                <View style={styles.steps}>
+                  <View style={[styles.dot, styles.dotActive]} />
+                  <View style={[styles.dot, step === "create-circle" || step === "join-circle" ? styles.dotActive : undefined]} />
+                </View>
             {step === "login" ? (
               <>
                 <View style={styles.iconChip}>
@@ -247,62 +207,10 @@ export default function OnboardingScreen() {
                 >
                   Continue with Google
                 </GlassButton>
-                <View style={styles.dividerRow}>
-                  <View style={styles.dividerLine} />
-                  <Text style={styles.dividerText}>or continue with email</Text>
-                  <View style={styles.dividerLine} />
-                </View>
-                <GlassTextField
-                  label="Email"
-                  icon="mail-outline"
-                  placeholder="you@example.com"
-                  value={email}
-                  onChangeText={setEmail}
-                  autoCapitalize="none"
-                  keyboardType="email-address"
-                  returnKeyType="next"
-                  maxLength={100}
-                />
-                <GlassTextField
-                  label="Password"
-                  icon="lock-closed-outline"
-                  placeholder="Your password"
-                  value={password}
-                  onChangeText={setPassword}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  returnKeyType="done"
-                  onSubmitEditing={handleSignIn}
-                  maxLength={100}
-                  helper="Test accounts only — most users sign in with Google."
-                />
-                <GlassTextField
-                  label="Display name (for new account)"
-                  icon="person-outline"
-                  placeholder="Your name"
-                  value={displayName}
-                  onChangeText={setDisplayNameText}
-                  autoCapitalize="words"
-                  maxLength={50}
-                />
-                <GlassButton
-                  variant="primary"
-                  loading={loading}
-                  disabled={loading || !email.trim() || !password}
-                  onPress={handleSignIn}
-                  fullWidth
-                >
-                  {loading ? "Signing in…" : "Sign in"}
-                </GlassButton>
-                <GlassButton
-                  variant="secondary"
-                  loading={loading}
-                  disabled={loading || !email.trim() || !password}
-                  onPress={handleSignUp}
-                  fullWidth
-                >
-                  Create account
-                </GlassButton>
+                <Text style={styles.loginHelper}>
+                  New to SafeCordon? Signing in with Google creates your account
+                  automatically.
+                </Text>
               </>
             ) : step === "name" ? (
               <>
@@ -427,23 +335,20 @@ export default function OnboardingScreen() {
                 <Text style={styles.errorBannerText}>{error}</Text>
               </View>
             )}
-          </View>
-        </SolidSurface>
-
-        {step !== "login" && step !== "name" && (
-          <TouchableOpacity
-            style={styles.backRow}
-            onPress={() => {
-              setStep("name");
-              setError("");
-            }}
-          >
-            <Ionicons name="chevron-back-outline" size={20} color={GLASS_INK_MUTED} />
-            <Text style={styles.backText}>Change name</Text>
-          </TouchableOpacity>
-        )}
-
-        <View style={styles.spacer} />
+                {step !== "login" && step !== "name" && (
+                  <TouchableOpacity
+                    style={styles.backRow}
+                    onPress={() => {
+                      setStep("name");
+                      setError("");
+                    }}
+                  >
+                    <Ionicons name="chevron-back-outline" size={20} color={GLASS_INK_MUTED} />
+                    <Text style={styles.backText}>Change name</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
       </View>
     </ScrollView>
   </KeyboardAvoidingView>
@@ -454,25 +359,43 @@ export default function OnboardingScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#FFFFFF",
+    backgroundColor: BRAND_PURPLE,
   },
   flex: { flex: 1 },
   scrollContent: {
     flexGrow: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingHorizontal: 24,
-    paddingBottom: 24,
   },
   contentInner: {
-    alignItems: "center",
+    flex: 1,
     width: "100%",
+  },
+  brandArea: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingBottom: 32,
+  },
+  glowRingOuter: {
+    width: 320,
+    height: 320,
+    borderRadius: 160,
+    borderWidth: 2,
+    borderColor: "rgba(124, 58, 237, 0.30)",
+    marginBottom: -275,
+  },
+  glowRingInner: {
+    width: 230,
+    height: 230,
+    borderRadius: 115,
+    borderWidth: 2,
+    borderColor: "rgba(124, 58, 237, 0.45)",
+    backgroundColor: "rgba(124, 58, 237, 0.18)",
+    marginBottom: -153,
   },
   steps: {
     flexDirection: "row",
     gap: 6,
-    marginTop: 20,
-    marginBottom: 20,
+    marginTop: 2,
   },
   dot: {
     width: 6,
@@ -485,13 +408,10 @@ const styles = StyleSheet.create({
     width: 18,
     borderRadius: 3,
   },
-  card: {
-    width: "100%",
-    maxWidth: 400,
-    marginBottom: 12,
-  },
-  cardContent: {
-    padding: 24,
+  sheetContent: {
+    paddingHorizontal: 24,
+    paddingTop: 20,
+    paddingBottom: 32,
     alignItems: "center",
     gap: 16,
   },
@@ -521,19 +441,11 @@ const styles = StyleSheet.create({
   segmentedButton: {
     flex: 1,
   },
-  dividerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-  },
-  dividerLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: "rgba(26, 26, 30, 0.12)",
-  },
-  dividerText: {
-    fontSize: 12,
-    fontWeight: "600",
+  loginHelper: {
+    alignSelf: "stretch",
+    textAlign: "center",
+    fontSize: 13,
+    lineHeight: 18,
     color: GLASS_INK_MUTED,
   },
   errorBanner: {
@@ -565,8 +477,5 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: GLASS_INK_MUTED,
     fontWeight: "500",
-  },
-  spacer: {
-    height: 40,
   },
 });

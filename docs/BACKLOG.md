@@ -44,7 +44,6 @@ Everything not yet built, grouped by phase. Check items off as they ship.
 - [ ] iOS build (needs iOS Google Sign-In URL scheme + APNs)
 - [ ] Minors 13–17 with parent-confirmed flow (adult/parent-controlled only for now)
 - [ ] Monetization (ads/subscriptions) — free for now by decision
-- [ ] Remove email/password fallback from onboarding once Google-only is confirmed in production (keep until then for test accounts)
 
 ## Phase E — Housekeeping / ops
 
@@ -56,7 +55,7 @@ Everything not yet built, grouped by phase. Check items off as they ship.
 ## Decisions log
 
 - **App identity:** SafeCordon, package `com.safecordon.app`, scheme `safecordon`. No EAS (local builds only).
-- **Auth:** Native Google Sign-In → Supabase `signInWithIdToken`. Email/password retained temporarily as test-account fallback.
+- **Auth:** Native Google Sign-In → Supabase `signInWithIdToken` only. First sign-in creates the account (profile via `handle_new_user` trigger); email/password fallback removed from the app. Optional server hardening: disable the Email provider in Supabase Dashboard.
 - **Geofence engine:** Server-side in Supabase. `evaluate_geofences()` via pg_cron every minute; entry = radius + capped GPS accuracy; exit deadband = radius × 1.25; changes must persist 2 minutes to confirm; first observation per user+place is a silent baseline. Events land in `place_events` (circle-readable, server-written); delivery via FCM is Phase A.
 - **History retention:** 30 days (mobile history UI reads 24–48h today). Daily pg_cron batch delete of 5,000-row chunks. Retune by changing the day count only.
 - **Places permissions:** Creator or circle admin can edit/delete; other members view-only. Enforced in `update_place`/`delete_place` RPCs (`supabase/migrations/0003_places_rpc.sql`).

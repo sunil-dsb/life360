@@ -40,27 +40,6 @@ function mapCircleRow(row: any): CircleDto {
   };
 }
 
-export async function signInWithEmail(email: string, password: string) {
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: email.trim(),
-    password,
-  });
-  throwIfError(error);
-  return data;
-}
-
-export async function signUpWithEmail(email: string, password: string, displayName?: string) {
-  const { data, error } = await supabase.auth.signUp({
-    email: email.trim(),
-    password,
-    options: displayName?.trim()
-      ? { data: { full_name: displayName.trim() } }
-      : undefined,
-  });
-  throwIfError(error);
-  return data;
-}
-
 let googleConfigured = false;
 
 function configureGoogleSignIn() {

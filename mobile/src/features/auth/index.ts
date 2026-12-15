@@ -1,8 +1,8 @@
 export { useAuthStore } from "./store/authStore";
 export type { UserIdentity, CircleCreation, OnboardingForm } from "./types";
 export {
-  signInWithEmail,
-  signUpWithEmail,
+  signInWithGoogle,
+  signOutUser,
   updateDisplayName,
   syncPushToken,
   createCircle,

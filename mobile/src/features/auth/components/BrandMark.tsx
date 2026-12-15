@@ -45,6 +45,8 @@ type BrandMarkProps = {
   tintColor?: string;
   /** Whether to animate the spinning mark and ripple. Defaults to true. */
   animate?: boolean;
+  /** Render wordmark/tagline for dark backgrounds. Defaults to false. */
+  onDark?: boolean;
 };
 
 export function BrandMark({
@@ -54,6 +56,7 @@ export function BrandMark({
   fontSize,
   tintColor = "rgba(124, 58, 237, 0.06)",
   animate = true,
+  onDark = false,
 }: BrandMarkProps) {
   const pinSize = compact ? 40 : PIN_OUTER;
   const haloSize = compact ? 64 : PIN_OUTER * 1.2;
@@ -235,10 +238,22 @@ export function BrandMark({
       </Animated.View>
 
       <View style={[styles.wordmarkWrap, { marginTop: gap }]}>
-        <Text style={[styles.wordmark, { fontSize: wordmarkSize }]}>
+        <Text
+          style={[
+            styles.wordmark,
+            { fontSize: wordmarkSize },
+            onDark && styles.wordmarkOnDark,
+          ]}
+        >
           {wordmark}
         </Text>
-        <Text style={[styles.tagline, { fontSize: taglineSize }]}>
+        <Text
+          style={[
+            styles.tagline,
+            { fontSize: taglineSize },
+            onDark && styles.taglineOnDark,
+          ]}
+        >
           {tagline}
         </Text>
       </View>
@@ -287,5 +302,11 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     marginTop: 6,
     textAlign: "center",
+  },
+  wordmarkOnDark: {
+    color: "#FFFFFF",
+  },
+  taglineOnDark: {
+    color: "rgba(255, 255, 255, 0.78)",
   },
 });

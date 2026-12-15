@@ -25,7 +25,7 @@ export default function RootLayout() {
   const status = useAuthStore((s) => s.status);
   const bootstrap = useAuthStore((s) => s.bootstrap);
   const mapReady = useAuthStore((s) => s.mapReady);
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const hasCompletedOnboarding = useAuthStore((s) => s.hasCompletedOnboarding);
 
   useConnectionMonitor();
 
@@ -49,7 +49,7 @@ export default function RootLayout() {
 
   // `true` when boot is genuinely done: auth resolved and, for signed-in users,
   // the map has warmed up. BootSplash stays on screen (with a %) until then.
-  const isReady = status === "ready" && (!isAuthenticated || mapReady);
+  const isReady = status === "ready" && (!hasCompletedOnboarding || mapReady);
 
   const showBoot = !bootReady || !isReady;
 
@@ -62,7 +62,7 @@ export default function RootLayout() {
           <Stack.Screen name="index" options={{ headerShown: false }} />
           <Stack.Screen name="map" options={{ headerShown: false }} />
           <Stack.Screen
-            name="member/[deviceId]"
+            name="member/[userId]"
             options={{ headerTitle: "Member History" }}
           />
           <Stack.Screen name="places" options={{ headerTitle: "Places" }} />

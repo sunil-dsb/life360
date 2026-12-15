@@ -1,6 +1,6 @@
 import * as SQLite from "expo-sqlite";
 
-const DB_NAME = "life360.db";
+const DB_NAME = "safecordon_v1.db";
 
 let db: SQLite.SQLiteDatabase | null = null;
 
@@ -8,13 +8,13 @@ export async function getDatabase() {
   if (!db) {
     db = await SQLite.openDatabaseAsync(DB_NAME);
     await db.execAsync(`
-      CREATE TABLE IF NOT EXISTS device_identity (
+      CREATE TABLE IF NOT EXISTS local_identity (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS offline_queue (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        device_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
         points TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
@@ -28,62 +28,11 @@ export async function getDatabase() {
   return db;
 }
 
-function generateDeviceId(): string {
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(
-    /[xy]/g,
-    (c) => {
-      const r = (Math.random() * 16) | 0;
-      const v = c === "x" ? r : (r & 0x3) | 0x8;
-      return v.toString(16);
-    }
-  );
-}
-
-export async function generateAndSetDeviceId(): Promise<string> {
-  const deviceId = generateDeviceId();
-  await setDeviceId(deviceId);
-  return deviceId;
-}
-
-export async function getDeviceId(): Promise<string | null> {
-  const database = await getDatabase();
-  const result = await database.getAllAsync<{ key: string; value: string }>(
-    "SELECT value FROM device_identity WHERE key = ?",
-    ["deviceId"]
-  );
-  return result.length > 0 ? result[0].value : null;
-}
-
-export async function setDeviceId(deviceId: string) {
+export async function enqueueOfflinePoints(userId: string, points: string) {
   const database = await getDatabase();
   await database.runAsync(
-    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
-    ["deviceId", deviceId]
-  );
-}
-
-export async function getDisplayName(): Promise<string | null> {
-  const database = await getDatabase();
-  const result = await database.getAllAsync<{ key: string; value: string }>(
-    "SELECT value FROM device_identity WHERE key = ?",
-    ["displayName"]
-  );
-  return result.length > 0 ? result[0].value : null;
-}
-
-export async function setDisplayName(displayName: string) {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
-    ["displayName", displayName]
-  );
-}
-
-export async function enqueueOfflinePoints(deviceId: string, points: string) {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT INTO offline_queue (device_id, points, created_at) VALUES (?, ?, ?)",
-    [deviceId, points, Date.now()]
+    "INSERT INTO offline_queue (user_id, points, created_at) VALUES (?, ?, ?)",
+    [userId, points, Date.now()]
   );
 }
 
@@ -91,7 +40,7 @@ export async function getOfflineQueue() {
   const database = await getDatabase();
   return database.getAllAsync<{
     id: number;
-    device_id: string;
+    user_id: string;
     points: string;
     created_at: number;
   }>("SELECT * FROM offline_queue ORDER BY created_at ASC");
@@ -113,10 +62,22 @@ export async function getOfflineQueueCount(): Promise<number> {
 export async function getCircleId(): Promise<string | null> {
   const database = await getDatabase();
   const result = await database.getAllAsync<{ key: string; value: string }>(
-    "SELECT value FROM device_identity WHERE key = ?",
+    "SELECT value FROM local_identity WHERE key = ?",
     ["circleId"]
   );
   return result.length > 0 ? result[0].value : null;
+}
+
+export async function setCircleId(circleId: string | null) {
+  const database = await getDatabase();
+  if (!circleId) {
+    await database.runAsync("DELETE FROM local_identity WHERE key = ?", ["circleId"]);
+    return;
+  }
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["circleId", circleId]
+  );
 }
 
 export async function getLastSentLocation(): Promise<{
@@ -126,7 +87,7 @@ export async function getLastSentLocation(): Promise<{
 } | null> {
   const database = await getDatabase();
   const result = await database.getAllAsync<{ key: string; value: string }>(
-    "SELECT key, value FROM device_identity WHERE key IN (?, ?, ?)",
+    "SELECT key, value FROM local_identity WHERE key IN (?, ?, ?)",
     ["lastSentLat", "lastSentLng", "lastSentAt"]
   );
   const byKey: Record<string, string> = {};
@@ -144,15 +105,15 @@ export async function getLastSentLocation(): Promise<{
 export async function setLastSentLocation(lat: number, lng: number, sentAt: number) {
   const database = await getDatabase();
   await database.runAsync(
-    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
     ["lastSentLat", String(lat)]
   );
   await database.runAsync(
-    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
     ["lastSentLng", String(lng)]
   );
   await database.runAsync(
-    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
     ["lastSentAt", String(sentAt)]
   );
 }
@@ -160,7 +121,7 @@ export async function setLastSentLocation(lat: number, lng: number, sentAt: numb
 export async function getLocationConfigVersion(): Promise<number | null> {
   const database = await getDatabase();
   const result = await database.getAllAsync<{ key: string; value: string }>(
-    "SELECT value FROM device_identity WHERE key = ?",
+    "SELECT value FROM local_identity WHERE key = ?",
     ["locationConfigVersion"]
   );
   return result.length > 0 ? parseInt(result[0].value, 10) : null;
@@ -169,40 +130,56 @@ export async function getLocationConfigVersion(): Promise<number | null> {
 export async function setLocationConfigVersion(version: number) {
   const database = await getDatabase();
   await database.runAsync(
-    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
     ["locationConfigVersion", String(version)]
   );
 }
 
-export async function setCircleId(circleId: string) {
+export async function getSharingPaused(): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["sharingPaused"]
+  );
+  return result.length > 0 && result[0].value === "1";
+}
+
+export async function setSharingPaused(paused: boolean) {
   const database = await getDatabase();
   await database.runAsync(
-    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
-    ["circleId", circleId]
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["sharingPaused", paused ? "1" : "0"]
   );
 }
 
-export async function getUserCircles(): Promise<Array<{ id: string; name: string; inviteCode: string }>> {
+export async function getBgRationaleShown(): Promise<boolean> {
   const database = await getDatabase();
-  const result = await database.getAllAsync<{ key: string; value: string }>(
-    "SELECT value FROM device_identity WHERE key LIKE ?",
-    ["circle_%"]
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["bgRationaleShown"]
   );
-  return result.map((r) => {
-    try {
-      return JSON.parse(r.value);
-    } catch {
-      return null;
-    }
-  }).filter(Boolean) as Array<{ id: string; name: string; inviteCode: string }>;
+  return result.length > 0 && result[0].value === "1";
 }
 
-export async function saveUserCircle(circle: { id: string; name: string; inviteCode: string }) {
+export async function setBgRationaleShown() {
   const database = await getDatabase();
   await database.runAsync(
-    "INSERT OR REPLACE INTO device_identity (key, value) VALUES (?, ?)",
-    [`circle_${circle.id}`, JSON.stringify(circle)]
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["bgRationaleShown", "1"]
   );
+}
+
+export async function clearLastSentLocation() {
+  const database = await getDatabase();
+  await database.runAsync(
+    "DELETE FROM local_identity WHERE key IN (?, ?, ?)",
+    ["lastSentLat", "lastSentLng", "lastSentAt"]
+  );
+}
+
+export async function clearOfflineQueueForUser(userId: string) {
+  const database = await getDatabase();
+  await database.runAsync("DELETE FROM offline_queue WHERE user_id = ?", [userId]);
 }
 
 const GEOCODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;

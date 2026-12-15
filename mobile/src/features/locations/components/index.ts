@@ -6,3 +6,4 @@ export { SosAlertDialog } from "./SosAlertDialog";
 export { MemberPin } from "./MemberPin";
 export { MemberCallout } from "./MemberCallout";
 export { MemberSheet } from "./MemberSheet";
+export { BackgroundPermissionSheet } from "./BackgroundPermissionSheet";

@@ -13,21 +13,22 @@ import {
   GLASS_RED,
 } from "@/shared/theme/glass";
 import { useLocationStore } from "@/features/locations/store/locationStore";
-import { getDeviceId } from "@/lib/db";
-import { removeMember } from "@/features/circles/services/circles";
+import { useAuthStore } from "@/features/auth/store/authStore";
+import { leaveCircle, removeMember } from "@/features/circles/services/circles";
 import { formatDuration, sinceLabel, statusLabel } from "@/features/locations/utils/geo";
 import { useCirclePresence } from "@/features/locations/hooks/useCirclePresence";
 
 type MembersSheetProps = {
   onClose: () => void;
-  onMemberFocus?: (deviceId: string) => void;
+  onMemberFocus?: (userId: string) => void;
   circleId: string | null;
   myRole: "admin" | "member" | null;
+  myUserId?: string | null;
   roles: Record<string, string>;
   myLat: number | null;
   myLng: number | null;
   /** Member currently selected on the map — only this row is highlighted. */
-  selectedDeviceId?: string | null;
+  selectedUserId?: string | null;
 };
 
 function presenceColor(status: string | undefined): string {
@@ -53,34 +54,25 @@ export function MembersSheet({
   onMemberFocus,
   circleId,
   myRole,
+  myUserId: propMyUserId,
   roles,
   myLat,
   myLng,
-  selectedDeviceId,
+  selectedUserId,
 }: MembersSheetProps) {
-  const { members } = useLocationStore();
-  const [myDeviceId, setMyDeviceId] = useState<string | null>(null);
+  const { members, removeMember: removeMemberStore } = useLocationStore();
+  const authUserId = useAuthStore((s) => s.userId);
+  const myUserId = propMyUserId ?? authUserId;
   const [confirmTarget, setConfirmTarget] = useState<{
-    deviceId: string;
+    userId: string;
     displayName: string;
   } | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const isAdmin = myRole === "admin";
 
-  React.useEffect(() => {
-    (async () => {
-      try {
-        const id = await getDeviceId();
-        setMyDeviceId(id);
-      } catch (e) {
-        console.warn("getDeviceId failed:", e instanceof Error ? e.message : e);
-      }
-    })();
-  }, []);
-
   const membersArray = Object.values(members).filter(Boolean) as {
-    deviceId: string;
+    userId: string;
     displayName: string;
     lat: number;
     lng: number;
@@ -97,30 +89,35 @@ export function MembersSheet({
     refresh: refreshPresence,
   } = useCirclePresence(circleId ?? null, !!circleId);
 
-  const handleRowPress = (deviceId: string) => {
-    void onMemberFocus?.(deviceId);
+  const handleRowPress = (userId: string) => {
+    void onMemberFocus?.(userId);
   };
 
   const handleRemove = useCallback(
-    (target: { deviceId: string; displayName: string }) => {
-      if (!circleId || !myDeviceId) return;
-      const isSelf = target.deviceId === myDeviceId;
+    (target: { userId: string; displayName: string }) => {
+      if (!circleId || !myUserId) return;
+      const isSelf = target.userId === myUserId;
       if (!isAdmin && !isSelf) return;
       setRemoveError(null);
       setConfirmTarget(target);
     },
-    [circleId, myDeviceId, isAdmin]
+    [circleId, myUserId, isAdmin]
   );
 
   const dialogTarget = confirmTarget;
-  const dialogIsSelf = dialogTarget?.deviceId === myDeviceId;
+  const dialogIsSelf = dialogTarget?.userId === myUserId;
 
   const handleDialogConfirm = useCallback(async () => {
-    if (!circleId || !myDeviceId || !dialogTarget) return;
+    if (!circleId || !myUserId || !dialogTarget) return;
     setRemoving(true);
     setRemoveError(null);
     try {
-      await removeMember(circleId, dialogTarget.deviceId, myDeviceId);
+      if (dialogIsSelf) {
+        await leaveCircle(circleId);
+      } else {
+        await removeMember(circleId, dialogTarget.userId);
+      }
+      removeMemberStore(dialogTarget.userId);
       setConfirmTarget(null);
       if (dialogIsSelf) {
         onClose();
@@ -130,7 +127,7 @@ export function MembersSheet({
     } finally {
       setRemoving(false);
     }
-  }, [circleId, myDeviceId, dialogTarget, dialogIsSelf, onClose]);
+  }, [circleId, myUserId, dialogTarget, dialogIsSelf, onClose, removeMemberStore]);
 
   const handleDialogCancel = useCallback(() => {
     if (removing) return;
@@ -163,7 +160,7 @@ export function MembersSheet({
       ) : (
         <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
           {membersArray.map((m) => {
-            const p = presenceMap[m.deviceId];
+            const p = presenceMap[m.userId];
             const status = p?.status ?? m.status;
             const isStale = p?.isStale ?? false;
             const place = p?.place;
@@ -172,8 +169,8 @@ export function MembersSheet({
             const battery = p?.batteryLevel ?? m.batteryLevel ?? null;
             const isCharging = p?.isCharging ?? m.isCharging;
             const dotColor = presenceColor(status);
-            const role = roles[m.deviceId];
-            const isSelf = m.deviceId === myDeviceId;
+            const role = roles[m.userId];
+            const isSelf = m.userId === myUserId;
 
             // Status line text.
             let statusText: string;
@@ -214,21 +211,21 @@ export function MembersSheet({
 
             return (
               <TouchableOpacity
-                key={m.deviceId}
+                key={m.userId}
                 style={[
                   styles.row,
-                  m.deviceId === selectedDeviceId && styles.rowSelected,
+                  m.userId === selectedUserId && styles.rowSelected,
                 ]}
                 activeOpacity={0.7}
                 accessibilityRole="button"
                 accessibilityLabel={`${m.displayName}, ${statusText}`}
-                onPress={() => handleRowPress(m.deviceId)}
+                onPress={() => handleRowPress(m.userId)}
               >
                 <View style={styles.avatarWrap}>
                   <View style={styles.avatarRing}>
                     <View style={[styles.avatar, { borderColor: dotColor }]}>
                       <Text style={styles.avatarText}>
-                        {(m.displayName ?? m.deviceId ?? "?").charAt(0).toUpperCase()}
+                        {(m.displayName ?? m.userId ?? "?").charAt(0).toUpperCase()}
                       </Text>
                     </View>
                     <View
@@ -266,7 +263,7 @@ export function MembersSheet({
                     buttonSize={40}
                     wash="none"
                     accessibilityLabel={`Center map on ${m.displayName}`}
-                    onPress={() => handleRowPress(m.deviceId)}
+                    onPress={() => handleRowPress(m.userId)}
                   />
                   {isAdmin && !isSelf && (
                     <TouchableOpacity

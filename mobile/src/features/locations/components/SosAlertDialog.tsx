@@ -24,7 +24,7 @@ import { haversineMeters } from "@/features/locations/utils/geo";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 
 type SosAlert = {
-  deviceId: string;
+  userId: string;
   displayName: string | null;
   lat: number;
   lng: number;
@@ -34,7 +34,7 @@ type SosAlert = {
 type SosAlertDialogProps = {
   visible: boolean;
   alert: SosAlert | null;
-  myDeviceId: string | null;
+  myUserId: string | null;
   myLat: number | null;
   myLng: number | null;
   onDismiss: () => void;
@@ -57,7 +57,7 @@ type SosAlertDialogProps = {
 export function SosAlertDialog({
   visible,
   alert,
-  myDeviceId,
+  myUserId,
   myLat,
   myLng,
   onDismiss,
@@ -118,7 +118,7 @@ export function SosAlertDialog({
       : `${(distanceMeters / 1000).toFixed(1)} km away`
     : null;
 
-  const isSelf = myDeviceId ? myDeviceId === alert?.deviceId : false;
+  const isSelf = myUserId ? myUserId === alert?.userId : false;
 
   return (
     <Modal

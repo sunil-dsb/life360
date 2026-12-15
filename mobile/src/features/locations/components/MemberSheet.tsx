@@ -10,14 +10,14 @@ import {
   GLASS_PURPLE,
 } from "@/shared/theme/glass";
 import { formatDuration, sinceLabel } from "@/features/locations/utils/geo";
-import type { DevicePresence, MemberLocation } from "@/features/locations/types";
+import type { MemberPresence, MemberLocation } from "@/features/locations/types";
 
 type MemberSheetProps = {
   onClose: () => void;
   member: MemberLocation | null;
-  presence: DevicePresence | null;
+  presence: MemberPresence | null;
   address: string | null;
-  onMemberFocus?: (deviceId: string) => void;
+  onMemberFocus?: (userId: string) => void;
   onHistory?: () => void;
 };
 
@@ -67,7 +67,7 @@ export function MemberSheet({
               {battery != null ? `${Math.round(battery)}%` : "—"}
             </Text>
           </View>
-          <TouchableOpacity style={styles.focusButton} onPress={() => onMemberFocus?.(member?.deviceId ?? "")}>
+          <TouchableOpacity style={styles.focusButton} onPress={() => onMemberFocus?.(member?.userId ?? "")}>
             <Ionicons name="navigate-outline" size={20} color={GLASS_PURPLE} />
           </TouchableOpacity>
         </View>

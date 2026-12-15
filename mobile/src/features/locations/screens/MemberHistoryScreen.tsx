@@ -6,11 +6,11 @@ import { Map, Camera, Marker, GeoJSONSource, Layer } from "@maplibre/maplibre-re
 
 import { APP_CONFIG } from "@/lib/config";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
-import { getDeviceHistory } from "../services/locations";
+import { getUserHistory } from "../services/locations";
 
 export default function MemberHistoryScreen() {
-  const { deviceId } = useLocalSearchParams();
-  const [history, setHistory] = useState<Array<{ lat: number; lng: number; recordedAt: string }>>([]);
+  const { userId } = useLocalSearchParams();
+  const [history, setHistory] = useState<{ lat: number; lng: number; recordedAt: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -20,12 +20,12 @@ export default function MemberHistoryScreen() {
     (async () => {
       setLoading(true);
       setError(null);
-      if (!deviceId) {
+      if (!userId) {
         if (!cancelled) setLoading(false);
         return;
       }
       try {
-        const result = await getDeviceHistory(deviceId as string, 24);
+        const result = await getUserHistory(userId as string, 24);
         if (!cancelled) setHistory(Array.isArray(result) ? result : []);
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
@@ -41,7 +41,7 @@ export default function MemberHistoryScreen() {
     return () => {
       cancelled = true;
     };
-  }, [deviceId, reloadKey]);
+  }, [userId, reloadKey]);
 
   if (loading) {
     return (

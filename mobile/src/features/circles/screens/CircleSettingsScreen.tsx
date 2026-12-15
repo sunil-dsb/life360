@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback } from "react";
 import {
   ActivityIndicator,
   StyleSheet,
+  Switch,
   Text,
   View,
   StatusBar,
@@ -37,10 +38,14 @@ import {
   leaveCircle,
 } from "@/features/circles/services/circles";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
-import { getDeviceId, getCircleId } from "@/lib/db";
+import { signOutUser } from "@/features/auth/services/auth";
+import { applySharingPaused } from "@/features/locations/services/sharing";
+import { getCircleId, getSharingPaused, setCircleId } from "@/lib/db";
+import { useAuthStore } from "@/features/auth/store/authStore";
+import { getCurrentUserId } from "@/lib/supabase";
 
 type Member = {
-  deviceId: string;
+  userId: string;
   role: "admin" | "member";
   joinedAt: string;
   displayName?: string | null;
@@ -60,7 +65,7 @@ type MemberRowProps = {
   item: Member;
   isAdmin: boolean;
   saving: boolean;
-  deviceId: string | null;
+  userId: string | null;
   memberCount: number;
   onToggleRole: (m: Member) => void;
   onRemove: (m: Member) => void;
@@ -70,12 +75,12 @@ function MemberRow({
   item,
   isAdmin,
   saving,
-  deviceId,
+  userId,
   memberCount,
   onToggleRole,
   onRemove,
 }: MemberRowProps) {
-  const isSelf = item.deviceId === deviceId;
+  const isSelf = item.userId === userId;
   const roleBadgeColor = item.role === "admin" ? "rgba(11, 95, 255, 0.12)" : GLASS_PURPLE;
   const roleBadgeTextColor =
     item.role === "admin" ? "#0B5FFF" : GLASS_PURPLE;
@@ -87,7 +92,7 @@ function MemberRow({
           <View style={styles.avatarRing}>
             <View style={[styles.avatar, { backgroundColor: GLASS_PURPLE }]}>
               <Text style={styles.initial}>
-                {(item.displayName ?? item.deviceId ?? "?").charAt(0).toUpperCase()}
+                {(item.displayName ?? item.userId ?? "?").charAt(0).toUpperCase()}
               </Text>
             </View>
             {isSelf && <View style={styles.selfDot} />}
@@ -96,7 +101,7 @@ function MemberRow({
         <View style={styles.memberInfo}>
           <View style={styles.nameRow2}>
             <Text style={styles.memberName}>
-              {item.displayName ?? item.deviceId ?? "Unknown"}
+              {item.displayName ?? item.userId ?? "Unknown"}
             </Text>
             {isSelf && (
               <Text style={styles.badge}>You</Text>
@@ -144,14 +149,14 @@ function MemberRow({
               Admin
             </GlassButton>
           )}
-          {(isAdmin || item.deviceId === deviceId) && (
+          {(isAdmin || item.userId === userId) && (
             <GlassIconButton
               icon="trash-outline"
               size={18}
               tint={GLASS_RED}
               wash="none"
               buttonSize={36}
-              accessibilityLabel={`Remove ${item.displayName ?? item.deviceId}`}
+              accessibilityLabel={`Remove ${item.displayName ?? item.userId}`}
               disabled={saving}
               onPress={() => onRemove(item)}
             />
@@ -178,10 +183,13 @@ export default function CircleSettingsScreen() {
   const [nameDraft, setNameDraft] = useState("");
   const [memberModalVisible, setMemberModalVisible] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [deviceId, setDeviceId] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string | null>(null);
+  const setActiveCircleId = useAuthStore((s) => s.setActiveCircleId);
   const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [sharingPaused, setSharingPausedState] = useState(false);
+  const [accountBusy, setAccountBusy] = useState(false);
 
   type DialogState = {
     type: "info" | "danger";
@@ -204,14 +212,15 @@ export default function CircleSettingsScreen() {
     setLoading(true);
     setError(null);
     const savedCircleId = await getCircleId();
-    const savedDeviceId = await getDeviceId();
-    if (savedDeviceId) setDeviceId(savedDeviceId);
+    const savedUserId = await getCurrentUserId();
+    if (savedUserId) setUserId(savedUserId);
+    setSharingPausedState(await getSharingPaused().catch(() => false));
     if (!savedCircleId) {
       setLoading(false);
       return;
     }
     try {
-      const data = await getCircle(savedCircleId, savedDeviceId || undefined);
+      const data = await getCircle(savedCircleId);
       if (!data) {
         setError("Circle not found.");
         setLoading(false);
@@ -232,6 +241,52 @@ export default function CircleSettingsScreen() {
   }, [reload]);
 
   const members = circle?.members ?? [];
+
+  const handleToggleSharing = async (share: boolean) => {
+    const paused = !share;
+    setAccountBusy(true);
+    setSharingPausedState(paused);
+    try {
+      await applySharingPaused(paused, userId);
+    } catch (e) {
+      setSharingPausedState(!paused);
+      setError(e instanceof Error ? e.message : "Could not update sharing.");
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleSignOutPress = () => {
+    const doSignOut = async () => {
+      setDialog((d) => (d ? { ...d, loading: true, error: undefined } : d));
+      try {
+        await signOutUser();
+        setDialog(null);
+        router.replace("/");
+      } catch (e) {
+        setDialog((d) =>
+          d
+            ? {
+                ...d,
+                loading: false,
+                error: e instanceof Error ? e.message : String(e),
+              }
+            : d
+        );
+      }
+    };
+    setDialog({
+      type: "danger",
+      icon: "log-out-outline",
+      title: "Sign out?",
+      message:
+        "You will need to sign in again. Location sharing from this device will stop.",
+      confirmLabel: "Sign out",
+      cancelLabel: "Cancel",
+      onConfirm: doSignOut,
+      onCancel: () => setDialog(null),
+    });
+  };
 
   const handleCopyInvite = async () => {
     if (!circle?.inviteCode) return;
@@ -257,10 +312,10 @@ export default function CircleSettingsScreen() {
   };
 
   const handleRename = async () => {
-    if (!circle?.id || !deviceId || !nameDraft.trim()) return;
+    if (!circle?.id || !userId || !nameDraft.trim()) return;
     setSaving(true);
     try {
-      await renameCircle(circle.id, nameDraft.trim(), deviceId);
+      await renameCircle(circle.id, nameDraft.trim());
       setCircle((c) => (c ? { ...c, name: nameDraft.trim() } : c));
       setEditingName(false);
     } catch (e) {
@@ -279,17 +334,17 @@ export default function CircleSettingsScreen() {
   };
 
   const handleToggleRole = async (member: Member) => {
-    if (!circle?.id || !deviceId || !isAdmin) return;
+    if (!circle?.id || !userId || !isAdmin) return;
     const nextRole: "admin" | "member" = member.role === "admin" ? "member" : "admin";
     setSaving(true);
     try {
-      await setMemberRole(circle.id, member.deviceId, deviceId, nextRole);
+      await setMemberRole(circle.id, member.userId, nextRole);
       setCircle((c) =>
         c
           ? {
               ...c,
               members: c.members.map((m) =>
-                m.deviceId === member.deviceId ? { ...m, role: nextRole } : m
+                m.userId === member.userId ? { ...m, role: nextRole } : m
               ),
             }
           : c
@@ -311,8 +366,8 @@ export default function CircleSettingsScreen() {
 
   const handleRemoveMember = useCallback(
     (member: Member) => {
-      if (!circle?.id || !deviceId) return;
-      const isSelf = member.deviceId === deviceId;
+      if (!circle?.id || !userId) return;
+      const isSelf = member.userId === userId;
       const isAdminReq = isAdmin || isSelf;
       if (!isAdminReq) return;
 
@@ -320,16 +375,18 @@ export default function CircleSettingsScreen() {
         setDialog((d) => (d ? { ...d, loading: true, error: undefined } : d));
         try {
           if (isSelf) {
-            await leaveCircle(circle!.id, deviceId!);
+            await leaveCircle(circle!.id);
+            await setCircleId(null);
+            setActiveCircleId(null);
             setDialog(null);
-            router.back();
+            router.replace("/");
           } else {
-            await removeMember(circle!.id, member.deviceId, deviceId);
+            await removeMember(circle!.id, member.userId);
             setCircle((c) =>
               c
                 ? {
                     ...c,
-                    members: c.members.filter((m) => m.deviceId !== member.deviceId),
+                    members: c.members.filter((m) => m.userId !== member.userId),
                   }
                 : c
             );
@@ -351,7 +408,7 @@ export default function CircleSettingsScreen() {
       setDialog({
         type: "danger",
         icon: isSelf ? "log-out-outline" : "person-remove-outline",
-        title: isSelf ? "Leave Circle?" : `Remove ${member.displayName ?? member.deviceId}?`,
+        title: isSelf ? "Leave Circle?" : `Remove ${member.displayName ?? member.userId}?`,
         message: isSelf
           ? "You will no longer see this circle's members on the map."
           : "This member will be removed from the circle.",
@@ -361,7 +418,7 @@ export default function CircleSettingsScreen() {
         onCancel: () => setDialog(null),
       });
     },
-    [circle?.id, deviceId, isAdmin]
+    [circle, router, setActiveCircleId, userId, isAdmin]
   );
 
   if (loading) {
@@ -518,11 +575,11 @@ export default function CircleSettingsScreen() {
       ) : (
         members.map((item) => (
           <MemberRow
-            key={item.deviceId}
+            key={item.userId}
               item={item}
               isAdmin={isAdmin}
               saving={saving}
-              deviceId={deviceId}
+              userId={userId}
               memberCount={members.length}
               onToggleRole={handleToggleRole}
               onRemove={handleRemoveMember}
@@ -538,13 +595,15 @@ export default function CircleSettingsScreen() {
         <GlassButton
           variant="secondary"
           onPress={() => {
-            if (!circle?.id || !deviceId) return;
+            if (!circle?.id || !userId) return;
             const doLeave = async () => {
               setDialog((d) => (d ? { ...d, loading: true, error: undefined } : d));
               try {
-                await leaveCircle(circle!.id, deviceId!);
+                await leaveCircle(circle!.id);
+                await setCircleId(null);
+                setActiveCircleId(null);
                 setDialog(null);
-                router.back();
+                router.replace("/");
               } catch (e) {
                 setDialog((d) =>
                   d
@@ -579,12 +638,51 @@ export default function CircleSettingsScreen() {
         </GlassButton>
       </SolidSurface>
 
+      {/* Account: sharing pause + sign out */}
+      <View style={styles.sectionLabel}>
+        <Text style={styles.sectionTitle}>Account</Text>
+      </View>
+      <SolidSurface style={styles.cardAccount} washColor="#FFFFFF">
+        <View style={styles.accountCardInner}>
+          <View style={styles.accountRow}>
+            <View style={styles.accountTextWrap}>
+              <Text style={styles.accountTitle}>Share my location</Text>
+              <Text style={styles.accountDesc}>
+                When off, this device stops sending your location and your circle will
+                see you as offline.
+              </Text>
+            </View>
+            <Switch
+              value={!sharingPaused}
+              onValueChange={(share) => void handleToggleSharing(share)}
+              disabled={accountBusy}
+              trackColor={{ false: "rgba(26, 26, 30, 0.25)", true: GLASS_PURPLE }}
+              thumbColor="#FFFFFF"
+              accessibilityLabel="Share my location"
+            />
+          </View>
+          <GlassButton
+            variant="secondary"
+            onPress={handleSignOutPress}
+            disabled={accountBusy}
+            fullWidth
+            height={48}
+            radius={GLASS_RADIUS_MD}
+          >
+            <View style={styles.leaveRow}>
+              <Ionicons name="log-out-outline" size={18} color={GLASS_RED} />
+              <Text style={styles.leaveText}>Sign out</Text>
+            </View>
+          </GlassButton>
+        </View>
+      </SolidSurface>
+
       {/* Add member modal */}
       <GlassSheet visible={memberModalVisible} onClose={() => setMemberModalVisible(false)}>
         <View style={styles.modalCard}>
           <Text style={styles.modalTitle}>Add people to Circle</Text>
           <Text style={styles.modalHint}>
-            Ask them to download Life360 and enter this invite code:
+            Ask them to download SafeCordon and enter this invite code:
           </Text>
           <View style={styles.modalCodeContainer}>
             <Text style={styles.modalCode}>{circle.inviteCode}</Text>
@@ -757,6 +855,35 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginBottom: 24,
     overflow: "hidden",
+  },
+  cardAccount: {
+    marginHorizontal: 16,
+    marginBottom: 24,
+    overflow: "hidden",
+  },
+  accountCardInner: {
+    padding: 12,
+    gap: 12,
+  },
+  accountRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  accountTextWrap: {
+    flex: 1,
+  },
+  accountTitle: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: GLASS_INK,
+  },
+  accountDesc: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: GLASS_INK_MUTED,
+    marginTop: 2,
   },
   memberRowInner: {
     flexDirection: "row",

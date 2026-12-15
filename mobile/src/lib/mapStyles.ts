@@ -1,5 +1,5 @@
 /**
- * MapLibre style URLs used by the Life360 map.
+ * MapLibre style URLs used by the SafeCordon map.
  *
  * Streets: the default liberty style (already configured in APP_CONFIG).
  * Satellite: Esri World Imagery raster tile layer rendered as a MapLibre style,

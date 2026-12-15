@@ -1,60 +1,147 @@
 import { create } from "zustand";
-import { DeviceIdentity } from "../types";
 
-import {
-  generateAndSetDeviceId,
-  getDeviceId,
-  getDisplayName,
-} from "@/lib/db";
+import { getCircleId } from "@/lib/db";
+import { supabase } from "@/lib/supabase";
+import type { UserIdentity } from "../types";
 
 interface AuthState {
-  deviceId: string | null;
+  userId: string | null;
   displayName: string | null;
+  activeCircleId: string | null;
   status: "idle" | "loading" | "ready";
   isAuthenticated: boolean;
+  hasCompletedOnboarding: boolean;
   mapReady: boolean;
-  setDeviceIdentity: (identity: DeviceIdentity) => void;
+  setUserIdentity: (identity: UserIdentity) => void;
+  setDisplayName: (displayName: string) => void;
+  setActiveCircleId: (circleId: string | null) => void;
   clearAuth: () => void;
   bootstrap: () => Promise<void>;
   markMapReady: () => void;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
-  deviceId: null,
+let authSubscriptionStarted = false;
+
+async function resolveUserState(userId: string) {
+  const [{ data: profile }, { data: memberships }, savedCircleId] = await Promise.all([
+    supabase.from("profiles").select("display_name").eq("id", userId).maybeSingle(),
+    supabase
+      .from("circle_members")
+      .select("circle_id")
+      .eq("user_id", userId)
+      .order("joined_at", { ascending: true })
+      .limit(10),
+    getCircleId(),
+  ]);
+
+  const membershipIds = (memberships ?? []).map((m: any) => m.circle_id as string);
+  const activeCircleId =
+    savedCircleId && membershipIds.includes(savedCircleId)
+      ? savedCircleId
+      : membershipIds[0] ?? null;
+  const displayName = (profile as any)?.display_name ?? null;
+
+  return {
+    userId,
+    displayName,
+    activeCircleId,
+    isAuthenticated: true,
+    hasCompletedOnboarding: !!displayName && !!activeCircleId,
+  };
+}
+
+export const useAuthStore = create<AuthState>((set, get) => ({
+  userId: null,
   displayName: null,
+  activeCircleId: null,
   status: "idle",
   isAuthenticated: false,
+  hasCompletedOnboarding: false,
   mapReady: false,
-  setDeviceIdentity: (identity) =>
+
+  setUserIdentity: (identity) =>
     set({
-      deviceId: identity.deviceId,
+      userId: identity.userId,
       displayName: identity.displayName,
       isAuthenticated: true,
+      hasCompletedOnboarding: !!identity.displayName && !!get().activeCircleId,
     }),
+
+  setDisplayName: (displayName) =>
+    set((state) => ({
+      displayName,
+      hasCompletedOnboarding: !!displayName && !!state.activeCircleId,
+    })),
+
+  setActiveCircleId: (activeCircleId) =>
+    set((state) => ({
+      activeCircleId,
+      hasCompletedOnboarding: !!state.displayName && !!activeCircleId,
+    })),
+
   clearAuth: () =>
     set({
-      deviceId: null,
+      userId: null,
       displayName: null,
-      status: "idle",
+      activeCircleId: null,
+      status: "ready",
       isAuthenticated: false,
+      hasCompletedOnboarding: false,
       mapReady: false,
     }),
+
   bootstrap: async () => {
-    let [deviceId, displayName] = await Promise.all([
-      getDeviceId(),
-      getDisplayName(),
-    ]);
-    // Every app install needs a stable device identity before onboarding can
-    // register the device with the backend. Create one on first launch.
-    if (!deviceId) {
-      deviceId = await generateAndSetDeviceId();
+    set({ status: "loading" });
+
+    if (!authSubscriptionStarted) {
+      authSubscriptionStarted = true;
+      supabase.auth.onAuthStateChange(async (_event, session) => {
+        const userId = session?.user.id ?? null;
+        if (!userId) {
+          set({
+            userId: null,
+            displayName: null,
+            activeCircleId: null,
+            status: "ready",
+            isAuthenticated: false,
+            hasCompletedOnboarding: false,
+          });
+          return;
+        }
+
+        try {
+          const resolved = await resolveUserState(userId);
+          // Ignore stale auth events if another sign-in/out happened meanwhile.
+          if (get().status === "loading" || get().userId !== userId) {
+            set({ ...resolved, status: "ready" });
+          }
+        } catch {
+          set({ userId, status: "ready", isAuthenticated: true });
+        }
+      });
     }
-    set({
-      deviceId,
-      displayName,
-      status: "ready",
-      isAuthenticated: !!deviceId && !!displayName,
-    });
+
+    try {
+      const { data } = await supabase.auth.getSession();
+      const userId = data.session?.user.id ?? null;
+      if (!userId) {
+        set({
+          userId: null,
+          displayName: null,
+          activeCircleId: null,
+          status: "ready",
+          isAuthenticated: false,
+          hasCompletedOnboarding: false,
+        });
+        return;
+      }
+
+      const resolved = await resolveUserState(userId);
+      set({ ...resolved, status: "ready" });
+    } catch {
+      set({ status: "ready" });
+    }
   },
+
   markMapReady: () => set({ mapReady: true }),
 }));

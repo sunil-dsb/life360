@@ -3,8 +3,8 @@ import { useAuthStore } from "@/features/auth/store/authStore";
 import OnboardingScreen from "@/features/auth/screens/OnboardingScreen";
 
 export default function IndexScreen() {
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
-  if (isAuthenticated) {
+  const hasCompletedOnboarding = useAuthStore((s) => s.hasCompletedOnboarding);
+  if (hasCompletedOnboarding) {
     return <Redirect href="/map" />;
   }
   return <OnboardingScreen />;

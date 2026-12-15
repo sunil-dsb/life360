@@ -1,12 +1,12 @@
 export interface MemberLocation {
-  deviceId: string;
+  userId: string;
   displayName: string;
   lat: number;
   lng: number;
   batteryLevel: number | null;
   isCharging: boolean;
   lastSeenAt: string;
-  /** Optional place the member is currently inside (from SSE / presence). */
+  /** Optional place the member is currently inside (from live location / presence). */
   placeName?: string | null;
   placeId?: string | null;
   distanceMeters?: number | null;
@@ -17,31 +17,32 @@ export interface MemberLocation {
 export interface LocationPoint {
   lat: number;
   lng: number;
-  batteryLevel?: number;
+  batteryLevel?: number | null;
   isCharging?: boolean;
+  accuracy?: number | null;
+  speed?: number | null;
   recordedAt?: string;
 }
 
 export interface HistoryPoint {
   id: number;
-  deviceId: string;
+  userId: string;
   lat: number;
   lng: number;
   batteryLevel: number | null;
   recordedAt: string;
 }
 
-export interface SSELocationUpdate {
-  type: "location_update";
-  deviceId: string;
+export interface LiveLocationRow {
+  user_id: string;
   lat: number;
   lng: number;
-  batteryLevel: number | null;
-  isCharging: boolean;
-  lastSeenAt: string;
-  placeId?: string | null;
-  placeName?: string | null;
-  distanceMeters?: number | null;
+  battery_level: number | null;
+  is_charging: boolean;
+  accuracy_meters: number | null;
+  speed_mps: number | null;
+  recorded_at: string;
+  updated_at: string;
 }
 
 export interface Place {
@@ -55,8 +56,8 @@ export interface Place {
   distanceMeters: number | null;
 }
 
-export interface DevicePresence {
-  deviceId: string;
+export interface MemberPresence {
+  userId: string;
   status: "at_place" | "moving" | "idle" | "offline";
   place: Place | null;
   since: string | null;

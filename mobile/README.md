@@ -1,4 +1,4 @@
-# Life360 Mobile — Expo SDK 58 + Expo Router
+# SafeCordon Mobile — Expo SDK 58 + Expo Router
 
 Android-only MVP of a real-time family location tracker. Built with Expo Router, TypeScript, Zustand, and Expo Maps.
 

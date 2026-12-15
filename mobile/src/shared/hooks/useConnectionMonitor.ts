@@ -27,8 +27,9 @@ export function useConnectionMonitor(enabled = true) {
     if (!enabled) return;
     clear();
     try {
-      await checkHealth();
-      markReachable();
+      const health = await checkHealth();
+      if (health.ok) markReachable();
+      else markUnreachable(new Error(`Supabase health check failed (${health.status ?? "offline"})`));
     } catch (err) {
       markUnreachable(err instanceof Error ? err : new Error(String(err)));
     } finally {

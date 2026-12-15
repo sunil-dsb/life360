@@ -14,7 +14,7 @@ import React, { useCallback, useEffect, useState } from "react";
 
 import houseIcon from "../../../../assets/place-home.png";
 import { buildCallout } from "@/features/locations/utils/callout";
-import type { DevicePresence, MemberLocation } from "@/features/locations/types";
+import type { MemberPresence, MemberLocation } from "@/features/locations/types";
 import {
   PIN_DISC_CENTER_Y,
   PIN_HEIGHT,
@@ -35,7 +35,7 @@ const PIN_OVERLAP_Y = PIN_OUTER * 0.234;
 const SCREEN_MARGIN = 8;
 
 /**
- * Compact Life360-style callout pill: place icon + "Here for" dwell (or a
+ * Compact SafeCordon callout pill: place icon + "Here for" dwell (or a
  * status fallback), attached to the upper-right of a member pin. Positioned
  * above the map via mapRef.project() and re-projected as the camera moves.
  *
@@ -55,7 +55,7 @@ export function MemberCallout({
   lng: number;
   lat: number;
   cameraKey: number;
-  presence: DevicePresence | null;
+  presence: MemberPresence | null;
   member: MemberLocation | null;
   onPress?: () => void;
 }) {

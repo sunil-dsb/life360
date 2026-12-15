@@ -1,7 +1,7 @@
 import type { ViewStyle } from "react-native";
 
 /**
- * Life360-style glass tokens. Every floating surface uses these so the map
+ * SafeCordon glass tokens. Every floating surface uses these so the map
  * controls look like a single frosted-glass sheet, per the reference.
  *
  * No borders anywhere: borders fight the blur and make surfaces look like

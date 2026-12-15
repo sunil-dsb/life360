@@ -1,3 +1,10 @@
 export { useAuthStore } from "./store/authStore";
-export type { DeviceIdentity, CircleCreation, OnboardingForm } from "./types";
-export { registerDevice, syncPushToken, createCircle, joinCircle } from "./services/auth";
+export type { UserIdentity, CircleCreation, OnboardingForm } from "./types";
+export {
+  signInWithEmail,
+  signUpWithEmail,
+  updateDisplayName,
+  syncPushToken,
+  createCircle,
+  joinCircle,
+} from "./services/auth";

@@ -71,7 +71,7 @@ export function formatHereFor(minutes: number): string {
 }
 
 /**
- * Duration formatted like the Life360 reference: "7 hrs, 51 mins".
+ * Duration formatted like the reference app: "7 hrs, 51 mins".
  * Always shows hours + minutes once an hour has passed.
  */
 export function formatDuration(minutes: number): string {

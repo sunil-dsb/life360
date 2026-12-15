@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { GlassPill } from "@/shared/components/GlassPill";
 import { GlassSurface } from "@/shared/components/GlassSurface";
 import { glassSurface, GLASS_PURPLE, GLASS_INK_MUTED } from "@/shared/theme/glass";
-import { getUserCircles } from "@/lib/db";
+import { getMyCircles } from "@/features/circles/services/circles";
 
 type CircleMenuProps = ViewProps & {
   open: boolean;
@@ -33,11 +33,20 @@ export function CircleMenu({
   const [anchorY, setAnchorY] = useState(0);
 
   useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
     (async () => {
-      const saved = await getUserCircles();
-      setCircles(saved);
+      try {
+        const saved = await getMyCircles();
+        if (!cancelled) setCircles(saved);
+      } catch {
+        if (!cancelled) setCircles([]);
+      }
     })();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   const handleSwitch = useCallback(
     (id: string, name: string) => {
@@ -48,16 +57,16 @@ export function CircleMenu({
   );
 
   const handleShare = useCallback(async () => {
-    const code = inviteCode || circleId?.slice(0, 6).toUpperCase() || "";
+    const code = inviteCode || "";
     try {
       await Share.share({
-        title: "Join my Life360 circle",
+        title: "Join my circle",
         message: `Use invite code ${code} to join my circle.`,
       });
     } catch {
       // sharing cancelled or unavailable
     }
-  }, [inviteCode, circleId]);
+  }, [inviteCode]);
 
   const handleAnchorLayout = useCallback((e: any) => {
     setAnchorY(e.nativeEvent.layout.y + e.nativeEvent.layout.height);

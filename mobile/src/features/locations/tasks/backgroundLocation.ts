@@ -3,14 +3,15 @@ import * as Battery from "expo-battery";
 
 import { sendLocationsBatch } from "../services/locations";
 import {
-  getDeviceId,
   enqueueOfflinePoints,
   getOfflineQueue,
   getOfflineQueueCount,
   getLastSentLocation,
+  getSharingPaused,
   removeOfflineQueueItem,
   setLastSentLocation,
 } from "@/lib/db";
+import { getCurrentUserId } from "@/lib/supabase";
 
 const BACKGROUND_LOCATION_TASK = "BACKGROUND_LOCATION_TASK";
 const MAX_QUEUE_SIZE = 200;
@@ -24,8 +25,10 @@ const MIN_SEND_GAP_MS = 60_000;
 interface LocationPoint {
   lat: number;
   lng: number;
-  batteryLevel?: number;
+  batteryLevel?: number | null;
   isCharging?: boolean;
+  accuracy?: number | null;
+  speed?: number | null;
   recordedAt?: string;
 }
 
@@ -37,8 +40,7 @@ function isDuplicatePoint(
   const latDiff = Math.abs(point.lat - last.lat);
   const lngDiff = Math.abs(point.lng - last.lng);
   const sameCoords = latDiff <= COORD_TOLERANCE && lngDiff <= COORD_TOLERANCE;
-  const recent =
-    last.sentAt != null && Date.now() - last.sentAt < MIN_SEND_GAP_MS;
+  const recent = last.sentAt != null && Date.now() - last.sentAt < MIN_SEND_GAP_MS;
   return sameCoords && recent;
 }
 
@@ -52,8 +54,12 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
   const { locations } = data as any;
   if (!Array.isArray(locations) || locations.length === 0) return;
 
-  const deviceId = await getDeviceId();
-  if (!deviceId) return;
+  const userId = await getCurrentUserId();
+  if (!userId) return;
+
+  // User paused sharing — record nothing while paused.
+  const paused = await getSharingPaused().catch(() => false);
+  if (paused) return;
 
   try {
     const batteryLevel = await Battery.getBatteryLevelAsync();
@@ -64,8 +70,6 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
 
     const lastSent = await getLastSentLocation();
 
-    // Build a batch of unique new points, newest last so the server treats the
-    // final entry as the current device position.
     const batch: LocationPoint[] = [];
     let newestPoint: LocationPoint | null = null;
 
@@ -76,6 +80,8 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
         lng: loc.coords.longitude,
         batteryLevel: Math.round(batteryLevel * 100),
         isCharging,
+        accuracy: loc.coords.accuracy ?? null,
+        speed: loc.coords.speed ?? null,
         recordedAt: new Date(loc.timestamp ?? Date.now()).toISOString(),
       };
 
@@ -85,13 +91,8 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       newestPoint = point;
     }
 
-    if (batch.length === 0) {
-      // Nothing new to send — skip the network call entirely.
-      return;
-    }
+    if (batch.length === 0) return;
 
-    // Drain the offline queue first so older points are retried alongside the
-    // new ones. Items are only removed from the queue after a successful send.
     const queueCount = await getOfflineQueueCount();
     const consumedIds: number[] = [];
 
@@ -100,12 +101,12 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       const remainingSlots = MAX_QUEUE_SIZE - batch.length;
       const queuedToSend = queued.slice(0, remainingSlots > 0 ? remainingSlots : 0);
       for (const q of queuedToSend) {
+        if (q.user_id !== userId) continue;
         try {
           const parsed = JSON.parse(q.points) as LocationPoint[];
           batch.unshift(...parsed);
           consumedIds.push(q.id);
         } catch {
-          // Skip malformed queue entries — drop them so they can't block retry.
           await removeOfflineQueueItem(q.id);
         }
       }
@@ -116,24 +117,17 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
     }
 
     try {
-      await sendLocationsBatch(deviceId, batch);
-      // Send succeeded — drop the queue rows we consumed and remember the
-      // newest point so we can dedupe on the next trigger.
+      await sendLocationsBatch(batch);
       for (const id of consumedIds) {
         await removeOfflineQueueItem(id);
       }
       if (newestPoint) {
-        await setLastSentLocation(
-          newestPoint.lat,
-          newestPoint.lng,
-          Date.now()
-        );
+        await setLastSentLocation(newestPoint.lat, newestPoint.lng, Date.now());
       }
     } catch (err) {
-      // Backend unreachable — re-queue everything so nothing is lost on retry.
       const pointsToSave = batch.slice(0, MAX_QUEUE_SIZE);
       if (pointsToSave.length > 0) {
-        await enqueueOfflinePoints(deviceId, JSON.stringify(pointsToSave));
+        await enqueueOfflinePoints(userId, JSON.stringify(pointsToSave));
       }
       console.warn(
         "Background location send failed, points retained in offline queue:",

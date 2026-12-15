@@ -3,9 +3,13 @@ export type {
   MemberLocation,
   LocationPoint,
   HistoryPoint,
-  SSELocationUpdate,
+  LiveLocationRow,
+  MemberPresence,
 } from "./types";
 export {
   sendLocationsBatch,
-  getDeviceHistory,
+  sendSOS,
+  getUserHistory,
+  getUserPresence,
+  getCirclePresence,
 } from "./services/locations";

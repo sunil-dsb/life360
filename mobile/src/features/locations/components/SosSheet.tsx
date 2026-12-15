@@ -16,8 +16,9 @@ import {
   GLASS_GREEN,
   GLASS_RADIUS_PILL,
 } from "@/shared/theme/glass";
-import { sendSOS } from "@/shared/services/api";
-import { getDeviceId, getCircleId } from "@/lib/db";
+import { sendSOS } from "@/features/locations/services/locations";
+import { getCircleId } from "@/lib/db";
+import { getCurrentUserId } from "@/lib/supabase";
 
 type SosSheetProps = {
   onClose: () => void;
@@ -43,9 +44,9 @@ export function SosSheet({ onClose, lat, lng, memberCount = 0 }: SosSheetProps) 
   }));
 
   const handleSend = useCallback(async () => {
-    const deviceId = await getDeviceId();
+    const userId = await getCurrentUserId();
     const circleId = await getCircleId();
-    if (!deviceId || !circleId) {
+    if (!userId || !circleId) {
       setState("error");
       setError("You're not in a circle yet.");
       return;
@@ -53,7 +54,7 @@ export function SosSheet({ onClose, lat, lng, memberCount = 0 }: SosSheetProps) 
     setState("sending");
     setError(null);
     try {
-      await sendSOS(deviceId, circleId, lat, lng);
+      await sendSOS(circleId, lat, lng);
       setState("success");
     } catch (e: any) {
       setState("error");

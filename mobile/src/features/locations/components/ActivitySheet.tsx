@@ -5,7 +5,7 @@ import React from "react";
 import { GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useLocationStore } from "@/features/locations/store/locationStore";
-import { getDeviceHistory } from "@/features/locations/services/locations";
+import { getUserHistory } from "@/features/locations/services/locations";
 import { getCircleId } from "@/lib/db";
 
 type ActivitySheetProps = {
@@ -14,7 +14,7 @@ type ActivitySheetProps = {
 
 type HistoryPoint = {
   id: number;
-  deviceId: string;
+  userId: string;
   lat: number;
   lng: number;
   batteryLevel: number | null;
@@ -44,9 +44,9 @@ export function ActivitySheet({ onClose }: ActivitySheetProps) {
         );
 
         const timeline: { time: string; text: string; member: string }[] = [];
-        for (const deviceId of Object.keys(membersById)) {
+        for (const userId of Object.keys(membersById)) {
           try {
-            const history = (await getDeviceHistory(deviceId, 24)) as HistoryPoint[];
+            const history = (await getUserHistory(userId, 24)) as HistoryPoint[];
             if (!history || history.length === 0) continue;
             const sorted = [...history].sort(
               (a, b) => new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime(),
@@ -65,8 +65,8 @@ export function ActivitySheet({ onClose }: ActivitySheetProps) {
                 });
                 timeline.push({
                   time: when,
-                  text: `${memberNames[deviceId] || deviceId.slice(0, 4)} moved ${Math.round(movedMeters)} m`,
-                  member: memberNames[deviceId] || deviceId,
+                  text: `${memberNames[userId] || userId.slice(0, 4)} moved ${Math.round(movedMeters)} m`,
+                  member: memberNames[userId] || userId,
                 });
               }
             }

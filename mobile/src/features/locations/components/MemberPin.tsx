@@ -4,7 +4,7 @@ import { Marker } from "@maplibre/maplibre-react-native";
 import { GLASS_INK_ON_PURPLE } from "@/shared/theme/glass";
 
 type MemberPinProps = ViewProps & {
-  deviceId: string;
+  userId: string;
   lat: number;
   lng: number;
   initials: string;
@@ -45,12 +45,12 @@ export const PIN_WIDTH = PIN_OUTER;
 export const PIN_DISC_CENTER_Y = PIN_HEIGHT - PIN_OUTER / 2;
 
 /**
- * Life360-style member pin: deep purple disc, thick white ring, short white
+ * SafeCordon member pin: deep purple disc, thick white ring, short white
  * tapered tail and a large white initial. Built from plain Views so it needs
  * no native SVG module (the current dev build does not include one).
  */
 export function MemberPin({
-  deviceId,
+  userId,
   lat,
   lng,
   initials,
@@ -58,7 +58,7 @@ export function MemberPin({
 }: MemberPinProps) {
   return (
     <Marker
-      id={deviceId}
+      id={userId}
       lngLat={[lng, lat]}
       anchor="bottom"
       onPress={() => onPress?.()}

@@ -1,5 +1,5 @@
-export interface DeviceIdentity {
-  deviceId: string;
+export interface UserIdentity {
+  userId: string;
   displayName: string;
 }
 

@@ -5,7 +5,7 @@
  * stale — the map is never a blank bubble.
  */
 import { formatDuration, sinceLabel, placeKindFromName } from "./geo";
-import type { MemberLocation, DevicePresence } from "../types";
+import type { MemberLocation, MemberPresence } from "../types";
 
 export interface CalloutContent {
   /** Icon tile background color (color keyed off place kind or status). */
@@ -25,7 +25,7 @@ export interface CalloutContent {
 const DEFAULT_ICON_BG = "#9CA3AF";
 const DEFAULT_ICON_NAME = "location-outline";
 
-export function buildCallout(member: MemberLocation, presence: DevicePresence | null): CalloutContent {
+export function buildCallout(member: MemberLocation, presence: MemberPresence | null): CalloutContent {
   const place = presence?.place;
   const duration = presence?.durationMinutes ?? 0;
   const since = presence?.since ?? member.lastSeenAt;

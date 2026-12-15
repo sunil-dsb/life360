@@ -35,7 +35,7 @@ const DISC_LOCAL_SIZE = PIN_LOCAL_W - DISC_LOCAL_INSET * 2; // 62
 type BrandMarkProps = {
   /** Compact variant used inside headers / onboarding title area. */
   compact?: boolean;
-  /** Override wordmark text. Defaults to "Life360". */
+  /** Override wordmark text. Defaults to "SafeCordon". */
   wordmark?: string;
   /** Override tagline text. Defaults to "Keeping your circle close". */
   tagline?: string;
@@ -49,7 +49,7 @@ type BrandMarkProps = {
 
 export function BrandMark({
   compact = false,
-  wordmark = "Life360",
+  wordmark = "SafeCordon",
   tagline = "Keeping your circle close",
   fontSize,
   tintColor = "rgba(124, 58, 237, 0.06)",

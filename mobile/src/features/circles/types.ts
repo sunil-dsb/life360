@@ -4,16 +4,14 @@ export interface Circle {
   inviteCode: string;
   createdBy: string;
   createdAt: string;
-  members?: { deviceId: string }[];
+  members?: { userId: string }[];
 }
 
 export interface CreateCircleInput {
   name: string;
-  createdBy: string;
 }
 
 export interface JoinCircleInput {
-  deviceId: string;
   inviteCode: string;
 }
 
@@ -28,7 +26,7 @@ export interface Place {
 }
 
 export interface PlaceState {
-  deviceId: string;
+  userId: string;
   placeId: string;
   isInside: boolean;
   lastTransitionAt: string;

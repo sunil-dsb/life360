@@ -176,7 +176,7 @@ export default function BootSplash({
         {/* Wordmark + tagline + loader (stacked below the pin) */}
         <Animated.View style={[styles.bottomBlock, { opacity: contentOpacity }]}>
           <View style={styles.wordmarkWrap}>
-            <Text style={styles.wordmark}>Life360</Text>
+            <Text style={styles.wordmark}>SafeCordon</Text>
             <Text style={styles.tagline}>Keeping your circle close</Text>
           </View>
           <View style={styles.progressTrack}>

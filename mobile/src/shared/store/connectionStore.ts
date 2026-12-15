@@ -44,8 +44,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
   retry: async () => {
     try {
-      await checkHealth();
-      get().markReachable();
+      const health = await checkHealth();
+      if (health.ok) get().markReachable();
+      else get().markUnreachable(new Error(`Supabase health check failed (${health.status ?? "offline"})`));
     } catch (err) {
       get().markUnreachable(err instanceof Error ? err : new Error(String(err)));
     }

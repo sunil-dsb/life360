@@ -1,16 +1,18 @@
 import { useRouter } from "expo-router";
-import { useEffect, useState } from "react";
-import { StyleSheet, Text, View, FlatList } from "react-native";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, StyleSheet, Text, TouchableOpacity, View, FlatList } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { Map, Camera, Marker } from "@maplibre/maplibre-react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import * as Location from "expo-location";
 
 import { APP_CONFIG } from "@/lib/config";
-import { createPlace, deletePlace } from "../services/places";
-import { getCircle } from "@/shared/services/api";
+import { createPlace, deletePlace, updatePlace } from "../services/places";
+import { getCircle } from "@/features/circles/services/circles";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useLocationStore } from "@/features/locations/store/locationStore";
-import { getCircleId, getDeviceId } from "@/lib/db";
+import { useAuthStore } from "@/features/auth/store/authStore";
+import { getCircleId } from "@/lib/db";
 import {
   SolidSurface,
   GlassTextField,
@@ -25,93 +27,204 @@ import {
   GLASS_RADIUS_MD,
 } from "@/shared/theme/glass";
 
+type PlaceRow = {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  createdBy?: string | null;
+  createdAt?: string;
+};
+
+const RADIUS_OPTIONS = [100, 150, 250, 500];
+type Coords = { lat: number; lng: number };
+
 export default function PlacesScreen() {
   const router = useRouter();
-  const [places, setPlaces] = useState<Array<{ id: string; name: string; lat: number; lng: number; radiusMeters: number }>>([]);
+  const [places, setPlaces] = useState<PlaceRow[]>([]);
   const [placeName, setPlaceName] = useState("");
   const [circleId, setCircleId] = useState<string | null>(null);
-  const [deviceId, setDeviceId] = useState<string | null>(null);
+  const [selectedCoords, setSelectedCoords] = useState<Coords | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<Error | null>(null);
+  const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
+  const [radiusMeters, setRadiusMeters] = useState(150);
+  const [editingPlaceId, setEditingPlaceId] = useState<string | null>(null);
+  const cameraRef = useRef<React.ComponentRef<typeof Camera>>(null);
 
   const { members } = useLocationStore();
+  const currentUserId = useAuthStore((s) => s.userId);
 
   const membersArray = Object.values(members).filter(Boolean);
 
+  const placeMarkers = places.map((place) => (
+    <Marker
+      key={`place-${place.id}`}
+      id={`place-${place.id}`}
+      lngLat={[place.lng, place.lat]}
+      anchor="bottom"
+    >
+      <View style={styles.pin}>
+        <Text style={styles.pinText}>{(place.name ?? "?").charAt(0).toUpperCase()}</Text>
+      </View>
+    </Marker>
+  ));
+
   const memberMarkers = membersArray.map((member: any) => (
     <Marker
-      key={member.deviceId}
-      id={member.deviceId}
+      key={member.userId}
+      id={member.userId}
       lngLat={[member.lng, member.lat]}
       anchor="bottom"
     >
       <View style={styles.pin}>
         <Text style={styles.pinText}>
-          {(member.displayName ?? member.deviceId ?? "?").charAt(0).toUpperCase()}
+          {(member.displayName ?? member.userId ?? "?").charAt(0).toUpperCase()}
         </Text>
       </View>
     </Marker>
   ));
 
-  // Default center (longitude, latitude) — MapLibre expects [lng, lat]
-  const defaultCenter: [number, number] = membersArray.length > 0
-    ? [membersArray[0].lng, membersArray[0].lat]
-    : [77.2090, 28.6139]; // fallback: New Delhi
+  const defaultCenter: [number, number] = selectedCoords
+    ? [selectedCoords.lng, selectedCoords.lat]
+    : membersArray.length > 0
+      ? [membersArray[0].lng, membersArray[0].lat]
+      : [77.2090, 28.6139]; // fallback: New Delhi
 
-  useEffect(() => {
-    async function loadCircle() {
-      const savedCircleId = await getCircleId();
-      if (savedCircleId) {
-        setCircleId(savedCircleId);
-        const savedDeviceId = await getDeviceId();
-        if (savedDeviceId) setDeviceId(savedDeviceId);
-        try {
-          const circle = await getCircle(savedCircleId);
-          if (circle && circle.places) {
-            setPlaces(
-              circle.places.map((p: any) => ({
-                id: p.id,
-                name: p.name,
-                lat: p.lat,
-                lng: p.lng,
-                radiusMeters: p.radiusMeters,
-              }))
-            );
-          }
-        } catch (e) {
-          const err = e instanceof Error ? e : new Error(String(e));
-          setLoadError(err);
-        }
+  const loadCircle = useCallback(async () => {
+    const savedCircleId = await getCircleId();
+    if (!savedCircleId) return;
+    setCircleId(savedCircleId);
+    try {
+      const circle = await getCircle(savedCircleId);
+      if (circle?.places) {
+        setPlaces(
+          circle.places.map((p: any) => ({
+            id: p.id,
+            name: p.name,
+            lat: p.lat,
+            lng: p.lng,
+            radiusMeters: p.radiusMeters,
+            createdBy: p.createdBy ?? null,
+            createdAt: p.createdAt,
+          }))
+        );
+        setMyRole((circle.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
       }
+      setLoadError(null);
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      setLoadError(err);
     }
-    loadCircle();
   }, []);
 
+  useEffect(() => {
+    const t = setTimeout(() => void loadCircle(), 0);
+    return () => clearTimeout(t);
+  }, [loadCircle]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (selectedCoords) return;
+      try {
+        const perm = await Location.requestForegroundPermissionsAsync();
+        if (perm.status === "granted") {
+          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          if (!cancelled) {
+            setSelectedCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+            return;
+          }
+        }
+      } catch {
+        // fall through to member location
+      }
+      if (cancelled) return;
+      const self = currentUserId ? members[currentUserId] : undefined;
+      const first = self ?? membersArray[0];
+      if (first?.lat && first?.lng) {
+        setSelectedCoords({ lat: first.lat, lng: first.lng });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUserId]);
+
+  function canManagePlace(place: PlaceRow) {
+    return place.createdBy != null && place.createdBy === currentUserId
+      ? true
+      : myRole === "admin";
+  }
+
+  function addedLabel(place: PlaceRow) {
+    let creator = "Circle member";
+    if (place.createdBy && place.createdBy === currentUserId) {
+      creator = "You";
+    } else if (place.createdBy) {
+      creator =
+        membersArray.find((m: any) => m.userId === place.createdBy)?.displayName ??
+        "Circle member";
+    }
+    if (!place.createdAt) return `Added by ${creator}`;
+    const date = new Date(place.createdAt).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+    return `Added by ${creator} · ${date}`;
+  }
+
+  function cancelEdit() {
+    setEditingPlaceId(null);
+    setPlaceName("");
+    setRadiusMeters(150);
+  }
+
+  function startEditPlace(place: PlaceRow) {
+    setError(null);
+    setEditingPlaceId(place.id);
+    setPlaceName(place.name);
+    setRadiusMeters(place.radiusMeters);
+    setSelectedCoords({ lat: place.lat, lng: place.lng });
+    cameraRef.current?.flyTo({ center: [place.lng, place.lat], zoom: 15, duration: 600 });
+  }
+
   async function handleSavePlace() {
-    if (!placeName.trim()) return;
-    if (!circleId) return;
+    if (!placeName.trim() || !circleId) return;
+    if (!selectedCoords) {
+      setError("Tap the map or wait for your current location, then save the place.");
+      return;
+    }
     setLoading(true);
     setError(null);
 
-    const lat = 0;
-    const lng = 0;
-
     try {
-      const result = await createPlace(circleId, placeName.trim(), lat, lng, 150);
-      if (result) {
-        setPlaces([
-          ...places,
-          result as {
-            id: string;
-            name: string;
-            lat: number;
-            lng: number;
-            radiusMeters: number;
-          },
-        ]);
-        setPlaceName("");
+      if (editingPlaceId) {
+        const result = await updatePlace(
+          editingPlaceId,
+          placeName.trim(),
+          selectedCoords.lat,
+          selectedCoords.lng,
+          radiusMeters
+        );
+        setPlaces((prev) => prev.map((p) => (p.id === result.id ? (result as PlaceRow) : p)));
+        setEditingPlaceId(null);
+      } else {
+        const result = await createPlace(
+          circleId,
+          placeName.trim(),
+          selectedCoords.lat,
+          selectedCoords.lng,
+          radiusMeters
+        );
+        setPlaces((prev) => [...prev, result as PlaceRow]);
       }
+      setPlaceName("");
+      setRadiusMeters(150);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to save place.");
     } finally {
@@ -119,15 +232,24 @@ export default function PlacesScreen() {
     }
   }
 
-  async function handleDeletePlace(placeId: string) {
-    setError(null);
-    try {
-      if (!deviceId) return;
-      await deletePlace(placeId, deviceId);
-      setPlaces(places.filter((p) => p.id !== placeId));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to delete place.");
-    }
+  function handleDeletePlace(place: PlaceRow) {
+    Alert.alert(`Delete "${place.name}"?`, "Circle members will no longer get alerts for this place.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: async () => {
+          setError(null);
+          try {
+            await deletePlace(place.id);
+            setPlaces((prev) => prev.filter((p) => p.id !== place.id));
+            if (editingPlaceId === place.id) cancelEdit();
+          } catch (e) {
+            setError(e instanceof Error ? e.message : "Failed to delete place.");
+          }
+        },
+      },
+    ]);
   }
 
   return (
@@ -146,9 +268,28 @@ export default function PlacesScreen() {
         />
       </View>
 
-      <Map style={styles.map} mapStyle={APP_CONFIG.mapStyleUrl} logo={false} attribution>
-        <Camera initialViewState={{ center: defaultCenter, zoom: 14 }} />
+      <Map
+        style={styles.map}
+        mapStyle={APP_CONFIG.mapStyleUrl}
+        logo={false}
+        attribution
+        onPress={(event: any) => {
+          const lngLat = event?.nativeEvent?.lngLat;
+          if (Array.isArray(lngLat) && lngLat.length >= 2) {
+            setSelectedCoords({ lng: lngLat[0], lat: lngLat[1] });
+          }
+        }}
+      >
+        <Camera ref={cameraRef} initialViewState={{ center: defaultCenter, zoom: 14 }} />
         {memberMarkers}
+        {placeMarkers}
+        {selectedCoords && (
+          <Marker id="selected-place" lngLat={[selectedCoords.lng, selectedCoords.lat]} anchor="bottom">
+            <View style={styles.pin}>
+              <Text style={styles.pinText}>+</Text>
+            </View>
+          </Marker>
+        )}
       </Map>
 
       <SolidSurface style={styles.card} washColor="#FFFFFF">
@@ -163,17 +304,47 @@ export default function PlacesScreen() {
             maxLength={50}
             returnKeyType="done"
             onSubmitEditing={handleSavePlace}
-            helper="Give the place a name so your circle can find it."
+            helper={selectedCoords ? "Tap the map to move the pin. This pin will be saved." : "Tap the map to choose this place."}
           />
+          {selectedCoords && (
+            <Text style={styles.coordsText}>
+              {selectedCoords.lat.toFixed(5)}, {selectedCoords.lng.toFixed(5)}
+            </Text>
+          )}
+          <View style={styles.radiusRow}>
+            <Text style={styles.radiusLabel}>Radius</Text>
+            {RADIUS_OPTIONS.map((option) => (
+              <TouchableOpacity
+                key={option}
+                onPress={() => setRadiusMeters(option)}
+                style={[styles.radiusChip, radiusMeters === option && styles.radiusChipSelected]}
+                accessibilityLabel={`${option} metres radius`}
+              >
+                <Text
+                  style={[
+                    styles.radiusChipText,
+                    radiusMeters === option && styles.radiusChipTextSelected,
+                  ]}
+                >
+                  {option}m
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
           <GlassButton
             variant="primary"
             loading={loading}
-            disabled={loading || !placeName.trim() || !circleId}
+            disabled={loading || !placeName.trim() || !circleId || !selectedCoords}
             onPress={handleSavePlace}
             fullWidth
           >
-            {loading ? "Saving…" : "Save Place"}
+            {loading ? "Saving…" : editingPlaceId ? "Save Changes" : "Save Place"}
           </GlassButton>
+          {editingPlaceId && (
+            <GlassButton variant="secondary" onPress={cancelEdit} fullWidth height={44}>
+              Cancel editing
+            </GlassButton>
+          )}
         </View>
       </SolidSurface>
 
@@ -192,25 +363,7 @@ export default function PlacesScreen() {
             message={loadError.message}
             onRetry={() => {
               setLoadError(null);
-              // Re-run load by toggling a key; simplest is to reload the circle.
-              void (async () => {
-                const savedCircleId = await getCircleId();
-                if (savedCircleId) {
-                  setCircleId(savedCircleId);
-                  const circle = await getCircle(savedCircleId);
-                  if (circle?.places) {
-                    setPlaces(
-                      circle.places.map((p: any) => ({
-                        id: p.id,
-                        name: p.name,
-                        lat: p.lat,
-                        lng: p.lng,
-                        radiusMeters: p.radiusMeters,
-                      }))
-                    );
-                  }
-                }
-              })();
+              void loadCircle();
             }}
           />
         </View>
@@ -220,22 +373,36 @@ export default function PlacesScreen() {
       <FlatList
         data={places}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }: { item: { id: string; name: string; lat: number; lng: number; radiusMeters: number } }) => (
+        renderItem={({ item }: { item: PlaceRow }) => (
           <SolidSurface style={styles.placeRow} washColor="#FFFFFF">
             <View style={styles.placeRowInner}>
-              <View>
+              <View style={styles.placeInfo}>
                 <Text style={styles.placeName}>{item.name}</Text>
                 <Text style={styles.placeRadius}>{item.radiusMeters}m radius</Text>
+                <Text style={styles.placeAdded}>{addedLabel(item)}</Text>
               </View>
-              <GlassIconButton
-                icon="trash-outline"
-                size={16}
-                tint={GLASS_RED}
-                wash="none"
-                buttonSize={36}
-                accessibilityLabel={`Delete ${item.name}`}
-                onPress={() => handleDeletePlace(item.id)}
-              />
+              {canManagePlace(item) && (
+                <View style={styles.placeActions}>
+                  <GlassIconButton
+                    icon="pencil-outline"
+                    size={16}
+                    tint={GLASS_PURPLE}
+                    wash="none"
+                    buttonSize={36}
+                    accessibilityLabel={`Edit ${item.name}`}
+                    onPress={() => startEditPlace(item)}
+                  />
+                  <GlassIconButton
+                    icon="trash-outline"
+                    size={16}
+                    tint={GLASS_RED}
+                    wash="none"
+                    buttonSize={36}
+                    accessibilityLabel={`Delete ${item.name}`}
+                    onPress={() => handleDeletePlace(item)}
+                  />
+                </View>
+              )}
             </View>
           </SolidSurface>
         )}
@@ -254,8 +421,8 @@ const styles = StyleSheet.create({
   },
   header: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
+    justifyContent: "space-between",
     paddingHorizontal: 16,
     paddingTop: 10,
     paddingBottom: 8,
@@ -291,6 +458,11 @@ const styles = StyleSheet.create({
   },
   cardInner: {
     padding: 16,
+  },
+  coordsText: {
+    fontSize: 12,
+    color: GLASS_INK_MUTED,
+    marginBottom: 8,
   },
   errorBanner: {
     flexDirection: "row",
@@ -343,6 +515,49 @@ const styles = StyleSheet.create({
   placeRadius: {
     fontSize: 14,
     color: GLASS_INK_MUTED,
+  },
+  radiusRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  radiusLabel: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+    marginRight: 2,
+  },
+  radiusChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: "rgba(26, 26, 30, 0.18)",
+    backgroundColor: "#FFFFFF",
+  },
+  radiusChipSelected: {
+    backgroundColor: GLASS_PURPLE,
+    borderColor: GLASS_PURPLE,
+  },
+  radiusChipText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_INK,
+  },
+  radiusChipTextSelected: {
+    color: "#FFFFFF",
+  },
+  placeInfo: {
+    flex: 1,
+  },
+  placeAdded: {
+    fontSize: 12,
+    color: GLASS_INK_MUTED,
+    marginTop: 2,
+  },
+  placeActions: {
+    flexDirection: "row",
+    alignItems: "center",
   },
   separator: {
     height: 1,

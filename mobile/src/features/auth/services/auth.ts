@@ -113,7 +113,7 @@ export async function signOutUser(): Promise<void> {
     configureGoogleSignIn();
     await GoogleSignin.signOut();
   } catch {
-    // Email-only users have no native Google session — ignore.
+    // Email-only users have no native Google session , ignore.
   }
 
   try {

@@ -25,7 +25,7 @@ export function BackgroundPermissionSheet({
       <Text style={styles.title}>Share location even when the app is closed</Text>
       <Text style={styles.body}>
         SafeCordon asks for background location so your circle stays updated and you can
-        get arrival alerts at places like Home — even when the app isn’t open.
+        get arrival alerts at places like Home , even when the app isn’t open.
       </Text>
       <View style={styles.bulletRow}>
         <Ionicons name="checkmark-circle-outline" size={16} color={GLASS_PURPLE} />

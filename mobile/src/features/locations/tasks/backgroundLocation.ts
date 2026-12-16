@@ -57,7 +57,7 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
   const userId = await getCurrentUserId();
   if (!userId) return;
 
-  // User paused sharing — record nothing while paused.
+  // User paused sharing , record nothing while paused.
   const paused = await getSharingPaused().catch(() => false);
   if (paused) return;
 

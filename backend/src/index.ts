@@ -154,7 +154,7 @@ async function sendPushToDevices(
 }
 
 // ============================================================
-// Health check — verifies the DB is reachable, not just the process.
+// Health check , verifies the DB is reachable, not just the process.
 // ============================================================
 app.get("/health", async (_req, res) => {
   try {
@@ -340,7 +340,7 @@ async function adminCount(circleId: string): Promise<number> {
   return rows.length;
 }
 
-// Rename circle — admin only
+// Rename circle , admin only
 app.patch("/api/circles/:circleId", async (req, res) => {
   try {
     const { circleId } = req.params;
@@ -377,7 +377,7 @@ app.patch("/api/circles/:circleId", async (req, res) => {
   }
 });
 
-// Change a member's role — admin only, cannot demote the last admin
+// Change a member's role , admin only, cannot demote the last admin
 app.post("/api/circles/:circleId/members/:deviceId/role", async (req, res) => {
   try {
     const { circleId, deviceId: targetDeviceId } = req.params;
@@ -445,7 +445,7 @@ app.post("/api/circles/:circleId/members/:deviceId/role", async (req, res) => {
   }
 });
 
-// Remove a member — admin may remove anyone; a member may remove themselves.
+// Remove a member , admin may remove anyone; a member may remove themselves.
 // Cannot remove the last admin.
 app.delete("/api/circles/:circleId/members/:deviceId", async (req, res) => {
   try {
@@ -514,7 +514,7 @@ app.delete("/api/circles/:circleId/members/:deviceId", async (req, res) => {
   }
 });
 
-// Leave a circle — any member can leave (downgrades self). Last admin is auto-promoted.
+// Leave a circle , any member can leave (downgrades self). Last admin is auto-promoted.
 app.post("/api/circles/:circleId/leave", async (req, res) => {
   try {
     const { circleId } = req.params;
@@ -739,7 +739,7 @@ function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number)
 }
 
 // ============================================================
-// Locations Batch — bulk insert, update device, geofencing, SSE broadcast
+// Locations Batch , bulk insert, update device, geofencing, SSE broadcast
 // ============================================================
 app.post("/api/locations/batch", async (req, res) => {
   try {
@@ -870,7 +870,7 @@ app.post("/api/locations/batch", async (req, res) => {
       }
     }
 
-    // 4. Broadcast SSE to circle members — get circles for this device
+    // 4. Broadcast SSE to circle members , get circles for this device
     const userCircles = await db
       .select({ circleId: circleMembers.circleId })
       .from(circleMembers)
@@ -964,7 +964,7 @@ app.get("/api/devices/:deviceId/history", async (req, res) => {
 });
 
 // ============================================================
-// Device Presence — "Here for", place match, status
+// Device Presence , "Here for", place match, status
 // ============================================================
 app.get("/api/devices/:deviceId/presence", async (req, res) => {
   try {
@@ -980,7 +980,7 @@ app.get("/api/devices/:deviceId/presence", async (req, res) => {
 });
 
 // ============================================================
-// Circle Presence — presence for every member of a circle
+// Circle Presence , presence for every member of a circle
 // ============================================================
 const circlePresenceCache = new Map<
   string,
@@ -1030,7 +1030,7 @@ function invalidateCirclePresence(circleId: string | undefined) {
 }
 
 // ============================================================
-// SOS Endpoint — high-priority push to all circle members
+// SOS Endpoint , high-priority push to all circle members
 // ============================================================
 app.post("/api/sos", async (req, res) => {
   try {
@@ -1092,7 +1092,7 @@ app.post("/api/sos", async (req, res) => {
     }, { excludeDeviceId: deviceId });
 
     console.log(
-      `SOS from device ${deviceId} in circle ${circleId} at (${lat}, ${lng}) — notifying ${memberIds.length} members`
+      `SOS from device ${deviceId} in circle ${circleId} at (${lat}, ${lng}) , notifying ${memberIds.length} members`
     );
 
     return res.json({
@@ -1107,7 +1107,7 @@ app.post("/api/sos", async (req, res) => {
 });
 
 // ============================================================
-// SSE Endpoint — GET /stream/circles/:circleId
+// SSE Endpoint , GET /stream/circles/:circleId
 // No compression middleware (compression breaks expo/fetch streaming on Android)
 // ============================================================
 app.get("/stream/circles/:circleId", (req, res) => {

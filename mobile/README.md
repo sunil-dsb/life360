@@ -1,4 +1,4 @@
-# SafeCordon Mobile — Expo SDK 58 + Expo Router
+# SafeCordon Mobile , Expo SDK 58 + Expo Router
 
 Android-only MVP of a real-time family location tracker. Built with Expo Router, TypeScript, Zustand, and Expo Maps.
 
@@ -8,7 +8,7 @@ Android-only MVP of a real-time family location tracker. Built with Expo Router,
 
 ```
 mobile/
-├── app/                          # Expo Router routes (thin — delegates to feature screens)
+├── app/                          # Expo Router routes (thin , delegates to feature screens)
 │   ├── _layout.tsx               # Root navigator, background task registration
 │   ├── index.tsx                 # -> features/auth/screens/OnboardingScreen
 │   ├── map.tsx                   # -> features/locations/screens/MapScreen
@@ -17,7 +17,7 @@ mobile/
 │   └── member/
 │       └── [deviceId].tsx        # -> features/locations/screens/MemberHistoryScreen
 ├── src/
-│   ├── features/                 # Domain-driven — each feature is self-contained
+│   ├── features/                 # Domain-driven , each feature is self-contained
 │   │   ├── auth/                 # Device identity, onboarding, push token
 │   │   │   ├── components/       # Feature-specific UI components
 │   │   │   ├── hooks/            # Feature-specific hooks
@@ -80,21 +80,21 @@ mobile/
 ### 1. Feature-Based (Domain-Driven) Organization
 
 Code is organized by **feature** (auth, circles, locations, places), not by file type. Each feature owns its:
-- **Screens** — UI route components
-- **Services** — API calls and external integrations
-- **Store** — Zustand state slice
-- **Types** — TypeScript interfaces
-- **Components** — Feature-specific UI
-- **Hooks** — Feature-specific logic
+- **Screens** , UI route components
+- **Services** , API calls and external integrations
+- **Store** , Zustand state slice
+- **Types** , TypeScript interfaces
+- **Components** , Feature-specific UI
+- **Hooks** , Feature-specific logic
 
 This prevents "shotgun surgery" where one change touches many folders, and enables team parallelization.
 
 ### 2. Shared Layer
 
 Genuinely cross-cutting code lives in `src/shared/`:
-- `shared/services/api.ts` — Low-level fetch wrapper
-- `shared/types/` — Global TypeScript types
-- `shared/components/` — Reusable UI primitives
+- `shared/services/api.ts` , Low-level fetch wrapper
+- `shared/types/` , Global TypeScript types
+- `shared/components/` , Reusable UI primitives
 
 ### 3. Route Files Are Thin
 

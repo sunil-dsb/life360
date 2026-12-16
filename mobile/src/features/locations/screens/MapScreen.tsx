@@ -75,8 +75,8 @@ import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode"
 import { circlePolygon, haversineMeters } from "@/features/locations/utils/geo";
 
 const MAX_QUEUE_SIZE = 200;
-const WATCH_DISTANCE_INTERVAL = 0; // meters — time-based, live feel
-const WATCH_TIME_INTERVAL = 3000; // ms — 3s sampling
+const WATCH_DISTANCE_INTERVAL = 0; // meters , time-based, live feel
+const WATCH_TIME_INTERVAL = 3000; // ms , 3s sampling
 
 const flushOfflineQueue = async (_userId: string) => {
   try {
@@ -107,7 +107,7 @@ const flushOfflineQueue = async (_userId: string) => {
         batch.push(...parsed);
         toDelete.push(q.id);
       } catch {
-        // Skip malformed entries — drop them so they can't block the queue.
+        // Skip malformed entries , drop them so they can't block the queue.
         await removeOfflineQueueItem(q.id);
       }
     }
@@ -340,7 +340,7 @@ export default function MapScreen() {
           break;
         }
       } catch {
-        // Ignore individual failures — the loop keeps retrying.
+        // Ignore individual failures , the loop keeps retrying.
       }
 
       if (mountedRef.current && !hasLocationRef.current) {
@@ -429,7 +429,7 @@ export default function MapScreen() {
         }
       })();
 
-      // Live location updates — registered first so we never miss updates even
+      // Live location updates , registered first so we never miss updates even
       // if the one-shot fix below fails (common on emulators/cold GPS).
       const sub = await Location.watchPositionAsync(
         {
@@ -446,7 +446,7 @@ export default function MapScreen() {
       );
       watchRef.current = sub;
 
-      // Initial fix — best-effort, never blocks live updates.
+      // Initial fix , best-effort, never blocks live updates.
       // 1. Last-known fix (up to 24 h old) for an instant map center.
       // 2. Provider status check so the chip can say "GPS is off" vs "waiting".
       // 3. Retry loop: keep trying a fresh fix every 20 s (10 s timeout per
@@ -457,7 +457,7 @@ export default function MapScreen() {
       try {
         setProviderStatus(await Location.getProviderStatusAsync());
       } catch {
-        // Non-fatal — chip falls back to generic wording.
+        // Non-fatal , chip falls back to generic wording.
       }
 
       try {
@@ -469,14 +469,14 @@ export default function MapScreen() {
           setLocation(last);
         }
       } catch {
-        // Ignore — retry loop below is the fallback.
+        // Ignore , retry loop below is the fallback.
       }
 
       if (!location && mounted) {
         void retryInitialLocation();
       }
 
-      // Sync push token — skipped until push transport (FCM) is configured; no EAS projectId by design.
+      // Sync push token , skipped until push transport (FCM) is configured; no EAS projectId by design.
       const projectId = Constants.expoConfig?.extra?.eas?.projectId as string | undefined;
       if (projectId) {
         try {
@@ -493,7 +493,7 @@ export default function MapScreen() {
       // Flush offline queue
       await flushOfflineQueue(userId);
 
-      // Realtime is owned entirely by the appState effect below — subscribed
+      // Realtime is owned entirely by the appState effect below , subscribed
       // only while foregrounded, removed in background.
     }
 
@@ -536,7 +536,7 @@ export default function MapScreen() {
         setLocatingStage(null);
         return;
       }
-      // No location yet — decide message from provider status.
+      // No location yet , decide message from provider status.
       const gpsOn = providerStatus?.gpsAvailable ?? providerStatus?.locationServicesEnabled ?? true;
       if (!gpsOn) {
         setLocatingStage("gpsOff");
@@ -590,11 +590,11 @@ export default function MapScreen() {
         const paused = await getSharingPaused().catch(() => false);
         if (!paused) await startBackgroundSharing();
       } else if (!res.canAskAgain) {
-        // Android will no longer show the dialog — send the user to Settings.
+        // Android will no longer show the dialog , send the user to Settings.
         await Linking.openSettings().catch(() => undefined);
       }
     } catch {
-      // Permission flow failed — the map chip remains for retry.
+      // Permission flow failed , the map chip remains for retry.
     }
   }, []);
 
@@ -756,7 +756,7 @@ export default function MapScreen() {
           applyCircle(circle);
         }
       } catch (err) {
-        // Keep the previous members visible on failure — never blank the map.
+        // Keep the previous members visible on failure , never blank the map.
         setCircleError(
           err instanceof Error ? err.message : "Failed to switch circle."
         );
@@ -1006,14 +1006,14 @@ export default function MapScreen() {
             )}
             <Text style={styles.locatingText}>
               {locatingStage === "gpsOff"
-                ? "GPS is off — tap to open settings."
+                ? "GPS is off , tap to open settings."
                 : locatingStage === "stalled"
                   ? "Still locating… check that GPS is on. Tap to retry."
                   : "Getting your location…"}
             </Text>
           </GlassPill>
         )}
-        {/* Paused sharing chip — tap to resume */}
+        {/* Paused sharing chip , tap to resume */}
         {sharingPaused && (
           <GlassPill
             onPress={() => void handleResumeSharing()}
@@ -1023,7 +1023,7 @@ export default function MapScreen() {
           </GlassPill>
         )}
 
-        {/* Background permission off chip — tap to re-open the rationale */}
+        {/* Background permission off chip , tap to re-open the rationale */}
         {bgPermissionMissing && !sharingPaused && (
           <GlassPill
             onPress={() => setShowBgRationale(true)}
@@ -1123,7 +1123,7 @@ export default function MapScreen() {
           />
         </GlassSheet>
 
-        {/* Incoming SOS alert — full attention, above every sheet. */}
+        {/* Incoming SOS alert , full attention, above every sheet. */}
         <SosAlertDialog
           visible={!!sosAlert}
           alert={sosAlert}
@@ -1134,7 +1134,7 @@ export default function MapScreen() {
           onViewOnMap={handleViewSosOnMap}
         />
 
-        {/* Circle load failure — honest error with a Retry that re-seeds members. */}
+        {/* Circle load failure , honest error with a Retry that re-seeds members. */}
         {circleError && (
           <ErrorNotice
             title="Couldn't load your circle"

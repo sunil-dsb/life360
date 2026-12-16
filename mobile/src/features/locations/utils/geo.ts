@@ -94,7 +94,7 @@ export function statusLabel(status: string): string {
     case "moving": return "On the move";
     case "idle": return "Idle";
     case "offline": return "Offline";
-    default: return "—";
+    default: return ",";
   }
 }
 

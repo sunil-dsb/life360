@@ -22,7 +22,22 @@ interface AuthState {
 
 let authSubscriptionStarted = false;
 
-async function resolveUserState(userId: string) {
+/**
+ * Name Google sends with the ID token (Supabase stores it in user_metadata).
+ * This is the fallback when profiles.display_name is empty (e.g. the
+ * handle_new_user trigger did not copy it), so Google users are never
+ * forced to re-type a name Google already gave us.
+ */
+function googleDisplayName(user: { user_metadata?: Record<string, unknown> } | null | undefined): string | null {
+  const meta = user?.user_metadata ?? {};
+  const candidate = meta.full_name ?? meta.name ?? meta.given_name;
+  return typeof candidate === "string" && candidate.trim() ? candidate.trim() : null;
+}
+
+async function resolveUserState(
+  userId: string,
+  user?: { user_metadata?: Record<string, unknown> } | null
+) {
   const [{ data: profile }, { data: memberships }, savedCircleId] = await Promise.all([
     supabase.from("profiles").select("display_name").eq("id", userId).maybeSingle(),
     supabase
@@ -39,7 +54,23 @@ async function resolveUserState(userId: string) {
     savedCircleId && membershipIds.includes(savedCircleId)
       ? savedCircleId
       : membershipIds[0] ?? null;
-  const displayName = (profile as any)?.display_name ?? null;
+
+  const profileName = (profile as any)?.display_name as string | null | undefined;
+  const trimmedProfileName =
+    typeof profileName === "string" && profileName.trim() ? profileName.trim() : null;
+  const fallbackName = googleDisplayName(user);
+
+  // One-time persist: if the DB profile has no name but Google provided one,
+  // save it so circle members see it. Best-effort , never block sign-in.
+  if (!trimmedProfileName && fallbackName) {
+    void supabase
+      .from("profiles")
+      .update({ display_name: fallbackName })
+      .eq("id", userId)
+      .then(() => undefined);
+  }
+
+  const displayName = trimmedProfileName ?? fallbackName;
 
   return {
     userId,
@@ -110,7 +141,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
 
         try {
-          const resolved = await resolveUserState(userId);
+          const resolved = await resolveUserState(userId, session?.user);
           // Ignore stale auth events if another sign-in/out happened meanwhile.
           if (get().status === "loading" || get().userId !== userId) {
             set({ ...resolved, status: "ready" });
@@ -136,7 +167,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return;
       }
 
-      const resolved = await resolveUserState(userId);
+      const resolved = await resolveUserState(userId, data.session?.user);
       set({ ...resolved, status: "ready" });
     } catch {
       set({ status: "ready" });

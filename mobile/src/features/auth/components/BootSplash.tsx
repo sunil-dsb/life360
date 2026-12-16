@@ -168,7 +168,7 @@ export default function BootSplash({
         <Animated.View style={[styles.ripple, { transform: [{ scale: rippleScale }], opacity: rippleOpacity }]} />
         <Animated.View style={[styles.rippleInner, { transform: [{ scale: rippleScale }], opacity: rippleOpacity }]} />
 
-        {/* Brand mark — same asset + size as the native splash */}
+        {/* Brand mark , same asset + size as the native splash */}
         <Animated.View style={[styles.markWrap, { transform: [{ translateY: float }] }]}>
           <Image source={splashIcon} style={styles.mark} resizeMode="contain" />
         </Animated.View>

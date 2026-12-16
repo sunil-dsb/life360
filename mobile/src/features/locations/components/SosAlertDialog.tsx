@@ -43,7 +43,7 @@ type SosAlertDialogProps = {
 
 /**
  * Full-attention incoming-SOS dialog. Replaces the native Alert that fired for
- * every circle member — including the sender.
+ * every circle member , including the sender.
  *
  * Design notes:
  *  - Dark red-tinted scrim so it reads as an emergency, not a form.

@@ -7,8 +7,8 @@ export const APP_CONFIG = {
   supabasePublishableKey: SUPABASE_PUBLISHABLE_KEY,
   googleAuthWebClientId: process.env.EXPO_PUBLIC_GOOGLE_AUTH_WEB_CLIENT_ID || "",
   maxOfflineQueueSize: 200,
-  backgroundLocationDistanceInterval: 0, // meters — time-based, live feel
-  backgroundLocationTimeInterval: 3000, // ms — 3s sampling
+  backgroundLocationDistanceInterval: 0, // meters , time-based, live feel
+  backgroundLocationTimeInterval: 3000, // ms , 3s sampling
   geofenceCooldownMinutes: 2,
   defaultPlaceRadiusMeters: 150,
   fetchTimeoutMs: 8000,

@@ -26,7 +26,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     const prev = get().status;
     set({ status: "online", lastOkAt: Date.now(), lastError: null });
     if (prev === "offline") {
-      // Server came back — surfaces can re-fetch on the status change.
+      // Server came back , surfaces can re-fetch on the status change.
       void get().retry();
     }
   },

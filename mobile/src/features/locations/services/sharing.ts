@@ -13,7 +13,7 @@ const LOCATION_CONFIG_VERSION = 2; // bumped so the running task re-registers
 
 /**
  * Start the background location task if background permission is granted.
- * Safe to call repeatedly — no-ops when already running with current config.
+ * Safe to call repeatedly , no-ops when already running with current config.
  */
 export async function startBackgroundSharing(): Promise<void> {
   try {

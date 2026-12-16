@@ -27,7 +27,7 @@ type MembersSheetProps = {
   roles: Record<string, string>;
   myLat: number | null;
   myLng: number | null;
-  /** Member currently selected on the map — only this row is highlighted. */
+  /** Member currently selected on the map , only this row is highlighted. */
   selectedUserId?: string | null;
 };
 
@@ -177,19 +177,19 @@ export function MembersSheet({
             let statusSub: string;
             if (!p && presenceLoading) {
               statusText = "Checking location…";
-              statusSub = battery != null ? `${Math.round(battery)}%` : "—";
+              statusSub = battery != null ? `${Math.round(battery)}%` : ",";
             } else if (isStale || status === "offline") {
               statusText = statusLabel(status ?? "offline");
-              statusSub = since ? `Last seen ${sinceLabel(since)}` : "—";
+              statusSub = since ? `Last seen ${sinceLabel(since)}` : ",";
             } else if (status === "at_place" && place) {
               statusText = `At ${place.name}`;
               statusSub = `Here for ${formatDuration(duration)}`;
             } else if (status === "moving") {
               statusText = "On the move";
-              statusSub = since ? `Since ${sinceLabel(since)}` : "—";
+              statusSub = since ? `Since ${sinceLabel(since)}` : ",";
             } else {
               statusText = "Idle";
-              statusSub = since ? `Since ${sinceLabel(since)}` : "—";
+              statusSub = since ? `Since ${sinceLabel(since)}` : ",";
             }
 
             // Battery subtext.
@@ -199,7 +199,7 @@ export function MembersSheet({
               if (isCharging) batteryText += " · charging";
               else if (battery < 20) batteryText += " · low";
             } else {
-              batteryText = "—";
+              batteryText = ",";
             }
 
             // Distance from you.

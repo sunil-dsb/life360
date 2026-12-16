@@ -37,7 +37,7 @@ export const PIN_RING_RADIUS = PIN_OUTER * PIN_CORNER_RATIO;
 export const PIN_DISC_RADIUS = PIN_RING_RADIUS - PIN_RING;
 /** Tail triangle height; its base sits at the bottom of the purple disc. */
 export const PIN_TAIL_HEIGHT = 10;
-/** Bottom of the purple face — where the tail's wide base starts. */
+/** Bottom of the purple face , where the tail's wide base starts. */
 export const PIN_DISC_BOTTOM = PIN_OUTER - PIN_RING;
 export const PIN_HEIGHT = PIN_DISC_BOTTOM + PIN_TAIL_HEIGHT;
 export const PIN_WIDTH = PIN_OUTER;

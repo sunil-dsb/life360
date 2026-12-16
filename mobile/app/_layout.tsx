@@ -17,7 +17,7 @@ import * as SplashScreen from "expo-splash-screen";
 // Keep the native splash on screen until our JS BootSplash has laid out,
 // so there is never a frame where the window background shows through.
 // Calling this at module scope runs it as early as the module is evaluated,
-// before the first commit — which is what stops expo-splash-screen from
+// before the first commit , which is what stops expo-splash-screen from
 // auto-hiding on the CONTENT_APPEARED marker while the bundle is still loading.
 void SplashScreen.preventAutoHideAsync();
 
@@ -65,7 +65,7 @@ export default function RootLayout() {
             name="member/[userId]"
             options={{ headerTitle: "Member History" }}
           />
-          <Stack.Screen name="places" options={{ headerTitle: "Places" }} />
+          <Stack.Screen name="places" options={{ headerShown: false }} />
           <Stack.Screen
             name="circle-settings"
             options={{ headerTitle: "Circle Settings" }}

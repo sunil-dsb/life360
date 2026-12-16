@@ -55,7 +55,7 @@ export function MemberSheet({
         <View style={styles.statusRow}>
           <View style={[styles.statusDot, { backgroundColor: statusColor() }]} />
           <Text style={styles.statusTitle} numberOfLines={1}>
-            {place ? `At ${placeName}` : statusLabel(status ?? "—")}
+            {place ? `At ${placeName}` : statusLabel(status ?? ",")}
           </Text>
           <View style={styles.battery}>
             <Ionicons
@@ -64,7 +64,7 @@ export function MemberSheet({
               color={GLASS_INK_MUTED}
             />
             <Text style={styles.batteryText}>
-              {battery != null ? `${Math.round(battery)}%` : "—"}
+              {battery != null ? `${Math.round(battery)}%` : ","}
             </Text>
           </View>
           <TouchableOpacity style={styles.focusButton} onPress={() => onMemberFocus?.(member?.userId ?? "")}>
@@ -82,7 +82,7 @@ export function MemberSheet({
               ? formatDuration(duration)
               : since
                 ? sinceLabel(since)
-                : "—"}
+                : ","}
           </Text>
         </View>
 
@@ -121,7 +121,7 @@ function statusLabel(status: string): string {
     case "moving": return "On the move";
     case "idle": return "Idle";
     case "offline": return "Offline";
-    default: return "—";
+    default: return ",";
   }
 }
 

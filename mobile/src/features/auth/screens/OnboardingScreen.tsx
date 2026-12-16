@@ -8,10 +8,11 @@ import {
   Text,
   TouchableOpacity,
   View,
+  type ScrollViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { setCircleId } from "@/lib/db";
 import {
@@ -54,12 +55,34 @@ export default function OnboardingScreen() {
 
   const isJoinStep = step === "join-circle";
 
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Keep the focused field (and its CTA) above the keyboard. Android's
+  // adjustResize + this delay after focus lets the field settle first.
+  const handleFieldFocus = useCallback(() => {
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 300);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    },
+    []
+  );
+
+  // After sign-in: skip the name step when Google/profile already gave us a
+  // name; only show it as a fallback when no name exists anywhere.
   useEffect(() => {
     if (!userId || step !== "login") return;
     const t = setTimeout(() => {
-      setStep("name");
-      if (!displayName && storedDisplayName) {
-        setDisplayNameText(storedDisplayName);
+      if (storedDisplayName) {
+        setStep("create-circle");
+      } else {
+        setStep("name");
       }
     }, 0);
     return () => clearTimeout(t);
@@ -71,10 +94,9 @@ export default function OnboardingScreen() {
     setError("");
     try {
       const data = await signInWithGoogle();
-      // Null means the user cancelled the Google picker — stay on this step.
-      if (data) {
-        setStep("name");
-      }
+      // Null means the user cancelled the Google picker , stay on this step.
+      // On success the effect above routes by whether a name already exists.
+      void data;
     } catch (err: any) {
       setError(err?.message || "Could not sign in with Google. Try again.");
     } finally {
@@ -170,110 +192,154 @@ export default function OnboardingScreen() {
       <StatusBar style="light" />
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
         keyboardVerticalOffset={0}
       >
         <ScrollView
+          ref={scrollViewRef}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.contentInner}>
             <View style={[styles.brandArea, { paddingTop: topPadding + 24 }]}>
               <View style={styles.glowRingOuter} />
               <View style={styles.glowRingInner} />
-              <BrandMark onDark animate={false} />
+              <BrandMark onDark />
+              <View style={styles.decoPin1} pointerEvents="none">
+                <Text style={styles.decoPinText}>M</Text>
+              </View>
+              <View style={styles.decoPin2} pointerEvents="none">
+                <Text style={styles.decoPinText}>S</Text>
+              </View>
+              <View style={styles.decoPin3} pointerEvents="none">
+                <Text style={styles.decoPinText}>A</Text>
+              </View>
             </View>
 
             <View style={glassSheet()}>
               <View style={styles.sheetContent}>
-                <View style={styles.steps}>
-                  <View style={[styles.dot, styles.dotActive]} />
-                  <View style={[styles.dot, step === "create-circle" || step === "join-circle" ? styles.dotActive : undefined]} />
+                <View style={styles.progressBarRow}>
+                  <View style={[styles.progressBar, styles.progressBarActive]} />
+                  <View
+                    style={[
+                      styles.progressBar,
+                      step === "create-circle" || step === "join-circle"
+                        ? styles.progressBarActive
+                        : styles.progressBarInactive,
+                    ]}
+                  />
                 </View>
             {step === "login" ? (
               <>
-                <View style={styles.iconChip}>
-                  <Ionicons name="logo-google" size={22} color={GLASS_PURPLE} />
-                </View>
-                <Text style={styles.title}>Sign in to continue</Text>
+                <Text style={styles.headline}>Welcome to SafeCordon</Text>
+                <Text style={styles.subtitle}>
+                  See your family on the map , live, private, only for your circle.
+                </Text>
                 <GlassButton
                   variant="secondary"
                   icon="logo-google"
                   loading={loading}
                   disabled={loading}
                   onPress={handleGoogleSignIn}
+                  height={54}
+                  radius={999}
                   accessibilityLabel="Continue with Google"
                 >
                   Continue with Google
                 </GlassButton>
                 <Text style={styles.loginHelper}>
-                  New to SafeCordon? Signing in with Google creates your account
-                  automatically.
+                  New here? Signing in creates your account automatically.
                 </Text>
               </>
             ) : step === "name" ? (
               <>
-                <View style={styles.iconChip}>
-                  <Ionicons name="person-outline" size={22} color={GLASS_PURPLE} />
-                </View>
-                <Text style={styles.title}>What&apos;s your name?</Text>
+                <Text style={styles.headline}>What should your circle call you?</Text>
+                <Text style={styles.subtitle}>This is how your family sees you on the map.</Text>
                 <GlassTextField
                   label="Display name"
                   icon="person-outline"
                   placeholder="Your name"
                   value={displayName}
                   onChangeText={setDisplayNameText}
+                  onFocus={handleFieldFocus}
                   autoCapitalize="words"
                   autoFocus
                   returnKeyType="done"
                   onSubmitEditing={handleSaveName}
                   maxLength={50}
-                  helper="This is how your circle sees you."
+                  helper="Shown to your circle members only."
                 />
                 <GlassButton
                   variant="primary"
                   loading={loading}
                   disabled={loading || !displayName.trim()}
                   onPress={handleSaveName}
-                  fullWidth
+                  height={56}
+                  radius={999}
                 >
                   {loading ? "Saving…" : "Continue"}
                 </GlassButton>
               </>
             ) : (
               <>
-                <Text style={styles.title}>
+                <Text style={styles.headline}>
+                  {isJoinStep ? "Join your circle" : "Create your circle"}
+                </Text>
+                <Text style={styles.subtitle}>
                   {isJoinStep
-                    ? "Join a circle with an invite code."
-                    : "Create or join a circle."}
+                    ? "Enter the 8-character code from your circle admin."
+                    : "Your private map for family , only people you invite see it."}
                 </Text>
 
                 <View style={styles.segmented}>
-                  <GlassButton
-                    variant={step === "create-circle" ? "primary" : "secondary"}
+                  <TouchableOpacity
+                    style={[
+                      styles.segmentedOption,
+                      step === "create-circle" && styles.segmentedOptionSelected,
+                    ]}
                     onPress={() => {
                       setStep("create-circle");
                       setError("");
                     }}
                     disabled={loading}
-                    fullWidth={false}
-                    style={styles.segmentedButton}
+                    accessibilityRole="button"
+                    accessibilityLabel="Create a circle"
+                    accessibilityState={{ selected: step === "create-circle" }}
                   >
-                    Create
-                  </GlassButton>
-                  <GlassButton
-                    variant={step === "join-circle" ? "primary" : "secondary"}
+                    <Text
+                      style={[
+                        styles.segmentedText,
+                        step === "create-circle" && styles.segmentedTextSelected,
+                      ]}
+                    >
+                      Create
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.segmentedOption,
+                      step === "join-circle" && styles.segmentedOptionSelected,
+                    ]}
                     onPress={() => {
                       setStep("join-circle");
                       setError("");
                     }}
                     disabled={loading}
-                    fullWidth={false}
-                    style={styles.segmentedButton}
+                    accessibilityRole="button"
+                    accessibilityLabel="Join a circle"
+                    accessibilityState={{ selected: step === "join-circle" }}
                   >
-                    Join
-                  </GlassButton>
+                    <Text
+                      style={[
+                        styles.segmentedText,
+                        step === "join-circle" && styles.segmentedTextSelected,
+                      ]}
+                    >
+                      Join
+                    </Text>
+                  </TouchableOpacity>
                 </View>
 
                 {isJoinStep ? (
@@ -284,6 +350,7 @@ export default function OnboardingScreen() {
                       placeholder="8-char invite code"
                       value={inviteCode}
                       onChangeText={setInviteCode}
+                      onFocus={handleFieldFocus}
                       autoCapitalize="characters"
                       maxLength={8}
                       returnKeyType="done"
@@ -295,7 +362,8 @@ export default function OnboardingScreen() {
                       loading={loading}
                       disabled={loading || inviteCode.length !== 8}
                       onPress={handleJoinCircle}
-                      fullWidth
+                      height={56}
+                      radius={999}
                     >
                       {loading ? "Joining…" : "Join circle"}
                     </GlassButton>
@@ -308,6 +376,7 @@ export default function OnboardingScreen() {
                       placeholder="Circle name"
                       value={circleName}
                       onChangeText={setCircleName}
+                      onFocus={handleFieldFocus}
                       autoCapitalize="words"
                       returnKeyType="done"
                       onSubmitEditing={handleCreateCircle}
@@ -318,7 +387,8 @@ export default function OnboardingScreen() {
                       loading={loading}
                       disabled={loading || !circleName.trim()}
                       onPress={handleCreateCircle}
-                      fullWidth
+                      height={56}
+                      radius={999}
                     >
                       {loading ? "Creating…" : "Create circle"}
                     </GlassButton>
@@ -392,54 +462,129 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(124, 58, 237, 0.18)",
     marginBottom: -153,
   },
-  steps: {
+  progressBarRow: {
     flexDirection: "row",
     gap: 6,
-    marginTop: 2,
+    width: "100%",
   },
-  dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+  progressBar: {
+    flex: 1,
+    height: 4,
+    borderRadius: 2,
+  },
+  progressBarActive: {
+    backgroundColor: GLASS_PURPLE,
+  },
+  progressBarInactive: {
     backgroundColor: "rgba(124, 58, 237, 0.20)",
   },
-  dotActive: {
+  decoPin1: {
+    position: "absolute",
+    top: "18%",
+    left: "14%",
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    borderWidth: 3,
+    borderColor: "#FFFFFF",
     backgroundColor: GLASS_PURPLE,
-    width: 18,
-    borderRadius: 3,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  decoPin2: {
+    position: "absolute",
+    top: "12%",
+    right: "12%",
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 3,
+    borderColor: "#FFFFFF",
+    backgroundColor: "#10B981",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  decoPin3: {
+    position: "absolute",
+    bottom: "20%",
+    right: "10%",
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 2.5,
+    borderColor: "#FFFFFF",
+    backgroundColor: "#F59E0B",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  decoPinText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "700",
   },
   sheetContent: {
     paddingHorizontal: 24,
     paddingTop: 20,
     paddingBottom: 32,
-    alignItems: "center",
     gap: 16,
   },
-  iconChip: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: "rgba(124, 58, 237, 0.12)",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 16,
-  },
-  title: {
-    fontSize: 19,
-    fontWeight: "600",
+  headline: {
+    fontSize: 26,
+    fontWeight: "800",
     color: GLASS_INK,
-    textAlign: "center",
-    marginBottom: 16,
-    lineHeight: 24,
+    letterSpacing: -0.4,
+    lineHeight: 32,
+  },
+  subtitle: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: GLASS_INK_MUTED,
+    marginTop: -8,
   },
   segmented: {
     flexDirection: "row",
-    gap: 8,
     width: "100%",
-    marginBottom: 20,
+    padding: 4,
+    borderRadius: 999,
+    backgroundColor: "rgba(26, 26, 30, 0.06)",
   },
-  segmentedButton: {
+  segmentedOption: {
     flex: 1,
+    height: 44,
+    borderRadius: 999,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  segmentedOptionSelected: {
+    backgroundColor: "#FFFFFF",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    elevation: 3,
+  },
+  segmentedText: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+  },
+  segmentedTextSelected: {
+    color: GLASS_INK,
   },
   loginHelper: {
     alignSelf: "stretch",

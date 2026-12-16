@@ -4,7 +4,7 @@
  * The pin is pure geometry (see MemberPin.tsx): a squircle teardrop with a
  * 3-unit white ring, a short tapered tail and a green globe mark. Authoring it
  * once as SVG and rasterising gives exact 1:1 consistency across the splash,
- * launcher and monochrome layers — no per-size redrawing, no diffusion models.
+ * launcher and monochrome layers , no per-size redrawing, no diffusion models.
  *
  * Usage: npm run assets:brand
  */
@@ -20,7 +20,7 @@ const BRAND = path.join(ASSETS, "brand");
 // Pin geometry, mirrored from MemberPin.tsx (PIN_OUTER=68, PIN_RING=3, tail=10).
 const PIN_W = 68;
 const PIN_H = 75;
-const RING_RADIUS = PIN_W * 0.4; // 27.2 — squircle, not a circle
+const RING_RADIUS = PIN_W * 0.4; // 27.2 , squircle, not a circle
 const DISC_INSET = 3; // PIN_RING
 const DISC_SIZE = PIN_W - DISC_INSET * 2; // 62
 const DISC_RADIUS = RING_RADIUS - DISC_INSET; // 24.2

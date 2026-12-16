@@ -1,10 +1,10 @@
-# SafeCordon — Backlog & Decisions
+# SafeCordon , Backlog & Decisions
 
 Last updated: 2026-12-15
 
 Everything not yet built, grouped by phase. Check items off as they ship.
 
-## Phase A — Push notifications (FCM) [next build phase]
+## Phase A , Push notifications (FCM) [next build phase]
 
 - [ ] Firebase project (reuse existing Google Cloud project); add `google-services.json` to the app via prebuild config (not a secret)
 - [ ] Switch push-token registration from Expo token (skipped, needs EAS `projectId`) to FCM device token (`getDevicePushTokenAsync`, type `android`); store in existing `push_tokens` table
@@ -15,7 +15,7 @@ Everything not yet built, grouped by phase. Check items off as they ship.
 - [ ] Notification channels: high-importance channel for SOS/arrivals; foreground display handler in app
 - [ ] iOS later: APNs `.p8` key in Firebase (Android-first for now)
 
-## Phase B — Runtime testing [not started]
+## Phase B , Runtime testing [not started]
 
 - [ ] Rebuild dev app (`npx expo run:android` from `mobile/`) and install fresh (new package `com.safecordon.app`)
 - [ ] Test with 2 real Google accounts: sign-in, create circle, join with 8-char code
@@ -26,30 +26,30 @@ Everything not yet built, grouped by phase. Check items off as they ship.
 - [ ] Background-permission rationale: deny → chip shows; revoke in Settings → chip returns; grant via Settings works
 - [ ] Places: B edits A’s place → denied; admin edits member’s place → allowed; “Added by” labels correct
 
-## Phase C — Play Store submission [not started]
+## Phase C , Play Store submission [not started]
 
 - [ ] Local release signing: create upload keystore, back it up securely (never commit), build signed `.aab` via Gradle (no EAS)
 - [ ] Privacy Policy + Terms pages hosted (public URLs required)
 - [ ] Play Console: store listing (title, screenshots, icon, description), category, content rating questionnaire
 - [ ] Data safety form (location data collected/shared, retention = 30 days per Phase D policy)
 - [ ] Background location declaration + demo video (foreground-service notification + rationale screen exist to support this)
-- [ ] Account deletion URL (Play generally requires one even though in-app delete is deferred — see Phase D)
+- [ ] Account deletion URL (Play generally requires one even though in-app delete is deferred , see Phase D)
 - [ ] Add Play App Signing SHA-1 as a second Android OAuth client for Google Sign-In in production builds
 - [ ] Internal testing track first, then production rollout
 
-## Phase D — Deferred product items (decided later, not blockers for testing)
+## Phase D , Deferred product items (decided later, not blockers for testing)
 
-- [ ] Delete account + export my data (in-app) — deferred; may be forced by Play at submission
+- [ ] Delete account + export my data (in-app) , deferred; may be forced by Play at submission
 - [ ] Battery tuning: background GPS samples every 3s even when stationary (only sending is deduped). Consider adaptive sampling (distance-based when still)
 - [ ] iOS build (needs iOS Google Sign-In URL scheme + APNs)
 - [ ] Minors 13–17 with parent-confirmed flow (adult/parent-controlled only for now)
-- [ ] Monetization (ads/subscriptions) — free for now by decision
+- [ ] Monetization (ads/subscriptions) , free for now by decision
 
-## Phase E — Housekeeping / ops
+## Phase E , Housekeeping / ops
 
 - [ ] Fix Expo patch version mismatches (`npx expo install --fix`; doctor currently 19/20, pre-existing)
 - [ ] Clear 5 pre-existing lint warnings (unused var, hook deps)
-- [ ] Supabase Free tier pauses after inactivity — upgrade plan or add keep-alive before real users
+- [ ] Supabase Free tier pauses after inactivity , upgrade plan or add keep-alive before real users
 - [ ] Commit checkpoint: the Supabase migration + SafeCordon rename + Google Sign-In + geofence/retention/places work is still uncommitted
 
 ## Decisions log
@@ -61,7 +61,7 @@ Everything not yet built, grouped by phase. Check items off as they ship.
 - **Places permissions:** Creator or circle admin can edit/delete; other members view-only. Enforced in `update_place`/`delete_place` RPCs (`supabase/migrations/0003_places_rpc.sql`).
 - **Sharing pause:** Local flag; pauses stop the background task entirely and drop that user’s queued points. No server schema change.
 
-## Supabase SQL — run order
+## Supabase SQL , run order
 
 Run in Dashboard → SQL Editor, in order, then verify with the queries in each file header:
 

@@ -2,7 +2,7 @@
  * Builds the compact callout content shown on a member pin.
  *
  * Always returns something to show, even when presence data is missing or
- * stale — the map is never a blank bubble.
+ * stale , the map is never a blank bubble.
  */
 import { formatDuration, sinceLabel, placeKindFromName } from "./geo";
 import type { MemberLocation, MemberPresence } from "../types";
@@ -16,7 +16,7 @@ export interface CalloutContent {
   label: string;
   /** Top value, e.g. "7 hrs, 51 mins". */
   value: string;
-  /** Subtitle line: address / place name / battery, falling back to — . */
+  /** Subtitle line: address / place name / battery, falling back to , . */
   sub: string;
   /** Whether the content reflects live presence data. */
   live: boolean;
@@ -48,7 +48,7 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
       iconBg: "#10B981",
       iconName: "navigate-outline",
       label: "On the move",
-      value: "—",
+      value: ",",
       sub: batterySub(member),
       live: presence != null,
     };
@@ -59,7 +59,7 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
       iconBg: "#F59E0B",
       iconName: "time-outline",
       label: "Idle",
-      value: since ? `Since ${sinceLabel(since)}` : "—",
+      value: since ? `Since ${sinceLabel(since)}` : ",",
       sub: batterySub(member),
       live: presence != null,
     };
@@ -81,8 +81,8 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
   return {
     iconBg: DEFAULT_ICON_BG,
     iconName: DEFAULT_ICON_NAME,
-    label: since ? "Last seen" : "—",
-    value: since ? sinceLabel(since) : "—",
+    label: since ? "Last seen" : ",",
+    value: since ? sinceLabel(since) : ",",
     sub: batterySub(member),
     live: false,
   };
@@ -92,7 +92,7 @@ function batterySub(member: MemberLocation): string {
   if (member.batteryLevel != null) {
     return `${member.batteryLevel}%${member.isCharging ? " · charging" : ""}`;
   }
-  return "—";
+  return ",";
 }
 
 function iconBgForKind(kind: string): string {

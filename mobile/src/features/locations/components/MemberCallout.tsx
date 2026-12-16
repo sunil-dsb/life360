@@ -22,7 +22,7 @@ import {
   PIN_WIDTH,
 } from "./MemberPin";
 
-/** Muted purple-grey label, near-black value — sampled from the reference. */
+/** Muted purple-grey label, near-black value , sampled from the reference. */
 const CALLOUT_LABEL = "#7B7287";
 const CALLOUT_VALUE = "#0A090D";
 const CALLOUT_BG = "#FFFFFF";
@@ -40,7 +40,7 @@ const SCREEN_MARGIN = 8;
  * above the map via mapRef.project() and re-projected as the camera moves.
  *
  * Renders immediately from member state, then enriches when presence arrives
- * — the pin is never a blank bubble.
+ * , the pin is never a blank bubble.
  */
 export function MemberCallout({
   mapRef,

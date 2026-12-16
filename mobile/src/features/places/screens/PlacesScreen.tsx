@@ -1,30 +1,60 @@
 import { useRouter } from "expo-router";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, StyleSheet, Text, TouchableOpacity, View, FlatList } from "react-native";
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  Alert,
+  BackHandler,
+  FlatList,
+  Keyboard,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+  type ViewStyle,
+} from "react-native";
 import { StatusBar } from "expo-status-bar";
-import { Map, Camera, Marker } from "@maplibre/maplibre-react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Map, Camera, Marker, GeoJSONSource, Layer } from "@maplibre/maplibre-react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Location from "expo-location";
+import Animated, {
+  Easing,
+  SlideInDown,
+  SlideOutUp,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 
 import { APP_CONFIG } from "@/lib/config";
-import { createPlace, deletePlace, updatePlace } from "../services/places";
+import { createPlace, deletePlace, updatePlace, type PlaceDto } from "../services/places";
 import { getCircle } from "@/features/circles/services/circles";
-import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import { useAuthStore } from "@/features/auth/store/authStore";
-import { getCircleId } from "@/lib/db";
+import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import {
-  SolidSurface,
-  GlassTextField,
-  GlassButton,
-  GlassIconButton,
-} from "@/shared/components";
+  circlePolygon,
+  haversineMeters,
+  iconForKind,
+  isWithinRadius,
+  placeKindFromName,
+} from "@/features/locations/utils/geo";
+import { MemberPin } from "@/features/locations/components/MemberPin";
+import { getCircleId } from "@/lib/db";
+import { GlassButton, GlassIconButton, GlassSurface, GlassTextField } from "@/shared/components";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_PURPLE,
   GLASS_RED,
-  GLASS_RADIUS_MD,
+  GLASS_SHEET_WASH,
+  glassSheet,
+  handleDot,
 } from "@/shared/theme/glass";
 
 type PlaceRow = {
@@ -37,86 +67,425 @@ type PlaceRow = {
   createdAt?: string;
 };
 
-const RADIUS_OPTIONS = [100, 150, 250, 500];
 type Coords = { lat: number; lng: number };
+type Mode = "list" | "detail" | "wizard";
+type WizardStep = 1 | 2 | 3;
+
+/** Plain-language size choices. The metres are shown small so adults can
+ *  judge, but the words carry the meaning for everyone else. */
+const SIZE_OPTIONS: { radius: number; title: string; subtitle: string }[] = [
+  { radius: 100, title: "Just this spot", subtitle: "A home, a shop, a gate" },
+  { radius: 150, title: "Around here", subtitle: "Best for most places" },
+  { radius: 500, title: "Large area", subtitle: "A school, a park, a campus" },
+];
+
+const NAME_PRESETS: { label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { label: "Home", icon: "home-outline" },
+  { label: "School", icon: "school-outline" },
+  { label: "Work", icon: "briefcase-outline" },
+  { label: "Other", icon: "location-outline" },
+];
+
+function sizeLabel(radiusMeters: number): string {
+  const option = SIZE_OPTIONS.find((o) => o.radius === radiusMeters);
+  return option ? `${option.title} · ${radiusMeters}m` : `${radiusMeters}m area`;
+}
+
+function toRow(dto: PlaceDto): PlaceRow {
+  return {
+    id: dto.id,
+    name: dto.name,
+    lat: dto.lat,
+    lng: dto.lng,
+    radiusMeters: dto.radiusMeters,
+    createdBy: dto.createdBy ?? null,
+    createdAt: dto.createdAt,
+  };
+}
+
+function round5(value: number): number {
+  return Number(value.toFixed(5));
+}
+
+/** Comparable snapshot of the wizard draft, used to detect unsaved changes. */
+function draftSnapshot(name: string, coords: Coords | null, radius: number): string {
+  return JSON.stringify({
+    name: name.trim(),
+    lat: coords ? round5(coords.lat) : null,
+    lng: coords ? round5(coords.lng) : null,
+    radius,
+  });
+}
+
+function validMemberCoords(member: any): Coords | null {
+  if (!member || typeof member.lat !== "number" || typeof member.lng !== "number") return null;
+  if (!Number.isFinite(member.lat) || !Number.isFinite(member.lng)) return null;
+  if (member.lat === 0 || member.lng === 0) return null;
+  return { lat: member.lat, lng: member.lng };
+}
+
+function isValidCoords(coords: { lat?: number | null; lng?: number | null } | null | undefined): boolean {
+  return (
+    !!coords &&
+    typeof coords.lat === "number" &&
+    typeof coords.lng === "number" &&
+    Number.isFinite(coords.lat) &&
+    Number.isFinite(coords.lng) &&
+    coords.lat !== 0 &&
+    coords.lng !== 0
+  );
+}
+
+/** System reduce-motion setting, tracked live. Animations that honour it
+ *  snap instantly instead of moving when this is true. */
+function useReduceMotionEnabled(): boolean {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((value) => {
+        if (mounted && value) setEnabled(true);
+      })
+      .catch(() => undefined);
+    const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", (value) => {
+      setEnabled(value);
+    });
+    return () => {
+      mounted = false;
+      sub.remove();
+    };
+  }, []);
+  return enabled;
+}
+
+/** Secondary pill with a solid fill so it stays visible on the white panel
+ *  (the glass secondary wash is nearly invisible on white). */
+function SecondaryPillButton(props: {
+  label: string;
+  icon?: keyof typeof Ionicons.glyphMap;
+  onPress: () => void;
+  style?: ViewStyle;
+  accessibilityLabel?: string;
+  loading?: boolean;
+  disabled?: boolean;
+}) {
+  const isDisabled = Boolean(props.disabled || props.loading);
+  return (
+    <TouchableOpacity
+      style={[
+        styles.secondaryPill,
+        props.style,
+        isDisabled && styles.secondaryPillDisabled,
+      ]}
+      activeOpacity={0.8}
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityState={{ disabled: isDisabled, busy: Boolean(props.loading) }}
+      disabled={isDisabled}
+      onPress={props.onPress}
+    >
+      {props.loading ? (
+        <ActivityIndicator size="small" color={GLASS_INK} style={styles.secondaryPillIcon} />
+      ) : (
+        props.icon && (
+          <Ionicons name={props.icon} size={18} color={GLASS_INK} style={styles.secondaryPillIcon} />
+        )
+      )}
+      <Text style={styles.secondaryPillText}>{props.label}</Text>
+    </TouchableOpacity>
+  );
+}
+
+/**
+ * Wizard draft circle. The radius shown on the map eases smoothly between
+ * sizes (700ms ease-in-out) instead of jumping, and a new tap mid-animation
+ * redirects from wherever the circle currently is. The logical size used
+ * for saving is always `targetRadius`; this only animates the drawing.
+ * With system reduce-motion on, the circle snaps instantly.
+ */
+function AnimatedDraftCircle(props: { lat: number; lng: number; targetRadius: number }) {
+  const [displayedRadius, setDisplayedRadius] = useState(props.targetRadius);
+  const reduceMotion = useReduceMotionEnabled();
+  const displayedRef = useRef(props.targetRadius);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (rafRef.current != null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (reduceMotion) {
+      // The render below derives the shown radius directly from the target
+      // while reduce-motion is on; just keep the animation start value in
+      // sync for when it turns off again.
+      displayedRef.current = props.targetRadius;
+      return;
+    }
+    const from = displayedRef.current;
+    const to = props.targetRadius;
+    if (from === to) return;
+    const duration = 700;
+    const startedAt = Date.now();
+    const tick = () => {
+      const t = Math.min((Date.now() - startedAt) / duration, 1);
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const value = from + (to - from) * eased;
+      displayedRef.current = value;
+      setDisplayedRadius(value);
+      if (t < 1) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        rafRef.current = null;
+      }
+    };
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current != null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [props.targetRadius, reduceMotion]);
+
+  const shownRadius = reduceMotion ? props.targetRadius : displayedRadius;
+
+  return (
+    <GeoJSONSource
+      id="draft-circle"
+      data={circlePolygon(props.lat, props.lng, shownRadius)}
+    >
+      <Layer
+        type="fill"
+        id="draft-circle-fill"
+        source="draft-circle"
+        paint={{ "fill-color": GLASS_PURPLE, "fill-opacity": 0.16 }}
+      />
+      <Layer
+        type="line"
+        id="draft-circle-line"
+        source="draft-circle"
+        paint={{
+          "line-color": GLASS_PURPLE,
+          "line-width": 2.5,
+          "line-opacity": 0.85,
+        }}
+      />
+    </GeoJSONSource>
+  );
+}
+
+/**
+ * Horizontal slide transition between wizard steps. The outgoing step
+ * slides a full 65% of the screen width out to the side opposite the
+ * direction of travel while fading, then the incoming step slides in from
+ * the opposite side. (Reanimated's FadeInRight/FadeOutLeft presets only
+ * travel 25px, so they read as a plain fade — this manual version is a
+ * real slide.) Direction is derived from the step numbers, so rapid
+ * Next/Back taps retarget smoothly from the current position. With
+ * reduce-motion on, steps swap instantly.
+ */
+function StepSlideTransition(props: {
+  step: WizardStep;
+  reduceMotion: boolean;
+  children: (step: WizardStep) => React.ReactNode;
+}) {
+  const { width } = useWindowDimensions();
+  const [displayedStep, setDisplayedStep] = useState(props.step);
+  const prevStepRef = useRef(props.step);
+  const translateX = useSharedValue(0);
+  const opacity = useSharedValue(1);
+
+  useEffect(() => {
+    const fromStep = prevStepRef.current;
+    const toStep = props.step;
+    if (fromStep === toStep) return;
+    prevStepRef.current = toStep;
+
+    if (props.reduceMotion) {
+      const timer = setTimeout(() => setDisplayedStep(toStep), 0);
+      return () => clearTimeout(timer);
+    }
+
+    const forward = toStep > fromStep;
+    const travel = Math.round(width * 0.65);
+    const exitX = forward ? -travel : travel;
+    const enterX = -exitX;
+
+    translateX.value = withTiming(exitX, { duration: 180, easing: Easing.in(Easing.ease) }, (finished) => {
+      if (!finished) return;
+      scheduleOnRN(setDisplayedStep, toStep);
+      translateX.value = enterX;
+      opacity.value = 0;
+      translateX.value = withTiming(0, { duration: 260, easing: Easing.out(Easing.ease) });
+      opacity.value = withTiming(1, { duration: 260, easing: Easing.out(Easing.ease) });
+    });
+    opacity.value = withTiming(0, { duration: 180, easing: Easing.in(Easing.ease) });
+
+    return () => {
+      cancelAnimation(translateX);
+      cancelAnimation(opacity);
+    };
+  }, [props.step, props.reduceMotion, width, translateX, opacity]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: translateX.value }],
+    opacity: opacity.value,
+  }));
+
+  return (
+    <Animated.View style={[styles.stepAnimWrap, animatedStyle]}>
+      {props.children(displayedStep)}
+    </Animated.View>
+  );
+}
 
 export default function PlacesScreen() {
   const router = useRouter();
-  const [places, setPlaces] = useState<PlaceRow[]>([]);
-  const [placeName, setPlaceName] = useState("");
-  const [circleId, setCircleId] = useState<string | null>(null);
-  const [selectedCoords, setSelectedCoords] = useState<Coords | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<Error | null>(null);
-  const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
-  const [radiusMeters, setRadiusMeters] = useState(150);
-  const [editingPlaceId, setEditingPlaceId] = useState<string | null>(null);
-  const cameraRef = useRef<React.ComponentRef<typeof Camera>>(null);
+  const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
 
   const { members } = useLocationStore();
   const currentUserId = useAuthStore((s) => s.userId);
 
+  const [places, setPlaces] = useState<PlaceRow[]>([]);
+  const [circleId, setCircleId] = useState<string | null>(null);
+  const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [mode, setMode] = useState<Mode>("list");
+  const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
+
+  // Wizard draft state
+  const [wizardStep, setWizardStep] = useState<WizardStep>(1);
+  const [editingPlaceId, setEditingPlaceId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState("");
+  /** Step 2: true only when "Other" is picked (or the saved name is custom),
+   *  which is the only case where the free-text name field is shown. */
+  const [nameIsCustom, setNameIsCustom] = useState(false);
+  /** Step 2 chip highlighted by the user in this wizard session. Starts
+   *  null on every wizard open (add or edit) so no option is ever
+   *  pre-selected; an existing place name is kept in draftName regardless. */
+  const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
+  /** Inline Step 2 guidance shown when Next is tapped with no name yet. */
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [draftCoords, setDraftCoords] = useState<Coords | null>(null);
+  const [debouncedCoords, setDebouncedCoords] = useState<Coords | null>(null);
+  const [draftRadius, setDraftRadius] = useState(150);
+  const [saving, setSaving] = useState(false);
+  /** Step 1 "My location" search in progress (spinner + disabled button). */
+  const [findingYou, setFindingYou] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [myCoords, setMyCoords] = useState<Coords | null>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  // Each wizard state gets a panel height that fits its content: Step 3
+  // (three size cards) and Step 2 with the custom-name field are taller;
+  // Step 2 with a preset chip is shorter (no dead void under the chips).
+  // Sharing one fixed height pushed Step 3's buttons off-screen.
+  const basePanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.44, 330), 440));
+  const step3PanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.6, 460), 580));
+  const step2CustomPanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.56, 440), 560));
+  const step2PresetPanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.4, 320), 400));
+  const panelHeight =
+    mode === "wizard" && wizardStep === 3
+      ? step3PanelHeight
+      : mode === "wizard" && wizardStep === 2
+        ? nameIsCustom
+          ? step2CustomPanelHeight
+          : step2PresetPanelHeight
+        : basePanelHeight;
+
+  // Keep panel buttons clear of the gesture bar / home indicator with a
+  // guaranteed empty strip: some Android devices report a ~0 inset for the
+  // floating gesture pill, so never go below a 20dp inset floor. While the
+  // keyboard is open it covers that area, so a plain padding is enough.
+  const panelBottomPadding = keyboardHeight > 0 ? 16 : Math.max(insets.bottom, 20) + 16;
+
+  // The sheet glides between heights (steps, preset <-> Other) and lifts
+  // smoothly over the keyboard instead of snapping. withTiming retargets
+  // from the sheet's current value, so rapid step changes never jump.
+  const reduceMotionPanel = useReduceMotionEnabled();
+  const panelBottom = mode === "wizard" ? keyboardHeight : 0;
+  const panelHeightAnim = useSharedValue(basePanelHeight);
+  const panelBottomAnim = useSharedValue(0);
+  const animatedPanelStyle = useAnimatedStyle(() => ({
+    height: panelHeightAnim.value,
+    bottom: panelBottomAnim.value,
+  }));
+
+  useEffect(() => {
+    const easing = Easing.inOut(Easing.ease);
+    // Shared values are mutable by design in Reanimated; the compiler's
+    // immutability rule cannot see that (same pattern as GlassSheet).
+    // eslint-disable-next-line react-hooks/immutability
+    panelHeightAnim.value = reduceMotionPanel
+      ? panelHeight
+      : withTiming(panelHeight, { duration: 320, easing });
+    // eslint-disable-next-line react-hooks/immutability
+    panelBottomAnim.value = reduceMotionPanel
+      ? panelBottom
+      : withTiming(panelBottom, { duration: 250, easing });
+  }, [panelHeight, panelBottom, reduceMotionPanel, panelHeightAnim, panelBottomAnim]);
+
+  const cameraRef = useRef<React.ComponentRef<typeof Camera>>(null);
+  const [initialSnapshot, setInitialSnapshot] = useState<string>("");
+  const didInitialFlyRef = useRef(false);
+
+  // Live mirrors for async callbacks (e.g. a "My location" search finishing
+  // after the user already moved to another step) so stale results are
+  // never applied to the wrong screen.
+  const modeRef = useRef(mode);
+  const wizardStepRef = useRef(wizardStep);
+  useEffect(() => {
+    modeRef.current = mode;
+    wizardStepRef.current = wizardStep;
+  }, [mode, wizardStep]);
+
   const membersArray = Object.values(members).filter(Boolean);
+  const renderableMembers = membersArray.filter((m: any) => isValidCoords(m));
 
-  const placeMarkers = places.map((place) => (
-    <Marker
-      key={`place-${place.id}`}
-      id={`place-${place.id}`}
-      lngLat={[place.lng, place.lat]}
-      anchor="bottom"
-    >
-      <View style={styles.pin}>
-        <Text style={styles.pinText}>{(place.name ?? "?").charAt(0).toUpperCase()}</Text>
-      </View>
-    </Marker>
-  ));
+  const selectedPlace = places.find((p) => p.id === selectedPlaceId) ?? null;
+  const editingPlace = editingPlaceId ? places.find((p) => p.id === editingPlaceId) ?? null : null;
 
-  const memberMarkers = membersArray.map((member: any) => (
-    <Marker
-      key={member.userId}
-      id={member.userId}
-      lngLat={[member.lng, member.lat]}
-      anchor="bottom"
-    >
-      <View style={styles.pin}>
-        <Text style={styles.pinText}>
-          {(member.displayName ?? member.userId ?? "?").charAt(0).toUpperCase()}
-        </Text>
-      </View>
-    </Marker>
-  ));
+  const defaultCenter: [number, number] = (() => {
+    const self = currentUserId ? members[currentUserId] : undefined;
+    const target =
+      myCoords ?? validMemberCoords(self) ?? validMemberCoords(renderableMembers[0]) ?? places[0];
+    if (target && isValidCoords(target)) return [target.lng, target.lat];
+    return [77.209, 28.6139]; // fallback: New Delhi
+  })();
 
-  const defaultCenter: [number, number] = selectedCoords
-    ? [selectedCoords.lng, selectedCoords.lat]
-    : membersArray.length > 0
-      ? [membersArray[0].lng, membersArray[0].lat]
-      : [77.2090, 28.6139]; // fallback: New Delhi
+  function flyToCoords(lat: number, lng: number, zoom = 15) {
+    cameraRef.current?.flyTo({
+      center: [lng, lat],
+      zoom,
+      duration: 650,
+      padding: { bottom: panelHeight },
+    });
+  }
 
+  // ---- Loading -----------------------------------------------------------
   const loadCircle = useCallback(async () => {
     const savedCircleId = await getCircleId();
-    if (!savedCircleId) return;
+    if (!savedCircleId) {
+      setLoadError("No circle found. Please go back and try again.");
+      setInitialLoading(false);
+      return;
+    }
     setCircleId(savedCircleId);
     try {
       const circle = await getCircle(savedCircleId);
       if (circle?.places) {
-        setPlaces(
-          circle.places.map((p: any) => ({
-            id: p.id,
-            name: p.name,
-            lat: p.lat,
-            lng: p.lng,
-            radiusMeters: p.radiusMeters,
-            createdBy: p.createdBy ?? null,
-            createdAt: p.createdAt,
-          }))
-        );
-        setMyRole((circle.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
+        setPlaces(circle.places.map((p: any) => toRow(p as PlaceDto)));
+        setMyRole(circle.callerRole === "admin" ? "admin" : "member");
       }
       setLoadError(null);
     } catch (e) {
-      const err = e instanceof Error ? e : new Error(String(e));
-      setLoadError(err);
+      setLoadError(e instanceof Error ? e.message : "Couldn't load your places.");
+    } finally {
+      setInitialLoading(false);
     }
   }, []);
 
@@ -125,42 +494,84 @@ export default function PlacesScreen() {
     return () => clearTimeout(t);
   }, [loadCircle]);
 
+  // My current GPS position (best effort) — used as the wizard starting
+  // point and for the one-time initial camera flight.
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      if (selectedCoords) return;
       try {
         const perm = await Location.requestForegroundPermissionsAsync();
-        if (perm.status === "granted") {
-          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-          if (!cancelled) {
-            setSelectedCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-            return;
-          }
+        if (perm.status !== "granted") return;
+        const pos = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        });
+        if (!cancelled) {
+          setMyCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
         }
       } catch {
-        // fall through to member location
-      }
-      if (cancelled) return;
-      const self = currentUserId ? members[currentUserId] : undefined;
-      const first = self ?? membersArray[0];
-      if (first?.lat && first?.lng) {
-        setSelectedCoords({ lat: first.lat, lng: first.lng });
+        // Member locations from the store are the fallback.
       }
     })();
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUserId]);
+  }, []);
 
-  function canManagePlace(place: PlaceRow) {
-    return place.createdBy != null && place.createdBy === currentUserId
-      ? true
-      : myRole === "admin";
+  // One-time flight to the member/places overview once data is available.
+  useEffect(() => {
+    if (didInitialFlyRef.current) return;
+    const self = currentUserId ? members[currentUserId] : undefined;
+    const target =
+      myCoords ?? validMemberCoords(self) ?? validMemberCoords(renderableMembers[0]) ?? places[0];
+    if (!target || !isValidCoords(target)) return;
+    didInitialFlyRef.current = true;
+    const t = setTimeout(() => flyToCoords(target.lat, target.lng, 14), 350);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myCoords, members, places, currentUserId]);
+
+  // Keyboard lifts the wizard panel so the name field stays visible.
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardDidShow", (e) =>
+      setKeyboardHeight(e.endCoordinates.height)
+    );
+    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardHeight(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  // ---- Addresses ---------------------------------------------------------
+  const { address: detailAddress, loading: detailAddressLoading } = useReverseGeocode(
+    mode === "detail" ? selectedPlace?.lat ?? null : null,
+    mode === "detail" ? selectedPlace?.lng ?? null : null
+  );
+
+  // Debounce the wizard pin position before reverse-geocoding, so dragging
+  // the map doesn't fire an address lookup on every frame.
+  useEffect(() => {
+    if (!draftCoords) return;
+    const t = setTimeout(() => setDebouncedCoords(draftCoords), 600);
+    return () => clearTimeout(t);
+  }, [draftCoords]);
+
+  const { address: wizardAddress, loading: wizardAddressLoading } = useReverseGeocode(
+    mode === "wizard" ? debouncedCoords?.lat ?? null : null,
+    mode === "wizard" ? debouncedCoords?.lng ?? null : null
+  );
+
+  const wizardPinMoved =
+    !!draftCoords &&
+    !!debouncedCoords &&
+    haversineMeters(draftCoords.lat, draftCoords.lng, debouncedCoords.lat, debouncedCoords.lng) > 15;
+
+  // ---- Helpers -----------------------------------------------------------
+  function canManagePlace(place: PlaceRow): boolean {
+    return myRole === "admin" || (place.createdBy != null && place.createdBy === currentUserId);
   }
 
-  function addedLabel(place: PlaceRow) {
+  function addedLabel(place: PlaceRow): string {
     let creator = "Circle member";
     if (place.createdBy && place.createdBy === currentUserId) {
       creator = "You";
@@ -178,238 +589,931 @@ export default function PlacesScreen() {
     return `Added by ${creator} · ${date}`;
   }
 
-  function cancelEdit() {
-    setEditingPlaceId(null);
-    setPlaceName("");
-    setRadiusMeters(150);
+  function whoIsHere(place: PlaceRow): string[] {
+    return renderableMembers
+      .filter(
+        (m: any) =>
+          m.status !== "offline" && isWithinRadius(m.lat, m.lng, place.lat, place.lng, place.radiusMeters)
+      )
+      .map((m: any) => (m.userId === currentUserId ? "You" : m.displayName || "Circle member"));
   }
 
-  function startEditPlace(place: PlaceRow) {
+  function wizardStartCoords(): Coords | null {
+    if (myCoords) return myCoords;
+    const self = currentUserId ? members[currentUserId] : undefined;
+    const selfCoords = validMemberCoords(self);
+    if (selfCoords) return selfCoords;
+    const firstMemberCoords = validMemberCoords(renderableMembers[0]);
+    if (firstMemberCoords) return firstMemberCoords;
+    const firstPlace = places[0];
+    if (firstPlace) return { lat: firstPlace.lat, lng: firstPlace.lng };
+    return null;
+  }
+
+  function selectPlace(place: PlaceRow) {
     setError(null);
-    setEditingPlaceId(place.id);
-    setPlaceName(place.name);
-    setRadiusMeters(place.radiusMeters);
-    setSelectedCoords({ lat: place.lat, lng: place.lng });
-    cameraRef.current?.flyTo({ center: [place.lng, place.lat], zoom: 15, duration: 600 });
+    setSelectedPlaceId(place.id);
+    setMode("detail");
+    flyToCoords(place.lat, place.lng, 15);
+  }
+
+  function goToList() {
+    setMode("list");
+    setSelectedPlaceId(null);
+    setError(null);
+  }
+
+  // ---- Wizard -------------------------------------------------------------
+  const isDirty =
+    mode === "wizard" &&
+    draftSnapshot(draftName, draftCoords, draftRadius) !== initialSnapshot;
+
+  function openAddWizard() {
+    const start = wizardStartCoords();
+    if (!start) {
+      Alert.alert(
+        "We couldn't find your location",
+        "Turn on location for SafeCordon, then try again. You can also open the main map first so your location loads."
+      );
+      return;
+    }
+    setError(null);
+    setEditingPlaceId(null);
+    setDraftName("");
+    setNameIsCustom(false);
+    setNameError(null);
+    setSelectedPreset(null);
+    setDraftRadius(150);
+    setDraftCoords(start);
+    setDebouncedCoords(start);
+    setWizardStep(1);
+    setInitialSnapshot(draftSnapshot("", start, 150));
+    setMode("wizard");
+    flyToCoords(start.lat, start.lng, 16);
+  }
+
+  function editPressHandler(place: PlaceRow) {
+    return () => {
+      setError(null);
+      setEditingPlaceId(place.id);
+      setDraftName(place.name);
+      setNameError(null);
+      setSelectedPreset(null);
+      setNameIsCustom(
+        !NAME_PRESETS.some(
+          (p) => p.label !== "Other" && p.label.toLowerCase() === place.name.trim().toLowerCase()
+        )
+      );
+      setDraftRadius(place.radiusMeters);
+      const coords = { lat: place.lat, lng: place.lng };
+      setDraftCoords(coords);
+      setDebouncedCoords(coords);
+      setWizardStep(1);
+      setInitialSnapshot(draftSnapshot(place.name, coords, place.radiusMeters));
+      setMode("wizard");
+      flyToCoords(place.lat, place.lng, 16);
+    };
+  }
+
+  function closeWizard() {
+    Keyboard.dismiss();
+    const wasEditingId = editingPlaceId;
+    setEditingPlaceId(null);
+    setDraftName("");
+    setNameIsCustom(false);
+    setNameError(null);
+    setSelectedPreset(null);
+    setDraftRadius(150);
+    setDraftCoords(null);
+    setDebouncedCoords(null);
+    setWizardStep(1);
+    setError(null);
+    setInitialSnapshot("");
+    if (wasEditingId) {
+      setSelectedPlaceId(wasEditingId);
+      setMode("detail");
+      const place = places.find((p) => p.id === wasEditingId);
+      if (place) flyToCoords(place.lat, place.lng, 15);
+    } else {
+      setMode("list");
+      const start = wizardStartCoords();
+      if (start) flyToCoords(start.lat, start.lng, 14);
+    }
+  }
+
+  function requestCancelWizard() {
+    if (!isDirty) {
+      closeWizard();
+      return;
+    }
+    Alert.alert(
+      editingPlaceId ? "Discard your changes?" : "Discard this place?",
+      editingPlaceId
+        ? "You changed something but didn't save. Throw those changes away?"
+        : "You started adding a place but didn't save it. Throw it away?",
+      [
+        { text: "Keep editing", style: "cancel" },
+        { text: "Discard", style: "destructive", onPress: closeWizard },
+      ]
+    );
+  }
+
+  function wizardBack() {
+    Keyboard.dismiss();
+    if (wizardStep === 2) setWizardStep(1);
+    else if (wizardStep === 3) setWizardStep(2);
+  }
+
+  function wizardNext() {
+    if (wizardStep === 1) {
+      if (draftCoords) setWizardStep(2);
+      return;
+    }
+    if (wizardStep === 2) {
+      if (!draftName.trim()) {
+        // Reveal the field (if a preset was never tapped) and explain how
+        // to continue instead of leaving a dead-looking disabled button.
+        setNameIsCustom(true);
+        setSelectedPreset("Other");
+        setNameError("Type a name first — or tap Home, School or Work above.");
+        return;
+      }
+      Keyboard.dismiss();
+      setNameError(null);
+      setWizardStep(3);
+    }
+  }
+
+  async function moveToMyLocation() {
+    if (findingYou) return;
+    // Immediate feedback: spinner + disabled button from the tap itself,
+    // before the permission dialog or any GPS wait.
+    setFindingYou(true);
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== "granted") {
+        Alert.alert(
+          "Location is turned off",
+          "Allow location for SafeCordon, or drag the map to place the pin instead."
+        );
+        return;
+      }
+      const pos = await Promise.race([
+        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("location timeout")), 10000)
+        ),
+      ]);
+      // The user may have left Step 1 while we waited — never yank the pin
+      // or camera from a later step with this late result.
+      if (modeRef.current !== "wizard" || wizardStepRef.current !== 1) return;
+      const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      setMyCoords(coords);
+      setDraftCoords(coords);
+      setDebouncedCoords(coords);
+      flyToCoords(coords.lat, coords.lng, 16);
+    } catch {
+      if (modeRef.current === "wizard" && wizardStepRef.current === 1) {
+        Alert.alert(
+          "Couldn't find you",
+          "We couldn't get your current location. Drag the map to place the pin, then try My location again."
+        );
+      }
+    } finally {
+      setFindingYou(false);
+    }
   }
 
   async function handleSavePlace() {
-    if (!placeName.trim() || !circleId) return;
-    if (!selectedCoords) {
-      setError("Tap the map or wait for your current location, then save the place.");
+    if (!draftName.trim() || !circleId) return;
+    if (!draftCoords) {
+      setError("Move the map so the pin is on the place, then save.");
       return;
     }
-    setLoading(true);
+    setSaving(true);
     setError(null);
-
     try {
+      let saved: PlaceRow;
       if (editingPlaceId) {
         const result = await updatePlace(
           editingPlaceId,
-          placeName.trim(),
-          selectedCoords.lat,
-          selectedCoords.lng,
-          radiusMeters
+          draftName.trim(),
+          draftCoords.lat,
+          draftCoords.lng,
+          draftRadius
         );
-        setPlaces((prev) => prev.map((p) => (p.id === result.id ? (result as PlaceRow) : p)));
-        setEditingPlaceId(null);
+        saved = toRow(result);
+        setPlaces((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
       } else {
         const result = await createPlace(
           circleId,
-          placeName.trim(),
-          selectedCoords.lat,
-          selectedCoords.lng,
-          radiusMeters
+          draftName.trim(),
+          draftCoords.lat,
+          draftCoords.lng,
+          draftRadius
         );
-        setPlaces((prev) => [...prev, result as PlaceRow]);
+        saved = toRow(result);
+        setPlaces((prev) => [...prev, saved]);
       }
-      setPlaceName("");
-      setRadiusMeters(150);
+      setEditingPlaceId(null);
+      setDraftName("");
+      setNameIsCustom(false);
+    setNameError(null);
+    setSelectedPreset(null);
+      setDraftRadius(150);
+      setDraftCoords(null);
+      setDebouncedCoords(null);
+      setWizardStep(1);
+      setInitialSnapshot("");
+      setSelectedPlaceId(saved.id);
+      setMode("detail");
+      flyToCoords(saved.lat, saved.lng, 15);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to save place.");
+      setError(e instanceof Error ? e.message : "Couldn't save this place. Please try again.");
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   }
 
   function handleDeletePlace(place: PlaceRow) {
-    Alert.alert(`Delete "${place.name}"?`, "Circle members will no longer get alerts for this place.", [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete",
-        style: "destructive",
-        onPress: async () => {
-          setError(null);
-          try {
-            await deletePlace(place.id);
-            setPlaces((prev) => prev.filter((p) => p.id !== place.id));
-            if (editingPlaceId === place.id) cancelEdit();
-          } catch (e) {
-            setError(e instanceof Error ? e.message : "Failed to delete place.");
-          }
+    Alert.alert(
+      `Remove "${place.name}"?`,
+      "Your circle will no longer get arrival or leaving alerts for this place. This can't be undone.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Remove place",
+          style: "destructive",
+          onPress: async () => {
+            setError(null);
+            try {
+              await deletePlace(place.id);
+              setPlaces((prev) => prev.filter((p) => p.id !== place.id));
+              setSelectedPlaceId(null);
+              setMode("list");
+            } catch (e) {
+              setError(e instanceof Error ? e.message : "Couldn't remove this place. Please try again.");
+            }
+          },
         },
-      },
-    ]);
+      ]
+    );
   }
+
+  // Hardware back: wizard steps back -> cancel, detail -> list, list -> exit.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (mode === "wizard") {
+        if (wizardStep > 1) {
+          wizardBack();
+        } else {
+          requestCancelWizard();
+        }
+        return true;
+      }
+      if (mode === "detail") {
+        goToList();
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, wizardStep, draftName, draftCoords, draftRadius, editingPlaceId]);
+
+  // ---- Map layers ---------------------------------------------------------
+  const visiblePlacesForCircles = places.filter(
+    (p) => !(mode === "wizard" && editingPlaceId === p.id)
+  );
+
+  const placeCircles = visiblePlacesForCircles.map((place) => {
+    const isSelected = mode === "detail" && selectedPlaceId === place.id;
+    const sourceId = `place-circle-${place.id}`;
+    return (
+      <GeoJSONSource
+        key={sourceId}
+        id={sourceId}
+        data={circlePolygon(place.lat, place.lng, place.radiusMeters)}
+      >
+        <Layer
+          type="fill"
+          id={`${sourceId}-fill`}
+          source={sourceId}
+          paint={{
+            "fill-color": GLASS_PURPLE,
+            "fill-opacity": isSelected ? 0.18 : 0.1,
+          }}
+        />
+        <Layer
+          type="line"
+          id={`${sourceId}-line`}
+          source={sourceId}
+          paint={{
+            "line-color": GLASS_PURPLE,
+            "line-width": isSelected ? 2 : 1.5,
+            "line-opacity": isSelected ? 0.7 : 0.45,
+          }}
+        />
+      </GeoJSONSource>
+    );
+  });
+
+  const draftCircle =
+    mode === "wizard" && draftCoords ? (
+      <AnimatedDraftCircle lat={draftCoords.lat} lng={draftCoords.lng} targetRadius={draftRadius} />
+    ) : null;
+
+  const memberMarkers =
+    mode === "wizard"
+      ? null
+      : renderableMembers.map((member: any) => (
+          <MemberPin
+            key={member.userId}
+            userId={member.userId}
+            lat={member.lat}
+            lng={member.lng}
+            initials={(member.displayName ?? member.userId ?? "?").charAt(0).toUpperCase()}
+            displayName={member.displayName ?? ""}
+            batteryLevel={member.batteryLevel ?? null}
+            isCharging={member.isCharging ?? false}
+            lastSeenAt={member.lastSeenAt ?? ""}
+          />
+        ));
+
+  const placeMarkers =
+    mode === "wizard"
+      ? null
+      : places.map((place) => {
+          const isSelected = mode === "detail" && selectedPlaceId === place.id;
+          const iconName = iconForKind(placeKindFromName(place.name)) as keyof typeof Ionicons.glyphMap;
+          return (
+            <Marker
+              key={`place-${place.id}`}
+              id={`place-${place.id}`}
+              lngLat={[place.lng, place.lat]}
+              anchor="bottom"
+              onPress={() => selectPlace(place)}
+            >
+              <View style={[styles.placePin, isSelected && styles.placePinSelected]}>
+                <Ionicons
+                  name={iconName}
+                  size={isSelected ? 20 : 17}
+                  color={isSelected ? "#FFFFFF" : GLASS_PURPLE}
+                />
+              </View>
+            </Marker>
+          );
+        });
+
+  const draftMarker =
+    mode === "wizard" && draftCoords ? (
+      <Marker id="draft-pin" lngLat={[draftCoords.lng, draftCoords.lat]} anchor="bottom">
+        <View style={styles.draftPinWrap} pointerEvents="none">
+          <View style={styles.draftPin}>
+            <Ionicons name="location" size={24} color="#FFFFFF" />
+          </View>
+          <View style={styles.draftPinTail} />
+        </View>
+      </Marker>
+    ) : null;
+
+  // ---- Panel pieces -------------------------------------------------------
+  const progressBars = (
+    <View style={styles.progressRow}>
+      {([1, 2, 3] as WizardStep[]).map((step) => (
+        <View
+          key={step}
+          style={[styles.progressBar, step <= wizardStep ? styles.progressBarActive : styles.progressBarIdle]}
+        />
+      ))}
+    </View>
+  );
+
+  const errorBanner = error ? (
+    <View style={styles.errorBanner}>
+      <Ionicons name="alert-circle-outline" size={16} color={GLASS_RED} style={styles.errorIcon} />
+      <Text style={styles.errorText}>{error}</Text>
+    </View>
+  ) : null;
+
+  function placeIconDisc(place: PlaceRow, large = false) {
+    const iconName = iconForKind(placeKindFromName(place.name)) as keyof typeof Ionicons.glyphMap;
+    return (
+      <View style={[styles.iconDisc, large && styles.iconDiscLarge]}>
+        <Ionicons name={iconName} size={large ? 24 : 20} color={GLASS_PURPLE} />
+      </View>
+    );
+  }
+
+  function renderListPanel() {
+    return (
+      <View style={[styles.panelInner, { paddingBottom: panelBottomPadding }]}>
+        <View style={styles.handle} />
+        <View style={styles.panelHeaderRow}>
+          <View style={styles.panelHeaderText}>
+            <Text style={styles.panelTitle}>Your places</Text>
+            <Text style={styles.panelSubtitle}>
+              {places.length > 0
+                ? "Tap a place to see it on the map"
+                : "Places tell your circle when family arrives or leaves"}
+            </Text>
+          </View>
+        </View>
+        {errorBanner}
+
+        {initialLoading ? (
+          <View style={styles.centerFill}>
+            <ActivityIndicator size="large" color={GLASS_PURPLE} />
+            <Text style={styles.centerFillText}>Loading your places…</Text>
+          </View>
+        ) : loadError && places.length === 0 ? (
+          <View style={styles.centerFill}>
+            <View style={styles.emptyIconDisc}>
+              <Ionicons name="alert-circle-outline" size={28} color={GLASS_RED} />
+            </View>
+            <Text style={styles.emptyTitle}>Could not load places</Text>
+            <Text style={styles.emptyBody}>{loadError}</Text>
+            <GlassButton
+              variant="secondary"
+              height={48}
+              radius={999}
+              onPress={() => {
+                setLoadError(null);
+                setInitialLoading(true);
+                void loadCircle();
+              }}
+            >
+              Try again
+            </GlassButton>
+          </View>
+        ) : places.length === 0 ? (
+          <View style={styles.centerFill}>
+            <View style={styles.emptyIconDisc}>
+              <Ionicons name="location-outline" size={30} color={GLASS_PURPLE} />
+            </View>
+            <Text style={styles.emptyTitle}>No places yet</Text>
+            <Text style={styles.emptyBody}>
+              Add Home or School so your family gets arrival alerts.
+            </Text>
+            <View style={styles.fullWidthBtn}>
+              <GlassButton variant="primary" icon="add" height={54} radius={999} onPress={openAddWizard}>
+                Add a place
+              </GlassButton>
+            </View>
+          </View>
+        ) : (
+          <>
+            <FlatList
+              data={places}
+              keyExtractor={(item) => item.id}
+              style={styles.placeList}
+              showsVerticalScrollIndicator={false}
+              ItemSeparatorComponent={() => <View style={styles.listGap} />}
+              renderItem={({ item }: { item: PlaceRow }) => (
+                <TouchableOpacity
+                  style={styles.placeRow}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel={`View ${item.name}`}
+                  onPress={() => selectPlace(item)}
+                >
+                  {placeIconDisc(item)}
+                  <View style={styles.placeRowText}>
+                    <Text style={styles.placeRowName} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    <Text style={styles.placeRowMeta}>{sizeLabel(item.radiusMeters)}</Text>
+                    <Text style={styles.placeRowAdded}>{addedLabel(item)}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+                </TouchableOpacity>
+              )}
+            />
+            <GlassButton variant="primary" icon="add" height={54} radius={999} onPress={openAddWizard}>
+              Add a place
+            </GlassButton>
+          </>
+        )}
+      </View>
+    );
+  }
+
+  function renderDetailPanel() {
+    if (!selectedPlace) return renderListPanel();
+    const place = selectedPlace;
+    const hereNames = whoIsHere(place);
+    const manageable = canManagePlace(place);
+    return (
+      <View style={[styles.panelInner, { paddingBottom: panelBottomPadding }]}>
+        <View style={styles.handle} />
+        <TouchableOpacity
+          style={styles.allPlacesRow}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Back to all places"
+          onPress={goToList}
+        >
+          <Ionicons name="arrow-back" size={16} color={GLASS_PURPLE} />
+          <Text style={styles.allPlacesText}>All places</Text>
+        </TouchableOpacity>
+
+        <View style={styles.detailHeaderRow}>
+          {placeIconDisc(place, true)}
+          <View style={styles.placeRowText}>
+            <Text style={styles.detailName} numberOfLines={1}>
+              {place.name}
+            </Text>
+            <Text style={styles.placeRowMeta}>{sizeLabel(place.radiusMeters)}</Text>
+            <Text style={styles.placeRowAdded}>{addedLabel(place)}</Text>
+          </View>
+        </View>
+
+        <View style={styles.infoBox}>
+          <Ionicons name="location-outline" size={20} color={GLASS_PURPLE} style={styles.infoIcon} />
+          <View style={styles.infoTextWrap}>
+            <Text style={styles.infoLabel}>This place is at</Text>
+            <Text style={styles.infoValue}>
+              {detailAddressLoading
+                ? "Finding address…"
+                : detailAddress ?? "Address is not available for this pin"}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.infoBox}>
+          <Ionicons name="people-outline" size={20} color={GLASS_PURPLE} style={styles.infoIcon} />
+          <View style={styles.infoTextWrap}>
+            <Text style={styles.infoLabel}>Here now</Text>
+            <Text style={styles.infoValue}>
+              {hereNames.length > 0 ? hereNames.join(", ") : "No one here right now"}
+            </Text>
+          </View>
+        </View>
+
+        {errorBanner}
+        <View style={styles.flexSpacer} />
+
+        {manageable ? (
+          <View style={styles.buttonRow}>
+            <GlassButton
+              variant="primary"
+              icon="pencil-outline"
+              height={52}
+              radius={999}
+              fullWidth={false}
+              style={styles.rowButton}
+              onPress={editPressHandler(place)}
+            >
+              Edit place
+            </GlassButton>
+            <GlassButton
+              variant="danger"
+              icon="trash-outline"
+              height={52}
+              radius={999}
+              fullWidth={false}
+              style={styles.rowButton}
+              onPress={() => handleDeletePlace(place)}
+            >
+              Remove
+            </GlassButton>
+          </View>
+        ) : (
+          <Text style={styles.viewOnlyText}>
+            Only the person who added this place, or a circle admin, can change it.
+          </Text>
+        )}
+      </View>
+    );
+  }
+
+  function renderWizardStep1() {
+    const findingAddress = wizardAddressLoading || wizardPinMoved;
+    return (
+      <>
+        <Text style={styles.wizardTitle}>Where is it?</Text>
+        <Text style={styles.wizardSubtitle}>
+          Drag the map until the big pin is exactly on the place — like your front door.
+        </Text>
+        <View style={styles.infoBox}>
+          <Ionicons name="location-outline" size={20} color={GLASS_PURPLE} style={styles.infoIcon} />
+          <View style={styles.infoTextWrap}>
+            <Text style={styles.infoLabel}>The pin is at</Text>
+            <Text style={styles.infoValue}>
+              {findingAddress
+                ? "Finding address…"
+                : wizardAddress ?? "Keep moving the pin until an address appears"}
+            </Text>
+          </View>
+          {findingAddress && <ActivityIndicator size="small" color={GLASS_PURPLE} />}
+        </View>
+        <Text style={styles.wizardTip}>Tip: spread two fingers on the map to zoom in for an exact pin.</Text>
+        <View style={styles.flexSpacer} />
+        <View style={styles.buttonRow}>
+          <SecondaryPillButton
+            icon="locate-outline"
+            label={findingYou ? "Finding you…" : "My location"}
+            loading={findingYou}
+            disabled={findingYou}
+            style={styles.rowButton}
+            onPress={() => void moveToMyLocation()}
+          />
+          <GlassButton
+            variant="primary"
+            height={54}
+            radius={999}
+            fullWidth={false}
+            style={styles.rowButtonWide}
+            disabled={!draftCoords}
+            onPress={wizardNext}
+          >
+            Next: Name it
+          </GlassButton>
+        </View>
+      </>
+    );
+  }
+
+  function renderWizardStep2() {
+    return (
+      <>
+        <Text style={styles.wizardTitle}>What is this place called?</Text>
+        <Text style={styles.wizardSubtitle}>Your circle will see this name on the map.</Text>
+        <ScrollView style={styles.stepScroll} showsVerticalScrollIndicator={false}>
+        <View style={styles.chipRow}>
+          {NAME_PRESETS.map((preset) => {
+            const isSelected = selectedPreset === preset.label;
+            return (
+              <TouchableOpacity
+                key={preset.label}
+                style={[styles.nameChip, isSelected && styles.nameChipSelected]}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel={`Name it ${preset.label}`}
+                accessibilityState={{ selected: isSelected }}
+                onPress={() => {
+                  setNameError(null);
+                  setSelectedPreset(preset.label);
+                  if (preset.label === "Other") {
+                    setNameIsCustom(true);
+                    // Fresh field when switching to Other; keep typed text
+                    // when Other is already selected.
+                    if (!nameIsCustom) setDraftName("");
+                  } else {
+                    setNameIsCustom(false);
+                    setDraftName(preset.label);
+                  }
+                }}
+              >
+                <Ionicons
+                  name={preset.icon}
+                  size={16}
+                  color={isSelected ? "#FFFFFF" : GLASS_PURPLE}
+                  style={styles.chipIcon}
+                />
+                <Text style={[styles.nameChipText, isSelected && styles.nameChipTextSelected]}>
+                  {preset.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+        {nameIsCustom && (
+          <Animated.View
+            entering={reduceMotionPanel ? undefined : SlideInDown.duration(200)}
+            exiting={reduceMotionPanel ? undefined : SlideOutUp.duration(150)}
+          >
+            <GlassTextField
+              label="Place name"
+              icon="location-outline"
+              placeholder="Type the place name…"
+              value={draftName}
+              onChangeText={(text) => {
+                setDraftName(text);
+                if (nameError) setNameError(null);
+              }}
+              autoCapitalize="words"
+              autoFocus
+              maxLength={50}
+              returnKeyType="done"
+              onSubmitEditing={wizardNext}
+              helper="Keep it short and clear — like Home or School."
+            />
+          </Animated.View>
+        )}
+        {nameError && <Text style={styles.fieldError}>{nameError}</Text>}
+        </ScrollView>
+        <View style={styles.buttonRow}>
+          <SecondaryPillButton label="Back" style={styles.rowButton} onPress={wizardBack} />
+          <GlassButton
+            variant="primary"
+            height={54}
+            radius={999}
+            fullWidth={false}
+            style={styles.rowButtonWide}
+            onPress={wizardNext}
+          >
+            Next: Size
+          </GlassButton>
+        </View>
+      </>
+    );
+  }
+
+  function renderWizardStep3() {
+    const showCustomCard =
+      !!editingPlace && !SIZE_OPTIONS.some((o) => o.radius === draftRadius);
+    const options = showCustomCard
+      ? [
+          ...SIZE_OPTIONS,
+          {
+            radius: draftRadius,
+            title: `Current size · ${draftRadius}m`,
+            subtitle: "Keep the size this place has now",
+          },
+        ]
+      : SIZE_OPTIONS;
+    return (
+      <>
+        <Text style={styles.wizardTitle}>How big is it?</Text>
+        <Text style={styles.wizardSubtitle}>
+          We alert your circle when family arrives or leaves.
+        </Text>
+        <ScrollView
+          style={styles.stepScroll}
+          contentContainerStyle={styles.sizeOptions}
+          showsVerticalScrollIndicator={false}
+        >
+          {options.map((option) => {
+            const isSelected = draftRadius === option.radius;
+            return (
+              <TouchableOpacity
+                key={`${option.title}-${option.radius}`}
+                style={[styles.sizeCard, isSelected && styles.sizeCardSelected]}
+                activeOpacity={0.75}
+                accessibilityRole="radio"
+                accessibilityLabel={`${option.title}, ${option.radius} metres`}
+                accessibilityState={{ selected: isSelected }}
+                onPress={() => setDraftRadius(option.radius)}
+              >
+                <View style={[styles.radioOuter, isSelected && styles.radioOuterSelected]}>
+                  {isSelected && <View style={styles.radioInner} />}
+                </View>
+                <View style={styles.sizeTextWrap}>
+                  <Text style={styles.sizeTitle}>{option.title}</Text>
+                  <Text style={styles.sizeSubtitle}>{option.subtitle}</Text>
+                </View>
+                <Text style={styles.sizeMeters}>{option.radius}m</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+        <View style={styles.buttonRow}>
+          <SecondaryPillButton label="Back" style={styles.rowButton} onPress={wizardBack} />
+          <GlassButton
+            variant="primary"
+            height={54}
+            radius={999}
+            fullWidth={false}
+            style={styles.rowButtonWide}
+            loading={saving}
+            disabled={saving || !draftName.trim() || !draftCoords || !circleId}
+            onPress={() => void handleSavePlace()}
+          >
+            {saving ? "Saving…" : editingPlaceId ? "Save changes" : "Save place"}
+          </GlassButton>
+        </View>
+      </>
+    );
+  }
+
+  function renderWizardPanel() {
+    return (
+      <View style={[styles.panelInner, { paddingBottom: panelBottomPadding }]}>
+        <View style={styles.handle} />
+        {progressBars}
+        <View style={styles.stepLabelRow}>
+          <Text style={styles.stepLabel}>
+            Step {wizardStep} of 3 · {wizardStep === 1 ? "Place it" : wizardStep === 2 ? "Name it" : "Size"}
+          </Text>
+        </View>
+        {errorBanner}
+        <StepSlideTransition step={wizardStep} reduceMotion={reduceMotionPanel}>
+          {(step) =>
+            step === 1 ? renderWizardStep1() : step === 2 ? renderWizardStep2() : renderWizardStep3()
+          }
+        </StepSlideTransition>
+      </View>
+    );
+  }
+
+  // ---- Header ---------------------------------------------------------------
+  const headerTitle = mode === "wizard" ? (editingPlaceId ? "Edit place" : "Add a place") : "Places";
+  const headerLeftIcon =
+    mode === "wizard" && wizardStep === 1 ? "close-outline" : "arrow-back";
+  const onHeaderLeftPress = () => {
+    if (mode === "wizard") {
+      if (wizardStep > 1) wizardBack();
+      else requestCancelWizard();
+    } else if (mode === "detail") {
+      goToList();
+    } else {
+      router.back();
+    }
+  };
 
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
-      <View style={styles.header}>
-        <Text style={styles.title}>Places</Text>
-        <GlassIconButton
-          icon="close-outline"
-          size={20}
-          tint={GLASS_INK}
-          wash="none"
-          buttonSize={40}
-          accessibilityLabel="Close"
-          onPress={() => router.back()}
-        />
-      </View>
 
       <Map
-        style={styles.map}
+        style={styles.mapFill}
         mapStyle={APP_CONFIG.mapStyleUrl}
         logo={false}
         attribution
-        onPress={(event: any) => {
-          const lngLat = event?.nativeEvent?.lngLat;
-          if (Array.isArray(lngLat) && lngLat.length >= 2) {
-            setSelectedCoords({ lng: lngLat[0], lat: lngLat[1] });
-          }
+        onRegionIsChanging={(event) => {
+          if (mode !== "wizard" || wizardStep !== 1) return;
+          const [lng, lat] = event.nativeEvent.center;
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+          setDraftCoords((prev) => {
+            if (prev && haversineMeters(prev.lat, prev.lng, lat, lng) < 4) return prev;
+            return { lat, lng };
+          });
         }}
       >
         <Camera ref={cameraRef} initialViewState={{ center: defaultCenter, zoom: 14 }} />
+        {placeCircles}
+        {draftCircle}
         {memberMarkers}
         {placeMarkers}
-        {selectedCoords && (
-          <Marker id="selected-place" lngLat={[selectedCoords.lng, selectedCoords.lat]} anchor="bottom">
-            <View style={styles.pin}>
-              <Text style={styles.pinText}>+</Text>
-            </View>
-          </Marker>
-        )}
+        {draftMarker}
       </Map>
 
-      <SolidSurface style={styles.card} washColor="#FFFFFF">
-        <View style={styles.cardInner}>
-          <GlassTextField
-            label="Place name"
-            icon="location-outline"
-            placeholder="Place name (e.g., Home)"
-            value={placeName}
-            onChangeText={setPlaceName}
-            autoCapitalize="words"
-            maxLength={50}
-            returnKeyType="done"
-            onSubmitEditing={handleSavePlace}
-            helper={selectedCoords ? "Tap the map to move the pin. This pin will be saved." : "Tap the map to choose this place."}
-          />
-          {selectedCoords && (
-            <Text style={styles.coordsText}>
-              {selectedCoords.lat.toFixed(5)}, {selectedCoords.lng.toFixed(5)}
-            </Text>
-          )}
-          <View style={styles.radiusRow}>
-            <Text style={styles.radiusLabel}>Radius</Text>
-            {RADIUS_OPTIONS.map((option) => (
-              <TouchableOpacity
-                key={option}
-                onPress={() => setRadiusMeters(option)}
-                style={[styles.radiusChip, radiusMeters === option && styles.radiusChipSelected]}
-                accessibilityLabel={`${option} metres radius`}
-              >
-                <Text
-                  style={[
-                    styles.radiusChipText,
-                    radiusMeters === option && styles.radiusChipTextSelected,
-                  ]}
-                >
-                  {option}m
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <GlassButton
-            variant="primary"
-            loading={loading}
-            disabled={loading || !placeName.trim() || !circleId || !selectedCoords}
-            onPress={handleSavePlace}
-            fullWidth
+      {/* Floating header — the only header on this screen */}
+      <View
+        style={[styles.headerRow, { top: insets.top + 8 }]}
+        pointerEvents="box-none"
+      >
+        <GlassIconButton
+          icon={headerLeftIcon as keyof typeof Ionicons.glyphMap}
+          size={22}
+          tint={GLASS_INK}
+          buttonSize={44}
+          accessibilityLabel={
+            mode === "wizard" && wizardStep === 1
+              ? "Cancel adding this place"
+              : mode === "wizard"
+                ? "Go back one step"
+                : mode === "detail"
+                  ? "Back to all places"
+                  : "Back"
+          }
+          onPress={onHeaderLeftPress}
+        />
+        <View style={styles.headerPill}>
+          <Ionicons name="location" size={16} color={GLASS_PURPLE} style={styles.headerPillIcon} />
+          <Text style={styles.headerPillText}>{headerTitle}</Text>
+        </View>
+        {mode === "wizard" ? (
+          <TouchableOpacity
+            style={styles.headerCancel}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel"
+            onPress={requestCancelWizard}
           >
-            {loading ? "Saving…" : editingPlaceId ? "Save Changes" : "Save Place"}
-          </GlassButton>
-          {editingPlaceId && (
-            <GlassButton variant="secondary" onPress={cancelEdit} fullWidth height={44}>
-              Cancel editing
-            </GlassButton>
-          )}
-        </View>
-      </SolidSurface>
-
-      {error && (
-        <View style={styles.errorBanner}>
-          <View style={styles.errorBannerIcon}>
-            <Ionicons name="alert-circle-outline" size={16} color={GLASS_RED} />
-          </View>
-          <Text style={styles.errorBannerText}>{error}</Text>
-        </View>
-      )}
-      {loadError && (
-        <View style={styles.errorNoticeWrap}>
-          <ErrorNotice
-            title="Couldn't load places"
-            message={loadError.message}
-            onRetry={() => {
-              setLoadError(null);
-              void loadCircle();
-            }}
-          />
-        </View>
-      )}
-
-      <Text style={styles.listTitle}>Saved Places</Text>
-      <FlatList
-        data={places}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }: { item: PlaceRow }) => (
-          <SolidSurface style={styles.placeRow} washColor="#FFFFFF">
-            <View style={styles.placeRowInner}>
-              <View style={styles.placeInfo}>
-                <Text style={styles.placeName}>{item.name}</Text>
-                <Text style={styles.placeRadius}>{item.radiusMeters}m radius</Text>
-                <Text style={styles.placeAdded}>{addedLabel(item)}</Text>
-              </View>
-              {canManagePlace(item) && (
-                <View style={styles.placeActions}>
-                  <GlassIconButton
-                    icon="pencil-outline"
-                    size={16}
-                    tint={GLASS_PURPLE}
-                    wash="none"
-                    buttonSize={36}
-                    accessibilityLabel={`Edit ${item.name}`}
-                    onPress={() => startEditPlace(item)}
-                  />
-                  <GlassIconButton
-                    icon="trash-outline"
-                    size={16}
-                    tint={GLASS_RED}
-                    wash="none"
-                    buttonSize={36}
-                    accessibilityLabel={`Delete ${item.name}`}
-                    onPress={() => handleDeletePlace(item)}
-                  />
-                </View>
-              )}
-            </View>
-          </SolidSurface>
+            <Text style={styles.headerCancelText}>Cancel</Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={styles.headerSpacer} />
         )}
-        ItemSeparatorComponent={() => <View style={styles.separator} />}
-      />
+      </View>
 
-      {loading && <Text style={styles.loading}>Saving...</Text>}
+      {/* Step-1 hint floating just above the panel, on the map */}
+      {mode === "wizard" && wizardStep === 1 && (
+        <View
+          style={[styles.hintWrap, { bottom: panelBottom + panelHeight + 12 }]}
+          pointerEvents="none"
+        >
+          <View style={styles.hintPill}>
+            <Ionicons name="move-outline" size={15} color={GLASS_PURPLE} style={styles.hintIcon} />
+            <Text style={styles.hintText}>Drag the map — the pin stays in the middle</Text>
+          </View>
+        </View>
+      )}
+
+      {/* Bottom panel: list / detail / wizard share this sheet. The wrapper
+          animates height/bottom so step changes and the keyboard lift glide
+          instead of snapping. */}
+      <Animated.View style={[styles.panelWrap, animatedPanelStyle]}>
+        <GlassSurface style={[styles.panelFill, glassSheet()]} washColor={GLASS_SHEET_WASH}>
+          {mode === "list"
+            ? renderListPanel()
+            : mode === "detail"
+              ? renderDetailPanel()
+              : renderWizardPanel()}
+        </GlassSurface>
+      </Animated.View>
     </View>
   );
 }
@@ -417,157 +1521,547 @@ export default function PlacesScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#fff",
+    backgroundColor: "#FFFFFF",
   },
-  header: {
+  mapFill: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+
+  // Header
+  headerRow: {
+    position: "absolute",
+    left: 16,
+    right: 16,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+  },
+  headerPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(255, 255, 255, 0.92)",
+    borderRadius: 999,
     paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 8,
-    backgroundColor: "#fff",
+    paddingVertical: 10,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    elevation: 5,
   },
-  title: {
-    fontSize: 18,
-    fontWeight: "600",
-    color: "#111",
-    textAlign: "center",
+  headerPillIcon: {
+    marginRight: 6,
   },
-  map: {
-    height: 200,
-    marginBottom: 16,
+  headerPillText: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: GLASS_INK,
   },
-  pin: {
+  headerSpacer: {
+    width: 44,
+    height: 44,
+  },
+  headerCancel: {
+    backgroundColor: "rgba(255, 255, 255, 0.92)",
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    height: 44,
     alignItems: "center",
     justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    elevation: 5,
   },
-  pinText: {
-    fontSize: 11,
-    fontWeight: "bold",
-    color: "#fff",
+  headerCancelText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: GLASS_RED,
+  },
+
+  // Map pins
+  placePin: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 2.5,
+    borderColor: GLASS_PURPLE,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 6,
+  },
+  placePinSelected: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: GLASS_PURPLE,
-    paddingHorizontal: 5,
-    paddingVertical: 3,
-    borderRadius: 10,
   },
-  card: {
-    marginHorizontal: 16,
+  draftPinWrap: {
+    alignItems: "center",
+  },
+  draftPin: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: GLASS_PURPLE,
+    borderWidth: 3,
+    borderColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  draftPinTail: {
+    width: 0,
+    height: 0,
+    marginTop: -3,
+    borderLeftWidth: 8,
+    borderRightWidth: 8,
+    borderTopWidth: 12,
+    borderLeftColor: "transparent",
+    borderRightColor: "transparent",
+    borderTopColor: GLASS_PURPLE,
+  },
+
+  // Step-1 hint on the map
+  hintWrap: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    alignItems: "center",
+  },
+  hintPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(255, 255, 255, 0.94)",
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.16,
+    shadowRadius: 8,
+    elevation: 5,
+  },
+  hintIcon: {
+    marginRight: 6,
+  },
+  hintText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_INK,
+  },
+
+  // Bottom panel
+  panelWrap: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+  },
+  panelFill: {
+    flex: 1,
+  },
+  panelInner: {
+    flex: 1,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 16,
+  },
+  handle: {
+    ...handleDot,
+    marginBottom: 14,
+  },
+  flexSpacer: {
+    flex: 1,
+  },
+  buttonRow: {
+    flexDirection: "row",
+    gap: 12,
+  },
+  rowButton: {
+    flex: 1,
+  },
+  rowButtonWide: {
+    flex: 1.35,
+  },
+  fullWidthBtn: {
+    width: "100%",
+    marginTop: 16,
+  },
+  secondaryPill: {
+    height: 54,
+    borderRadius: 999,
+    backgroundColor: "#EDEDF2",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 16,
+  },
+  secondaryPillText: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: GLASS_INK,
+  },
+  secondaryPillDisabled: {
+    opacity: 0.55,
+  },
+  secondaryPillIcon: {
+    marginRight: 6,
+  },
+
+  // List panel
+  panelHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     marginBottom: 12,
-    overflow: "hidden",
   },
-  cardInner: {
-    padding: 16,
+  panelHeaderText: {
+    flex: 1,
   },
-  coordsText: {
+  panelTitle: {
+    fontSize: 20,
+    fontWeight: "800",
+    color: GLASS_INK,
+    letterSpacing: -0.3,
+  },
+  panelSubtitle: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: GLASS_INK_MUTED,
+    marginTop: 2,
+  },
+  placeList: {
+    flex: 1,
+    marginBottom: 12,
+  },
+  listGap: {
+    height: 10,
+  },
+  placeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(255, 255, 255, 0.95)",
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  placeRowText: {
+    flex: 1,
+  },
+  placeRowName: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: GLASS_INK,
+  },
+  placeRowMeta: {
+    fontSize: 13,
+    color: GLASS_PURPLE,
+    fontWeight: "600",
+    marginTop: 1,
+  },
+  placeRowAdded: {
     fontSize: 12,
     color: GLASS_INK_MUTED,
+    marginTop: 1,
+  },
+  iconDisc: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "rgba(124, 58, 237, 0.12)",
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 12,
+  },
+  iconDiscLarge: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+  },
+  centerFill: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+  },
+  centerFillText: {
+    fontSize: 14,
+    color: GLASS_INK_MUTED,
+  },
+  emptyIconDisc: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: "rgba(124, 58, 237, 0.12)",
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 4,
+  },
+  emptyTitle: {
+    fontSize: 18,
+    fontWeight: "800",
+    color: GLASS_INK,
+  },
+  emptyBody: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: GLASS_INK_MUTED,
+    textAlign: "center",
+  },
+
+  // Detail panel
+  allPlacesRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    paddingVertical: 4,
+    marginBottom: 8,
+    gap: 4,
+  },
+  allPlacesText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: GLASS_PURPLE,
+  },
+  detailHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 14,
+  },
+  detailName: {
+    fontSize: 20,
+    fontWeight: "800",
+    color: GLASS_INK,
+    letterSpacing: -0.3,
+  },
+  infoBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(255, 255, 255, 0.95)",
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginBottom: 10,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  infoIcon: {
+    marginRight: 10,
+  },
+  infoTextWrap: {
+    flex: 1,
+  },
+  infoLabel: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+  },
+  infoValue: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: GLASS_INK,
+    marginTop: 1,
+  },
+  viewOnlyText: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: GLASS_INK_MUTED,
+    textAlign: "center",
+    paddingHorizontal: 8,
+  },
+
+  // Wizard
+  progressRow: {
+    flexDirection: "row",
+    gap: 6,
     marginBottom: 8,
   },
+  progressBar: {
+    flex: 1,
+    height: 4,
+    borderRadius: 2,
+  },
+  progressBarActive: {
+    backgroundColor: GLASS_PURPLE,
+  },
+  progressBarIdle: {
+    backgroundColor: "rgba(124, 58, 237, 0.18)",
+  },
+  stepLabelRow: {
+    marginBottom: 10,
+  },
+  stepLabel: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: GLASS_PURPLE,
+    letterSpacing: 0.4,
+    textTransform: "uppercase",
+  },
+  wizardTitle: {
+    fontSize: 22,
+    fontWeight: "800",
+    color: GLASS_INK,
+    letterSpacing: -0.3,
+  },
+  wizardSubtitle: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: GLASS_INK_MUTED,
+    marginTop: 4,
+    marginBottom: 14,
+  },
+  wizardTip: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: GLASS_INK_MUTED,
+  },
+  chipRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 16,
+  },
+  nameChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    flexBasis: "48%",
+    flexGrow: 1,
+    height: 48,
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    backgroundColor: "rgba(255, 255, 255, 0.95)",
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  nameChipSelected: {
+    backgroundColor: GLASS_PURPLE,
+  },
+  chipIcon: {
+    marginRight: 6,
+  },
+  nameChipText: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: GLASS_INK,
+  },
+  nameChipTextSelected: {
+    color: "#FFFFFF",
+  },
+  fieldError: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: "600",
+    color: GLASS_RED,
+    marginTop: 8,
+  },
+  stepScroll: {
+    flex: 1,
+    marginBottom: 12,
+  },
+  stepAnimWrap: {
+    flex: 1,
+  },
+
+  sizeOptions: {
+    gap: 8,
+  },
+  sizeCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: "rgba(26, 26, 30, 0.10)",
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  sizeCardSelected: {
+    borderColor: GLASS_PURPLE,
+    backgroundColor: "#EFE9FD",
+  },
+  radioOuter: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: "rgba(26, 26, 30, 0.25)",
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 12,
+  },
+  radioOuterSelected: {
+    borderColor: GLASS_PURPLE,
+  },
+  radioInner: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: GLASS_PURPLE,
+  },
+  sizeTextWrap: {
+    flex: 1,
+  },
+  sizeTitle: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: GLASS_INK,
+  },
+  sizeSubtitle: {
+    fontSize: 13,
+    color: GLASS_INK_MUTED,
+    marginTop: 1,
+  },
+  sizeMeters: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: GLASS_PURPLE,
+  },
+
+  // Errors
   errorBanner: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "rgba(239, 68, 68, 0.08)",
-    borderRadius: GLASS_RADIUS_MD,
-    padding: 12,
-    marginHorizontal: 16,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     marginBottom: 12,
-    width: "100%",
   },
-  errorBannerIcon: {
+  errorIcon: {
     marginRight: 8,
   },
-  errorBannerText: {
+  errorText: {
+    flex: 1,
     fontSize: 13,
+    lineHeight: 18,
     color: GLASS_RED,
     fontWeight: "600",
-    flex: 1,
-    lineHeight: 18,
-  },
-  errorNoticeWrap: {
-    marginHorizontal: 16,
-    marginVertical: 12,
-    height: 220,
-  },
-  listTitle: {
-    paddingHorizontal: 16,
-    fontSize: 16,
-    fontWeight: "600",
-    color: GLASS_INK,
-    marginTop: 8,
-  },
-  placeRow: {
-    marginHorizontal: 16,
-    marginBottom: 8,
-    overflow: "hidden",
-  },
-  placeRowInner: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    padding: 12,
-  },
-  placeName: {
-    fontSize: 16,
-    fontWeight: "500",
-    color: GLASS_INK,
-  },
-  placeRadius: {
-    fontSize: 14,
-    color: GLASS_INK_MUTED,
-  },
-  radiusRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  radiusLabel: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: GLASS_INK_MUTED,
-    marginRight: 2,
-  },
-  radiusChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: "rgba(26, 26, 30, 0.18)",
-    backgroundColor: "#FFFFFF",
-  },
-  radiusChipSelected: {
-    backgroundColor: GLASS_PURPLE,
-    borderColor: GLASS_PURPLE,
-  },
-  radiusChipText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: GLASS_INK,
-  },
-  radiusChipTextSelected: {
-    color: "#FFFFFF",
-  },
-  placeInfo: {
-    flex: 1,
-  },
-  placeAdded: {
-    fontSize: 12,
-    color: GLASS_INK_MUTED,
-    marginTop: 2,
-  },
-  placeActions: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  separator: {
-    height: 1,
-    backgroundColor: "#f2f2f2",
-    marginHorizontal: 16,
-  },
-  loading: {
-    padding: 16,
-    color: GLASS_INK_MUTED,
-    fontSize: 14,
-    textAlign: "center",
   },
 });

@@ -84,7 +84,7 @@ export function CircleMenu({
           {memberCount != null ? (
             <Text style={styles.pillSub}>{memberCount} members</Text>
           ) : (
-            <Text style={styles.pillSub}>{circleId ? circleId.slice(0, 8) : "—"}</Text>
+            <Text style={styles.pillSub}>{circleId ? circleId.slice(0, 8) : ","}</Text>
           )}
           <Ionicons name="chevron-down" size={16} color={GLASS_INK_MUTED} />
         </GlassPill>

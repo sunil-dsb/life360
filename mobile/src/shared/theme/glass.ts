@@ -19,6 +19,7 @@ export const GLASS_INK_ON_PURPLE = "#FFFFFF";
 
 export const GLASS_BACKGROUND = "rgba(255, 255, 255, 0.48)";
 export const GLASS_BACKGROUND_DARK = "rgba(10, 8, 24, 0.48)";
+export const SCREEN_BACKGROUND = "#EFEEF4";
 export const GLASS_BUTTON_WASH = "rgba(255, 255, 255, 0.88)";
 export const GLASS_BUTTON_WASH_PURPLE = "rgba(124, 58, 237, 0.88)";
 export const GLASS_CARD_WASH = "rgba(255, 255, 255, 0.80)";

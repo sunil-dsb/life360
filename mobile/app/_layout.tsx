@@ -8,6 +8,7 @@ import BootSplash from "@/features/auth/components/BootSplash";
 import { ConnectionBanner } from "@/shared/components/ConnectionBanner";
 import { useConnectionMonitor } from "@/shared/hooks/useConnectionMonitor";
 import { useAuthStore } from "@/features/auth/store/authStore";
+import { useInviteStore } from "@/features/circles/store/inviteStore";
 
 // Register background location task at app level so defineTask executes
 import "@/features/locations/tasks/backgroundLocation";
@@ -39,6 +40,11 @@ export default function RootLayout() {
     void bootstrap();
   }, [bootstrap]);
 
+  // Restore any invite token captured before sign-in (see inviteStore).
+  useEffect(() => {
+    void useInviteStore.getState().hydrate();
+  }, []);
+
   // Release the native splash only once BootSplash is visible underneath it,
   // so the handoff is purple → purple with no gap.
   useEffect(() => {
@@ -69,6 +75,18 @@ export default function RootLayout() {
           <Stack.Screen
             name="circle-settings"
             options={{ headerTitle: "Circle Settings" }}
+          />
+          <Stack.Screen
+            name="join-circle"
+            options={{ headerTitle: "Join a Circle" }}
+          />
+          <Stack.Screen
+            name="join/[token]"
+            options={{ headerTitle: "Join a Circle" }}
+          />
+          <Stack.Screen
+            name="scan-qr"
+            options={{ headerShown: false }}
           />
         </Stack>
         {showBoot && (

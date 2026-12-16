@@ -2,9 +2,19 @@ const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || "";
 const SUPABASE_PUBLISHABLE_KEY =
   process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
 
+/**
+ * Public base URL for invite links. Defaults to the Supabase Edge Function
+ * that serves the landing page (supabase/functions/invite). Override with
+ * EXPO_PUBLIC_INVITE_BASE_URL when a branded domain is available.
+ */
+const INVITE_BASE_URL =
+  process.env.EXPO_PUBLIC_INVITE_BASE_URL ||
+  (SUPABASE_URL ? `${SUPABASE_URL.replace(/\/+$/, "")}/functions/v1/invite` : "");
+
 export const APP_CONFIG = {
   supabaseUrl: SUPABASE_URL,
   supabasePublishableKey: SUPABASE_PUBLISHABLE_KEY,
+  inviteBaseUrl: INVITE_BASE_URL,
   googleAuthWebClientId: process.env.EXPO_PUBLIC_GOOGLE_AUTH_WEB_CLIENT_ID || "",
   maxOfflineQueueSize: 200,
   backgroundLocationDistanceInterval: 0, // meters , time-based, live feel

@@ -14,13 +14,21 @@ type SolidSurfaceProps = ViewProps & {
   children: React.ReactNode;
   washColor?: string;
   style?: ViewProps["style"];
+  /** Remove elevation/shadow so the card reads off a dimmer background. */
+  shadowless?: boolean;
 };
 
-export function SolidSurface({ children, washColor, style, ...props }: SolidSurfaceProps) {
+export function SolidSurface({
+  children,
+  washColor,
+  style,
+  shadowless,
+  ...props
+}: SolidSurfaceProps) {
   return (
     <View
       style={[
-        styles.card,
+        shadowless ? styles.cardShadowless : styles.card,
         { backgroundColor: washColor ?? undefined },
         ...(style ? [style] : []),
       ]}
@@ -37,5 +45,14 @@ const styles = StyleSheet.create({
   card: {
     ...glassCard(),
     overflow: "hidden",
+  },
+  cardShadowless: {
+    ...glassCard(),
+    overflow: "hidden",
+    elevation: 0,
+    shadowColor: "transparent",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0,
+    shadowRadius: 0,
   },
 });

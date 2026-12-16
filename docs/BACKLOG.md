@@ -1,6 +1,6 @@
 # SafeCordon , Backlog & Decisions
 
-Last updated: 2026-12-15
+Last updated: 2026-12-16
 
 Everything not yet built, grouped by phase. Check items off as they ship.
 
@@ -52,6 +52,15 @@ Everything not yet built, grouped by phase. Check items off as they ship.
 - [ ] Supabase Free tier pauses after inactivity , upgrade plan or add keep-alive before real users
 - [ ] Commit checkpoint: the Supabase migration + SafeCordon rename + Google Sign-In + geofence/retention/places work is still uncommitted
 
+## Phase F , Circle invites (code + link + QR) [built, needs deploy]
+
+- [x] `circle_invites`: one active 7-day invite per circle; code, link token, and QR resolve to the same row (`supabase/migrations/0004_circle_invites.sql`). Existing circles are backfilled with their legacy code + a fresh 7-day expiry; new circles auto-create an invite via trigger.
+- [x] Admins can generate/revoke invites (revoking kills code + link + QR instantly); any member can share the active invite. Legacy permanent-code join now only accepts active invite codes.
+- [x] Public landing page Edge Function (`supabase/functions/invite`) at `/functions/v1/invite/<token>` → "Open in SafeCordon" (`safecordon://join/<token>`).
+- [x] Mobile: invite sheet (QR display, share link, copy code/link), join-by-code/link screens, in-app QR scanner (`expo-camera`), deep links resume after sign-in/name via a persisted pending token.
+- [ ] Deploy: run migration 0004 in the SQL Editor, then `supabase functions deploy invite --no-verify-jwt` (optional secret `PLAY_STORE_URL` for an app-store link on the landing page)
+- [ ] Rebuild the dev app (new native module: `expo-camera`) and test: share link cold/warm, scan QR signed-out and signed-in, expired/revoked invite, join by code from onboarding and from the map menu
+
 ## Decisions log
 
 - **App identity:** SafeCordon, package `com.safecordon.app`, scheme `safecordon`. No EAS (local builds only).
@@ -60,6 +69,7 @@ Everything not yet built, grouped by phase. Check items off as they ship.
 - **History retention:** 30 days (mobile history UI reads 24–48h today). Daily pg_cron batch delete of 5,000-row chunks. Retune by changing the day count only.
 - **Places permissions:** Creator or circle admin can edit/delete; other members view-only. Enforced in `update_place`/`delete_place` RPCs (`supabase/migrations/0003_places_rpc.sql`).
 - **Sharing pause:** Local flag; pauses stop the background task entirely and drop that user’s queued points. No server schema change.
+- **Circle invites:** One active 7-day revocable invite per circle (`circle_invites`). The manual code, the Supabase-hosted link (`/functions/v1/invite/<token>`), and the QR all resolve to it, so revoke/expiry disables every path at once. Admins mint/revokes; any member may share. Links opened before sign-in park a pending token locally and resume at a "Join _Circle_?" confirmation after sign-in + display name. Invite base URL overridable via `EXPO_PUBLIC_INVITE_BASE_URL`.
 
 ## Supabase SQL , run order
 
@@ -68,3 +78,4 @@ Run in Dashboard → SQL Editor, in order, then verify with the queries in each 
 1. `supabase/migrations/0001_geofence_engine.sql`
 2. `supabase/migrations/0002_history_retention.sql`
 3. `supabase/migrations/0003_places_rpc.sql`
+4. `supabase/migrations/0004_circle_invites.sql`, then `supabase functions deploy invite --no-verify-jwt`

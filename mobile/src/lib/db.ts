@@ -135,6 +135,32 @@ export async function setLocationConfigVersion(version: number) {
   );
 }
 
+/**
+ * Pending circle-invite token. Set when someone opens an invite link/QR before
+ * finishing sign-in (or naming), so onboarding can resume the join afterwards.
+ * Stored in local_identity like the other per-device flags.
+ */
+export async function getPendingInviteToken(): Promise<string | null> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["pendingInviteToken"]
+  );
+  return result.length > 0 ? result[0].value : null;
+}
+
+export async function setPendingInviteToken(token: string | null) {
+  const database = await getDatabase();
+  if (!token) {
+    await database.runAsync("DELETE FROM local_identity WHERE key = ?", ["pendingInviteToken"]);
+    return;
+  }
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["pendingInviteToken", token]
+  );
+}
+
 export async function getSharingPaused(): Promise<boolean> {
   const database = await getDatabase();
   const result = await database.getAllAsync<{ value: string }>(

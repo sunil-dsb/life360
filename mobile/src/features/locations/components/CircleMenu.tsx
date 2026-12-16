@@ -6,6 +6,11 @@ import { GlassPill } from "@/shared/components/GlassPill";
 import { GlassSurface } from "@/shared/components/GlassSurface";
 import { glassSurface, GLASS_PURPLE, GLASS_INK_MUTED } from "@/shared/theme/glass";
 import { getMyCircles } from "@/features/circles/services/circles";
+import {
+  buildInviteUrl,
+  getCircleInvite,
+  inviteStatus,
+} from "@/features/circles/services/invites";
 
 type CircleMenuProps = ViewProps & {
   open: boolean;
@@ -16,6 +21,7 @@ type CircleMenuProps = ViewProps & {
   memberCount?: number;
   onCircleChange: (circleId: string, circleName: string) => void;
   onSettings: () => void;
+  onJoinCircle?: () => void;
 };
 
 export function CircleMenu({
@@ -27,6 +33,7 @@ export function CircleMenu({
   memberCount,
   onCircleChange,
   onSettings,
+  onJoinCircle,
   ...props
 }: CircleMenuProps) {
   const [circles, setCircles] = useState<{ id: string; name: string; inviteCode: string }[]>([]);
@@ -57,16 +64,26 @@ export function CircleMenu({
   );
 
   const handleShare = useCallback(async () => {
-    const code = inviteCode || "";
+    let message = inviteCode
+      ? `Use invite code ${inviteCode} to join my circle on SafeCordon.`
+      : `Join my circle on SafeCordon${circleName ? ` "${circleName}"` : ""}.`;
     try {
+      // Prefer the shareable link (works even before the app is installed);
+      // fall back to the plain code when no active invite can be loaded.
+      if (circleId) {
+        const invite = await getCircleInvite(circleId).catch(() => null);
+        if (invite && inviteStatus(invite) === "active") {
+          message = `Join my SafeCordon circle${circleName ? ` "${circleName}"` : ""}: ${buildInviteUrl(invite.token)}\nOr open SafeCordon and enter code ${invite.code}.`;
+        }
+      }
       await Share.share({
         title: "Join my circle",
-        message: `Use invite code ${code} to join my circle.`,
+        message,
       });
     } catch {
       // sharing cancelled or unavailable
     }
-  }, [inviteCode]);
+  }, [inviteCode, circleId, circleName]);
 
   const handleAnchorLayout = useCallback((e: any) => {
     setAnchorY(e.nativeEvent.layout.y + e.nativeEvent.layout.height);
@@ -98,8 +115,21 @@ export function CircleMenu({
               onPress={handleShare}
             >
               <Ionicons name="share-social-outline" size={16} color={GLASS_PURPLE} style={styles.menuIcon} />
-              <Text style={styles.menuItemText}>Share Invite Code</Text>
+              <Text style={styles.menuItemText}>Share Invite Link</Text>
             </TouchableOpacity>
+            {onJoinCircle && (
+              <TouchableOpacity
+                style={styles.menuItem}
+                activeOpacity={0.7}
+                onPress={() => {
+                  onOpenChange(false);
+                  onJoinCircle();
+                }}
+              >
+                <Ionicons name="person-add-outline" size={16} color={GLASS_PURPLE} style={styles.menuIcon} />
+                <Text style={styles.menuItemText}>Join a Circle</Text>
+              </TouchableOpacity>
+            )}
             {circles.map((c) => (
               <TouchableOpacity
                 key={c.id}

@@ -279,7 +279,7 @@ function AnimatedDraftCircle(props: { lat: number; lng: number; targetRadius: nu
  * slides a full 65% of the screen width out to the side opposite the
  * direction of travel while fading, then the incoming step slides in from
  * the opposite side. (Reanimated's FadeInRight/FadeOutLeft presets only
- * travel 25px, so they read as a plain fade — this manual version is a
+ * travel 25px, so they read as a plain fade. This manual version is a
  * real slide.) Direction is derived from the step numbers, so rapid
  * Next/Back taps retarget smoothly from the current position. With
  * reduce-motion on, steps swap instantly.
@@ -494,7 +494,7 @@ export default function PlacesScreen() {
     return () => clearTimeout(t);
   }, [loadCircle]);
 
-  // My current GPS position (best effort) — used as the wizard starting
+  // My current GPS position (best effort). Used as the wizard starting
   // point and for the one-time initial camera flight.
   useEffect(() => {
     let cancelled = false;
@@ -735,7 +735,7 @@ export default function PlacesScreen() {
         // to continue instead of leaving a dead-looking disabled button.
         setNameIsCustom(true);
         setSelectedPreset("Other");
-        setNameError("Type a name first — or tap Home, School or Work above.");
+        setNameError("Type a name first, or tap Home, School or Work above.");
         return;
       }
       Keyboard.dismiss();
@@ -764,7 +764,7 @@ export default function PlacesScreen() {
           setTimeout(() => reject(new Error("location timeout")), 10000)
         ),
       ]);
-      // The user may have left Step 1 while we waited — never yank the pin
+      // The user may have left Step 1 while we waited. Never yank the pin
       // or camera from a later step with this late result.
       if (modeRef.current !== "wizard" || wizardStepRef.current !== 1) return;
       const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
@@ -1193,7 +1193,7 @@ export default function PlacesScreen() {
       <>
         <Text style={styles.wizardTitle}>Where is it?</Text>
         <Text style={styles.wizardSubtitle}>
-          Drag the map until the big pin is exactly on the place — like your front door.
+          Drag the map until the big pin is exactly on the place, like your front door.
         </Text>
         <View style={styles.infoBox}>
           <Ionicons name="location-outline" size={20} color={GLASS_PURPLE} style={styles.infoIcon} />
@@ -1297,7 +1297,7 @@ export default function PlacesScreen() {
               maxLength={50}
               returnKeyType="done"
               onSubmitEditing={wizardNext}
-              helper="Keep it short and clear — like Home or School."
+              helper="Keep it short and clear. Like Home or School."
             />
           </Animated.View>
         )}
@@ -1449,7 +1449,7 @@ export default function PlacesScreen() {
         {draftMarker}
       </Map>
 
-      {/* Floating header — the only header on this screen */}
+      {/* Floating header. The only header on this screen. */}
       <View
         style={[styles.headerRow, { top: insets.top + 8 }]}
         pointerEvents="box-none"
@@ -1497,7 +1497,7 @@ export default function PlacesScreen() {
         >
           <View style={styles.hintPill}>
             <Ionicons name="move-outline" size={15} color={GLASS_PURPLE} style={styles.hintIcon} />
-            <Text style={styles.hintText}>Drag the map — the pin stays in the middle</Text>
+            <Text style={styles.hintText}>Drag the map. The pin stays in the middle.</Text>
           </View>
         </View>
       )}

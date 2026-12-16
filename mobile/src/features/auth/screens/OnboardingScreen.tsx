@@ -22,6 +22,7 @@ import {
   updateDisplayName,
 } from "../services/auth";
 import { useAuthStore } from "../store/authStore";
+import { useInviteStore } from "@/features/circles/store/inviteStore";
 
 import { GlassButton, GlassTextField } from "@/shared/components";
 import {
@@ -45,6 +46,8 @@ export default function OnboardingScreen() {
   const storedDisplayName = useAuthStore((s) => s.displayName);
   const setStoredDisplayName = useAuthStore((s) => s.setDisplayName);
   const setActiveCircleId = useAuthStore((s) => s.setActiveCircleId);
+  const pendingInviteToken = useInviteStore((s) => s.pendingToken);
+  const inviteRedirectHandledRef = useRef(false);
 
   const [step, setStep] = useState<Step>(userId ? "name" : "login");
   const [displayName, setDisplayNameText] = useState("");
@@ -79,7 +82,10 @@ export default function OnboardingScreen() {
   useEffect(() => {
     if (!userId || step !== "login") return;
     const t = setTimeout(() => {
-      if (storedDisplayName) {
+      if (pendingInviteToken && storedDisplayName) {
+        inviteRedirectHandledRef.current = true;
+        router.replace(`/join/${pendingInviteToken}`);
+      } else if (storedDisplayName) {
         setStep("create-circle");
       } else {
         setStep("name");
@@ -87,7 +93,17 @@ export default function OnboardingScreen() {
     }, 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId, storedDisplayName]);
+  }, [userId, storedDisplayName, pendingInviteToken]);
+
+  // Invite link opened before sign-in: once signed in with a name, resume the
+  // join on the confirm screen instead of asking to create a circle.
+  useEffect(() => {
+    if (inviteRedirectHandledRef.current) return;
+    if (pendingInviteToken && userId && storedDisplayName) {
+      inviteRedirectHandledRef.current = true;
+      router.replace(`/join/${pendingInviteToken}`);
+    }
+  }, [pendingInviteToken, userId, storedDisplayName, router]);
 
   async function handleGoogleSignIn() {
     setLoading(true);
@@ -119,7 +135,13 @@ export default function OnboardingScreen() {
     try {
       await updateDisplayName(displayName.trim());
       setStoredDisplayName(displayName.trim());
-      setStep("create-circle");
+      if (pendingInviteToken) {
+        // They arrived via an invite link: resume the join now they're named.
+        inviteRedirectHandledRef.current = true;
+        router.replace(`/join/${pendingInviteToken}`);
+      } else {
+        setStep("create-circle");
+      }
     } catch (err: any) {
       setError(err?.message || "Could not save your name. Try again.");
     } finally {
@@ -355,7 +377,7 @@ export default function OnboardingScreen() {
                       maxLength={8}
                       returnKeyType="done"
                       onSubmitEditing={handleJoinCircle}
-                      helper="Ask a circle admin for their 8-character invite code."
+                      helper="Ask a circle admin for their invite code, or scan their QR code."
                     />
                     <GlassButton
                       variant="primary"
@@ -366,6 +388,17 @@ export default function OnboardingScreen() {
                       radius={999}
                     >
                       {loading ? "Joining…" : "Join circle"}
+                    </GlassButton>
+                    <GlassButton
+                      variant="secondary"
+                      icon="scan-outline"
+                      disabled={loading}
+                      onPress={() => router.push("/scan-qr")}
+                      height={52}
+                      radius={999}
+                      accessibilityLabel="Scan invite QR code"
+                    >
+                      Scan QR code instead
                     </GlassButton>
                   </>
                 ) : (

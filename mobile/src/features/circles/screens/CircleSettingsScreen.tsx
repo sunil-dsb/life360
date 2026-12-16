@@ -2,6 +2,7 @@ import { useRouter } from "expo-router";
 import { useState, useEffect, useCallback } from "react";
 import {
   ActivityIndicator,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -11,12 +12,11 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import QRCode from "react-native-qrcode-svg";
 import * as Clipboard from "expo-clipboard";
 
 import {
   GlassDialog,
-  GlassPill,
-  GlassSheet,
   SolidSurface,
   GlassTextField,
   GlassButton,
@@ -29,6 +29,7 @@ import {
   GLASS_RED,
   GLASS_DIVIDER,
   GLASS_RADIUS_MD,
+  SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
 import {
   getCircle,
@@ -37,6 +38,14 @@ import {
   removeMember,
   leaveCircle,
 } from "@/features/circles/services/circles";
+import {
+  buildInviteUrl,
+  createCircleInvite,
+  getCircleInvite,
+  inviteStatus,
+  revokeCircleInvite,
+  type CircleInvite,
+} from "@/features/circles/services/invites";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { signOutUser } from "@/features/auth/services/auth";
 import { applySharingPaused } from "@/features/locations/services/sharing";
@@ -86,7 +95,7 @@ function MemberRow({
     item.role === "admin" ? "#0B5FFF" : GLASS_PURPLE;
 
   return (
-    <SolidSurface style={styles.cardMember} washColor="#FFFFFF">
+    <SolidSurface style={styles.cardMember} washColor="#FFFFFF" shadowless>
       <View style={styles.memberRowInner}>
         <View style={styles.avatarWrap}>
           <View style={styles.avatarRing}>
@@ -181,7 +190,11 @@ export default function CircleSettingsScreen() {
   const [circle, setCircle] = useState<CircleData | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
-  const [memberModalVisible, setMemberModalVisible] = useState(false);
+  const [invite, setInvite] = useState<CircleInvite | null>(null);
+  const [copiedLink, setCopiedLink] = useState<"link" | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const setActiveCircleId = useAuthStore((s) => s.setActiveCircleId);
@@ -229,6 +242,12 @@ export default function CircleSettingsScreen() {
       setCircle(data);
       setMyRole((data.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
       setNameDraft(data.name);
+      // Best effort: the invite drives the code/expiry display and the sheet.
+      try {
+        setInvite(await getCircleInvite(data.id));
+      } catch {
+        setInvite(null);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load circle settings.");
     } finally {
@@ -288,10 +307,13 @@ export default function CircleSettingsScreen() {
     });
   };
 
+  const activeInviteCode =
+    invite && inviteStatus(invite) === "active" ? invite.code : null;
+
   const handleCopyInvite = async () => {
-    if (!circle?.inviteCode) return;
+    if (!activeInviteCode) return;
     try {
-      await Clipboard.setStringAsync(circle.inviteCode);
+      await Clipboard.setStringAsync(activeInviteCode);
     } catch {
       // clipboard write failed silently
     }
@@ -302,13 +324,29 @@ export default function CircleSettingsScreen() {
       message: "The invite code has been copied to your clipboard.",
       children: (
         <View style={styles.dialogCodeContainer}>
-          <Text style={styles.dialogCode}>{circle.inviteCode}</Text>
+          <Text style={styles.dialogCode}>{activeInviteCode}</Text>
         </View>
       ),
       confirmLabel: "OK",
       onConfirm: () => setDialog(null),
       onCancel: () => setDialog(null),
     });
+  };
+
+  const handleRevokeInvite = async () => {
+    if (!invite) return;
+    setRevoking(true);
+    setError(null);
+    try {
+      await revokeCircleInvite(invite.id);
+      const revoked = { ...invite, revokedAt: new Date().toISOString() };
+      setInvite(revoked);
+      setConfirmRevoke(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not revoke invite.");
+    } finally {
+      setRevoking(false);
+    }
   };
 
   const handleRename = async () => {
@@ -459,7 +497,7 @@ export default function CircleSettingsScreen() {
         <Text style={styles.sectionTitle}>Circle details</Text>
       </View>
 
-      <SolidSurface style={styles.card} washColor="#FFFFFF">
+      <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
         <View style={styles.cardInner}>
           <View style={styles.fieldRow}>
             <Text style={styles.label}>Circle Name</Text>
@@ -531,7 +569,9 @@ export default function CircleSettingsScreen() {
           <View style={styles.fieldRow}>
             <Text style={styles.label}>Invite Code</Text>
             <View style={styles.codeContainer}>
-              <Text style={styles.code}>{circle.inviteCode}</Text>
+              <Text style={styles.code}>
+                {activeInviteCode ?? circle.inviteCode}
+              </Text>
               <GlassIconButton
                 icon="copy-outline"
                 size={18}
@@ -543,7 +583,9 @@ export default function CircleSettingsScreen() {
               />
             </View>
             <Text style={styles.hint}>
-              Share this code so family can join your Circle.
+              {activeInviteCode
+                ? `Share this code, link, or QR code below so family can join. Expires ${new Date(invite!.expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}.`
+                : "No active invite right now. Tap Generate below to create a fresh link, code, and QR code."}
             </Text>
           </View>
         </View>
@@ -553,23 +595,6 @@ export default function CircleSettingsScreen() {
       <View style={styles.sectionLabel}>
         <Text style={styles.sectionTitle}>Members ({members.length})</Text>
       </View>
-      {isAdmin && (
-        <SolidSurface style={styles.cardMember} washColor="#FFFFFF">
-          <GlassButton
-            variant="secondary"
-            onPress={() => setMemberModalVisible(true)}
-            fullWidth={false}
-            height={40}
-            radius={GLASS_RADIUS_MD}
-          >
-            <View style={styles.addRow}>
-              <Ionicons name="person-add-outline" size={18} color={GLASS_PURPLE} />
-              <Text style={styles.addText}>Add people to Circle</Text>
-            </View>
-          </GlassButton>
-        </SolidSurface>
-      )}
-
       {members.length === 0 ? (
         <EmptyMembers />
       ) : (
@@ -587,11 +612,192 @@ export default function CircleSettingsScreen() {
           )
         ))
       }
+
+      {/* Invite: QR code, link, and code */}
+      <View style={styles.sectionLabel}>
+        <Text style={styles.sectionTitle}>Invite people</Text>
+      </View>
+      <SolidSurface style={styles.cardInvite} washColor="#FFFFFF" shadowless>
+        <View style={styles.inviteCardInner}>
+          {loading || invite === null ? (
+            <View style={styles.centerBox}>
+              <ActivityIndicator size="large" color={GLASS_PURPLE} />
+            </View>
+          ) : inviteStatus(invite) === "active" ? (
+            <>
+              <QRCode
+                value={buildInviteUrl(invite.token)}
+                size={150}
+                backgroundColor="#FFFFFF"
+                color="#240047"
+              />
+              <View style={styles.inviteActions}>
+                <View style={styles.inviteCodeChip}>
+                  <Text style={styles.inviteCodeLabel}>CODE</Text>
+                  <Text style={styles.inviteCode}>{invite.code}</Text>
+                  <GlassIconButton
+                    icon="copy-outline"
+                    size={16}
+                    tint={GLASS_PURPLE}
+                    wash="none"
+                    buttonSize={32}
+                    accessibilityLabel="Copy invite code"
+                    onPress={() => {
+                      void Clipboard.setStringAsync(invite.code);
+                    }}
+                  />
+                </View>
+                <Text style={styles.inviteExpiry}>
+                  Expires {new Date(invite.expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+                </Text>
+                <GlassButton
+                  variant="primary"
+                  icon="share-social-outline"
+                  onPress={() => {
+                    void Share.share({
+                      title: `Join "${circle?.name}"`,
+                      message: `Join my SafeCordon circle "${circle?.name}": ${buildInviteUrl(invite.token)}\nOr open SafeCordon and enter code ${invite.code}.`,
+                    });
+                  }}
+                  fullWidth
+                  height={44}
+                  radius={GLASS_RADIUS_MD}
+                  accessibilityLabel="Share invite link"
+                >
+                  Share invite link
+                </GlassButton>
+                <View style={styles.inviteActionRow}>
+                  <GlassButton
+                    variant="secondary"
+                    icon={copiedLink === "link" ? "checkmark" : "link-outline"}
+                    onPress={() => {
+                      void Clipboard.setStringAsync(buildInviteUrl(invite.token));
+                      setCopiedLink("link");
+                      setTimeout(() => setCopiedLink(null), 2000);
+                    }}
+                    style={{ flex: 1 }}
+                    fullWidth={false}
+                    height={44}
+                    radius={GLASS_RADIUS_MD}
+                    accessibilityLabel="Copy invite link"
+                  >
+                    {copiedLink === "link" ? "Link copied" : "Copy link"}
+                  </GlassButton>
+                  {isAdmin && (
+                    <GlassButton
+                      variant="danger"
+                      icon="trash-outline"
+                      onPress={() => setConfirmRevoke(true)}
+                      disabled={revoking}
+                      style={{ flex: 1 }}
+                      fullWidth={false}
+                      height={44}
+                      radius={GLASS_RADIUS_MD}
+                      accessibilityLabel="Revoke invite"
+                    >
+                      Revoke invite
+                    </GlassButton>
+                  )}
+                </View>
+              </View>
+            </>
+          ) : isAdmin ? (
+            <>
+              <View style={styles.inviteEmpty}>
+                <Ionicons name="link-outline" size={28} color={GLASS_INK_MUTED} />
+                <Text style={styles.inviteEmptyText}>
+                  No active invite. Tap Generate to create a link, code, and QR code.
+                </Text>
+                <GlassButton
+                  variant="primary"
+                  icon="add-outline"
+                  onPress={() => {
+                    setGenerating(true);
+                    createCircleInvite(circle.id)
+                      .then((latest) => {
+                        setInvite(latest);
+                        setCircle((c) => (c ? { ...c, inviteCode: latest.code } : c));
+                      })
+                      .catch((e) => {
+                        setError(e instanceof Error ? e.message : "Could not create invite.");
+                      })
+                      .finally(() => setGenerating(false));
+                  }}
+                  fullWidth={false}
+                  height={44}
+                  radius={GLASS_RADIUS_MD}
+                  loading={generating}
+                  disabled={generating}
+                  accessibilityLabel="Generate invite link"
+                >
+                  Generate invite
+                </GlassButton>
+              </View>
+            </>
+          ) : (
+            <>
+              <View style={styles.inviteEmpty}>
+                <Ionicons name="ban-outline" size={28} color={GLASS_RED} />
+                <Text style={styles.inviteEmptyText}>
+                  The invite was revoked by an admin. Ask for a fresh link.
+                </Text>
+              </View>
+            </>
+          )}
+          {confirmRevoke && (
+            <View style={styles.revokeConfirm}>
+              <Text style={styles.revokeConfirmText}>Revoke this invite? Its link, code, and QR code stop working.</Text>
+              <GlassButton
+                variant="danger"
+                onPress={handleRevokeInvite}
+                disabled={revoking}
+                fullWidth={false}
+                height={44}
+                radius={GLASS_RADIUS_MD}
+                accessibilityLabel="Confirm revoke invite"
+              >
+                Revoke it
+              </GlassButton>
+              <GlassButton
+                variant="secondary"
+                onPress={() => setConfirmRevoke(false)}
+                disabled={revoking}
+                fullWidth={false}
+                height={44}
+                radius={GLASS_RADIUS_MD}
+                accessibilityLabel="Keep invite"
+              >
+                Keep it
+              </GlassButton>
+            </View>
+          )}
+        </View>
+      </SolidSurface>
+      {/* Join another circle */}
+      <View style={styles.sectionLabel}>
+        <Text style={styles.sectionTitle}>More circles</Text>
+      </View>
+      <SolidSurface style={styles.cardMember} washColor="#FFFFFF" shadowless>
+        <GlassButton
+          variant="secondary"
+          onPress={() => router.push("/join-circle")}
+          fullWidth={false}
+          height={48}
+          radius={GLASS_RADIUS_MD}
+          accessibilityLabel="Join another circle"
+        >
+          <View style={styles.addRow}>
+            <Ionicons name="people-outline" size={18} color={GLASS_PURPLE} />
+            <Text style={styles.addText}>Join another circle</Text>
+          </View>
+        </GlassButton>
+      </SolidSurface>
+
       {/* Leave circle */}
       <View style={styles.sectionLabel}>
         <Text style={styles.sectionTitle}>Leave circle</Text>
       </View>
-      <SolidSurface style={styles.cardLeave} washColor="#FFFFFF">
+      <SolidSurface style={styles.cardLeave} washColor="#FFFFFF" shadowless>
         <GlassButton
           variant="secondary"
           onPress={() => {
@@ -642,7 +848,7 @@ export default function CircleSettingsScreen() {
       <View style={styles.sectionLabel}>
         <Text style={styles.sectionTitle}>Account</Text>
       </View>
-      <SolidSurface style={styles.cardAccount} washColor="#FFFFFF">
+      <SolidSurface style={styles.cardAccount} washColor="#FFFFFF" shadowless>
         <View style={styles.accountCardInner}>
           <View style={styles.accountRow}>
             <View style={styles.accountTextWrap}>
@@ -677,31 +883,6 @@ export default function CircleSettingsScreen() {
         </View>
       </SolidSurface>
 
-      {/* Add member modal */}
-      <GlassSheet visible={memberModalVisible} onClose={() => setMemberModalVisible(false)}>
-        <View style={styles.modalCard}>
-          <Text style={styles.modalTitle}>Add people to Circle</Text>
-          <Text style={styles.modalHint}>
-            Ask them to download SafeCordon and enter this invite code:
-          </Text>
-          <View style={styles.modalCodeContainer}>
-            <Text style={styles.modalCode}>{circle.inviteCode}</Text>
-            <GlassIconButton
-              icon="copy-outline"
-              size={18}
-              tint={GLASS_PURPLE}
-              wash="none"
-              buttonSize={36}
-              accessibilityLabel="Copy invite code"
-              onPress={handleCopyInvite}
-            />
-          </View>
-          <GlassPill style={styles.modalClose} onPress={() => setMemberModalVisible(false)}>
-            <Text style={styles.modalCloseText}>Got it</Text>
-          </GlassPill>
-        </View>
-      </GlassSheet>
-
       {/* Shared dialog for info, confirm, and error messages */}
       {dialog && (() => {
         const isDanger = dialog.type === "danger";
@@ -735,7 +916,7 @@ const styles = StyleSheet.create({
   },
   container: {
     flex: 1,
-    backgroundColor: "#fff",
+    backgroundColor: SCREEN_BACKGROUND,
   },
   loading: {
     flex: 1,
@@ -825,6 +1006,81 @@ const styles = StyleSheet.create({
     height: 1,
     backgroundColor: "rgba(0, 0, 0, 0.06)",
     marginVertical: 10,
+  },
+  cardInvite: {
+    marginHorizontal: 16,
+    marginBottom: 12,
+    overflow: "hidden",
+  },
+  inviteCardInner: {
+    padding: 16,
+    alignItems: "center",
+    gap: 12,
+  },
+  centerBox: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 40,
+  },
+  inviteActions: {
+    width: "100%",
+    gap: 10,
+  },
+  inviteCodeChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "rgba(255, 255, 255, 0.50)",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: GLASS_RADIUS_MD,
+    maxWidth: 260,
+    alignSelf: "center",
+  },
+  inviteCodeLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 1,
+    color: GLASS_INK_MUTED,
+  },
+  inviteCode: {
+    fontSize: 20,
+    fontWeight: "700",
+    color: GLASS_INK,
+    letterSpacing: 3,
+    fontFamily: "monospace",
+  },
+  inviteExpiry: {
+    fontSize: 13,
+    color: GLASS_INK_MUTED,
+    textAlign: "center",
+  },
+  inviteActionRow: {
+    flexDirection: "row",
+    gap: 8,
+    width: "100%",
+  },
+  inviteEmpty: {
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 24,
+  },
+  inviteEmptyText: {
+    fontSize: 14,
+    color: GLASS_INK_MUTED,
+    textAlign: "center",
+  },
+  revokeConfirm: {
+    flexDirection: "row",
+    gap: 8,
+    justifyContent: "center",
+    paddingTop: 4,
+  },
+  revokeConfirmText: {
+    fontSize: 13,
+    color: GLASS_INK_MUTED,
+    textAlign: "center",
+    lineHeight: 18,
   },
   codeContainer: {
     flexDirection: "row",

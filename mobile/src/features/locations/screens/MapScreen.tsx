@@ -944,6 +944,7 @@ export default function MapScreen() {
             memberCount={membersArray.length}
             onCircleChange={handleCircleChange}
             onSettings={() => router.push("/circle-settings")}
+            onJoinCircle={() => router.push("/join-circle")}
           />
           <View style={styles.headerRight}>
             <GlassIconButton

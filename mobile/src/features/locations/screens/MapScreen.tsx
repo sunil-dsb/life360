@@ -1,30 +1,28 @@
 import { useRouter, useFocusEffect } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import Constants from "expo-constants";
 import * as Location from "expo-location";
 import * as Battery from "expo-battery";
-import * as Notifications from "expo-notifications";
 import {
   ActivityIndicator,
   AppState,
   AppStateStatus,
   Linking,
+  Platform,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
 import { Map, Camera, Marker, GeoJSONSource, Layer, type MapRef } from "@maplibre/maplibre-react-native";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   GlassBlurTarget,
   GlassIconButton,
   GlassPill,
   GlassSheet,
-  SolidSurface,
-  GlassButton,
 } from "@/shared/components";
 import {
   GLASS_PURPLE,
@@ -34,7 +32,6 @@ import {
 } from "@/shared/theme/glass";
 import { MAP_STYLE_SATELLITE, MAP_STYLE_STREETS } from "@/lib/mapStyles";
 import { APP_CONFIG } from "@/lib/config";
-import { syncPushToken } from "@/features/auth/services/auth";
 import { getCircle as apiGetCircle, getMyCircles } from "@/features/circles/services/circles";
 import { sendLocationsBatch } from "@/features/locations/services/locations";
 import { getCurrentUserId, supabase } from "@/lib/supabase";
@@ -43,8 +40,6 @@ import {
   getCircleId,
   setCircleId,
   getSharingPaused,
-  getBgRationaleShown,
-  setBgRationaleShown,
   enqueueOfflinePoints,
   getOfflineQueue,
   removeOfflineQueueItem,
@@ -63,9 +58,10 @@ import {
   SosSheet,
   SosAlertDialog,
   MemberPin,
+  MemberClusterPin,
   MemberCallout,
   MemberSheet,
-  BackgroundPermissionSheet,
+  ClusterMembersSheet,
 } from "@/features/locations/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useAuthStore } from "@/features/auth/store/authStore";
@@ -73,6 +69,17 @@ import { useConnectionStore } from "@/shared/store/connectionStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import { circlePolygon, haversineMeters } from "@/features/locations/utils/geo";
+import {
+  buildLeaderLinesFeatureCollection,
+  computePinLayout,
+  type LeaderLine,
+  type PinCluster,
+  type PinOffset,
+} from "@/features/locations/utils/pinLayout";
+import { usePermissionStore } from "@/features/permissions/store/permissionStore";
+import { PermissionSetup } from "@/features/permissions/components/PermissionSetup";
+import { PermissionReminderBanner, buildReasons } from "@/features/permissions/components/PermissionReminderBanner";
+import { PermissionChecklistSheet } from "@/features/permissions/components/PermissionChecklistSheet";
 
 const MAX_QUEUE_SIZE = 200;
 const WATCH_DISTANCE_INTERVAL = 0; // meters , time-based, live feel
@@ -141,11 +148,24 @@ export default function MapScreen() {
   const [providerStatus, setProviderStatus] = useState<Location.LocationProviderStatus | null>(null);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
 
+  // Screen-space pin layout: fanned offsets for colliding pins, cluster
+  // pins for dense groups, and leader stems back to true coordinates.
+  // Keeping the previous layout while recomputing avoids pin flicker.
+  const [pinLayout, setPinLayout] = useState<{
+    offsets: Record<string, PinOffset>;
+    clusters: (PinCluster & { lng: number; lat: number })[];
+    clusteredUserIds: Record<string, string>;
+  }>({ offsets: {}, clusters: [], clusteredUserIds: {} });
+  const [leaderLines, setLeaderLines] = useState<GeoJSON.FeatureCollection | null>(null);
+  const [clusterSelection, setClusterSelection] = useState<string | null>(null);
+  const layoutSeqRef = useRef(0);
+  const { width: windowWidth } = useWindowDimensions();
+
   const mountedRef = useRef(false);
   const hasLocationRef = useRef(!!location);
   const isRetryingRef = useRef(false);
   const [satellite, setSatellite] = useState(false);
-  const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | null>(null);
+  const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | "cluster-members" | null>(null);
   const insets = useSafeAreaInsets();
   const [cameraKey, setCameraKey] = useState(0);
 
@@ -160,11 +180,15 @@ export default function MapScreen() {
   const lastSosRef = useRef<{ userId: string; receivedAt: number } | null>(null);
   const circleMemberIdsRef = useRef<Set<string>>(new Set());
 
-  // Sharing pause + background-permission rationale state.
+  // Sharing pause state.
   const [sharingPaused, setSharingPaused] = useState(false);
-  const [showBgRationale, setShowBgRationale] = useState(false);
   const [bgPermissionMissing, setBgPermissionMissing] = useState(false);
-  const [bgCanAskAgain, setBgCanAskAgain] = useState(true);
+
+  // Permission setup + reminder state.
+  const permissionSetupDone = usePermissionStore((s) => s.setupDone);
+  const [showReminderBanner, setShowReminderBanner] = useState(false);
+  const [showChecklistSheet, setShowChecklistSheet] = useState(false);
+  const [missingKeys, setMissingKeys] = useState<string[]>([]);
 
   // Foreground place arrival/left banner from place_events Realtime.
   const [placeEventBanner, setPlaceEventBanner] = useState<string | null>(null);
@@ -174,6 +198,13 @@ export default function MapScreen() {
   const { members, setMember, setMembers } = useLocationStore();
   const membersArray = Object.values(members).filter(Boolean);
   const markMapReady = useAuthStore((s) => s.markMapReady);
+
+  // When first-run permission setup is blocking the map from mounting, the
+  // map-load callbacks that call markMapReady() can never fire. Mark ready now
+  // so BootSplash completes and reveals PermissionSetup underneath.
+  useEffect(() => {
+    if (!permissionSetupDone) markMapReady();
+  }, [permissionSetupDone, markMapReady]);
 
   const [myUserId, setMyUserId] = useState<string | null>(null);
   const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
@@ -232,10 +263,20 @@ export default function MapScreen() {
   ) : null;
 
   // --- Member markers (rich pins with status dot) ---
+  // Members inside a 5+ cluster are rendered as one cluster pin instead.
+  // Colliding pins (2-4) carry a fan offset so each is visible and its
+  // own tap target; the selected pin renders last so it stays on top.
   const renderableMembers = membersArray.filter(
     (m: any) => m.lat != null && m.lat !== 0 && m.lng != null && m.lng !== 0
   );
-  const memberMarkers = renderableMembers.map((member: any) => {
+  const visibleMembers = renderableMembers.filter(
+    (m: any) => !pinLayout.clusteredUserIds[m.userId]
+  );
+  const orderedVisibleMembers = [
+    ...visibleMembers.filter((m: any) => m.userId !== selectedMember),
+    ...visibleMembers.filter((m: any) => m.userId === selectedMember),
+  ];
+  const memberMarkers = orderedVisibleMembers.map((member: any) => {
     const isSelected = selectedMember === member.userId;
     return (
       <MemberPin
@@ -250,6 +291,7 @@ export default function MapScreen() {
         lastSeenAt={member.lastSeenAt}
         status={member.status}
         isSelected={isSelected}
+        offsetDp={pinLayout.offsets[member.userId]}
         onPress={() => {
           setSelectedMember(member.userId);
           setActivePanel("member");
@@ -257,11 +299,38 @@ export default function MapScreen() {
       />
     );
   });
+  const clusterMarkers = pinLayout.clusters.map((cluster) => (
+    <MemberClusterPin
+      key={`cluster-${cluster.id}`}
+      id={`cluster-${cluster.id}`}
+      lat={cluster.lat}
+      lng={cluster.lng}
+      count={cluster.memberIds.length}
+      onPress={() => {
+        setClusterSelection(cluster.id);
+        setActivePanel("cluster-members");
+      }}
+    />
+  ));
 
   // --- Selected member radius circle (GeoJSON layer) ---
   const selectedMemberData = membersArray.find(
     (m: any) => m.userId === selectedMember
   );
+
+  // Callout anchor: when the selected member sits inside a cluster, the
+  // pill attaches to the cluster pin; when fanned, it follows the offset.
+  const selectedCluster = selectedMember
+    ? pinLayout.clusters.find((c) => c.memberIds.includes(selectedMember))
+    : undefined;
+  const calloutLngLat: [number, number] | null = selectedCluster
+    ? [selectedCluster.lng, selectedCluster.lat]
+    : selectedMemberData
+      ? [selectedMemberData.lng, selectedMemberData.lat]
+      : null;
+  const calloutPinOffset: PinOffset = selectedCluster
+    ? { x: 0, y: 0 }
+    : (selectedMember ? pinLayout.offsets[selectedMember] : undefined) ?? { x: 0, y: 0 };
 
   // --- Presence + address for the selected member (drives the callout and the
   //     place-radius circle shown on the map). ---
@@ -272,6 +341,131 @@ export default function MapScreen() {
   );
 
   const placeRadius = presence?.place?.radiusMeters ?? APP_CONFIG.defaultPlaceRadiusMeters;
+
+  // --- Pin layout: fan colliding pins apart, cluster dense groups ---
+  // Projects every member anchor, computes fan offsets / clusters, then
+  // unprojects the displayed tips so leader stems can be drawn as a
+  // GeoJSON layer. Runs when the camera settles, on resize, and (debounced)
+  // when member coordinates change. A sequence counter drops stale results
+  // so a slow projection can't overwrite a fresher layout. The previous
+  // layout stays on screen until the new one is ready (no flicker).
+  const recomputePinLayout = useCallback(async () => {
+    const map = mapRef.current;
+    if (!mapReady || !map) return;
+    const seq = ++layoutSeqRef.current;
+    try {
+      const currentMembers = Object.values(useLocationStore.getState().members)
+        .filter(Boolean)
+        .filter((m: any) => m.lat != null && m.lat !== 0 && m.lng != null && m.lng !== 0);
+      if (currentMembers.length < 2) {
+        if (seq === layoutSeqRef.current) {
+          setPinLayout({ offsets: {}, clusters: [], clusteredUserIds: {} });
+          setLeaderLines(null);
+        }
+        return;
+      }
+      const projected = await Promise.all(
+        currentMembers.map(async (m: any) => {
+          const p = await map.project([m.lng, m.lat]);
+          return { userId: m.userId, lng: m.lng, lat: m.lat, x: p[0], y: p[1] };
+        })
+      );
+      if (seq !== layoutSeqRef.current) return;
+      const layout = computePinLayout(projected, windowWidth);
+
+      // Plain record (not a Map): `Map` here is the MapLibre component.
+      const clusterByUserId: Record<string, PinCluster> = {};
+      for (const cluster of layout.clusters) {
+        for (const userId of cluster.memberIds) clusterByUserId[userId] = cluster;
+      }
+
+      const stemInputs: { userId: string; from: [number, number]; tip: [number, number] }[] = [];
+      for (const pin of projected) {
+        const offset = layout.offsets[pin.userId];
+        const cluster = clusterByUserId[pin.userId];
+        if (cluster) {
+          stemInputs.push({
+            userId: pin.userId,
+            from: [pin.lng, pin.lat],
+            tip: [cluster.x, cluster.y],
+          });
+        } else if (offset && (offset.x !== 0 || offset.y !== 0)) {
+          stemInputs.push({
+            userId: pin.userId,
+            from: [pin.lng, pin.lat],
+            tip: [pin.x + offset.x, pin.y + offset.y],
+          });
+        }
+      }
+
+      const [stems, clustersWithLngLat] = await Promise.all([
+        Promise.all(
+          stemInputs.map(async (stem) => {
+            const to = await map.unproject(stem.tip as [number, number]);
+            const line: LeaderLine = {
+              userId: stem.userId,
+              from: stem.from,
+              to: [to[0], to[1]],
+            };
+            return line;
+          })
+        ),
+        Promise.all(
+          layout.clusters.map(async (cluster) => {
+            const lngLat = await map.unproject([cluster.x, cluster.y] as [number, number]);
+            return { ...cluster, lng: lngLat[0], lat: lngLat[1] };
+          })
+        ),
+      ]);
+      if (seq !== layoutSeqRef.current) return;
+
+      setPinLayout({
+        offsets: layout.offsets,
+        clusters: clustersWithLngLat,
+        clusteredUserIds: layout.clusteredUserIds,
+      });
+      setLeaderLines(stems.length > 0 ? buildLeaderLinesFeatureCollection(stems) : null);
+    } catch {
+      // Projection not ready yet; the next camera-settle recompute retries.
+    }
+  }, [mapReady, windowWidth]);
+
+  useEffect(() => {
+    if (!mapReady) return;
+    // Defer so setState isn't called synchronously inside the effect body
+    // (matches the foreground-resync pattern below).
+    const t = setTimeout(() => void recomputePinLayout(), 0);
+    return () => clearTimeout(t);
+  }, [mapReady, windowWidth, recomputePinLayout]);
+
+  const memberPosKey = useMemo(
+    () =>
+      Object.values(members)
+        .filter(Boolean)
+        .map((m: any) => `${m.userId}:${m.lat},${m.lng}`)
+        .join("|"),
+    [members]
+  );
+  useEffect(() => {
+    if (!mapReady) return;
+    const t = setTimeout(() => void recomputePinLayout(), 350);
+    return () => clearTimeout(t);
+  }, [memberPosKey, mapReady, recomputePinLayout]);
+
+  const handleClusterMemberSelect = useCallback(
+    (userId: string) => {
+      setClusterSelection(null);
+      setSelectedMember(userId);
+      setActivePanel("member");
+      const m = Object.values(useLocationStore.getState().members).find(
+        (x: any) => x?.userId === userId
+      ) as any;
+      if (m) {
+        cameraRef.current?.flyTo({ center: [m.lng, m.lat], zoom: 15, duration: 700 });
+      }
+    },
+    []
+  );
 
   // --- AppState lifecycle: background -> abort SSE, active -> reconnect ---
   useEffect(() => {
@@ -318,6 +512,13 @@ export default function MapScreen() {
       void retryInitialLocation();
     }
   }, [locatingStage]);
+
+  // Open system Settings so the user can grant location after denying it in
+  // the rationale flow. Re-enabling restarts locating automatically via the
+  // focus effect / watch logic above.
+  const handleEnableLocation = useCallback(() => {
+    Linking.openSettings();
+  }, []);
 
   // --- Retry loop: keep trying a fresh GPS fix every 20 s (10 s timeout per
   //     attempt) until we get one or the screen unmounts. Self-heals when the
@@ -391,107 +592,100 @@ export default function MapScreen() {
         }
       }
 
-      // Request foreground location permission
-      const { status: fgStatus } = await Location.requestForegroundPermissionsAsync();
-      if (fgStatus !== "granted") {
-        setPermissionDenied(true);
-        return;
-      }
-      setPermissionDenied(false);
+      // Foreground location permission is handled by the permission setup
+      // flow (PermissionSetup) shown on first launch, and by the reminder
+      // banner thereafter. Location watching starts below once permission is
+      // known to be granted.
 
-      // Background permission: explain first (rationale sheet shown once),
-      // then start the background task via the shared helper.
+      // Background permission status is read here; the rationale flow lives
+      // in PermissionSetup (first launch) and the reminder banner/checklist
+      // thereafter. Start background sharing if already granted.
       void (async () => {
         try {
           const paused = await getSharingPaused().catch(() => false);
           if (mounted) setSharingPaused(paused);
 
           const bg = await Location.getBackgroundPermissionsAsync();
-          if (bg.status === "granted") {
-            if (mounted) setBgPermissionMissing(false);
-            if (!paused) await startBackgroundSharing();
-            return;
-          }
-
           if (mounted) {
-            setBgPermissionMissing(true);
-            setBgCanAskAgain(bg.canAskAgain);
-            if (!paused) {
-              const shown = await getBgRationaleShown().catch(() => false);
-              if (!shown) {
-                setShowBgRationale(true);
-                await setBgRationaleShown().catch(() => undefined);
-              }
-            }
+            setBgPermissionMissing(bg.status !== "granted");
+          }
+          if (!paused && bg.status === "granted") {
+            await startBackgroundSharing();
           }
         } catch (e) {
           console.warn("Background location unavailable:", e);
         }
       })();
 
-      // Live location updates , registered first so we never miss updates even
-      // if the one-shot fix below fails (common on emulators/cold GPS).
-      const sub = await Location.watchPositionAsync(
-        {
-          accuracy: Location.Accuracy.High,
-          distanceInterval: WATCH_DISTANCE_INTERVAL,
-          timeInterval: WATCH_TIME_INTERVAL,
-        },
-        (next) => {
-          if (mounted && next) {
-            setLocation(next);
-            hasLocationRef.current = true;
-          }
-        }
-      );
-      watchRef.current = sub;
-
-      // Initial fix , best-effort, never blocks live updates.
-      // 1. Last-known fix (up to 24 h old) for an instant map center.
-      // 2. Provider status check so the chip can say "GPS is off" vs "waiting".
-      // 3. Retry loop: keep trying a fresh fix every 20 s (10 s timeout per
-      //    attempt) until we get one or the screen unmounts. Self-heals when
-      //    the emulator's mock provider is stale or GPS needs a warm-up.
-
-      // Provider status (fires once; non-fatal if it fails).
+      // Foreground location is required to watch the user's position and
+      // center the map. Check before starting the watch so a denied status
+      // shows as a clear enable-location prompt instead of an unhandled
+      // rejection that aborts the rest of init (map warmup, reminder banner).
+      let foregroundPermitted = true;
       try {
-        setProviderStatus(await Location.getProviderStatusAsync());
+        const fg = await Location.getForegroundPermissionsAsync();
+        foregroundPermitted = fg.status === "granted";
+        if (!mounted) return;
       } catch {
-        // Non-fatal , chip falls back to generic wording.
+        foregroundPermitted = false;
       }
+      setPermissionDenied(!foregroundPermitted);
 
-      try {
-        const last = await Location.getLastKnownPositionAsync({
-          maxAge: 24 * 60 * 60 * 1000,
-          requiredAccuracy: 100,
-        });
-        if (mounted && last) {
-          setLocation(last);
-        }
-      } catch {
-        // Ignore , retry loop below is the fallback.
-      }
-
-      if (!location && mounted) {
-        void retryInitialLocation();
-      }
-
-      // Sync push token , skipped until push transport (FCM) is configured; no EAS projectId by design.
-      const projectId = Constants.expoConfig?.extra?.eas?.projectId as string | undefined;
-      if (projectId) {
+      if (foregroundPermitted) {
+        // Live location updates , registered first so we never miss updates
+        // even if the one-shot fix below fails (common on emulators/cold GPS).
         try {
-          const { status } = await Notifications.requestPermissionsAsync();
-          if (status === "granted") {
-            const pushToken = await Notifications.getExpoPushTokenAsync({ projectId });
-            await syncPushToken(pushToken.data);
+          const sub = await Location.watchPositionAsync(
+            {
+              accuracy: Location.Accuracy.High,
+              distanceInterval: WATCH_DISTANCE_INTERVAL,
+              timeInterval: WATCH_TIME_INTERVAL,
+            },
+            (next) => {
+              if (mounted && next) {
+                setLocation(next);
+                hasLocationRef.current = true;
+              }
+            }
+          );
+          watchRef.current = sub;
+        } catch {
+          // Non-fatal; last-known fix / retry loop still run below.
+        }
+
+        // Initial fix , best-effort, never blocks live updates.
+        // 1. Last-known fix (up to 24 h old) for an instant map center.
+        // 2. Provider status check so the chip can say "GPS is off" vs "waiting".
+        // 3. Retry loop: keep trying a fresh fix every 20 s (10 s timeout per
+        //    attempt) until we get one or the screen unmounts. Self-heals when
+        //    the emulator's mock provider is stale or GPS needs a warm-up.
+
+        // Provider status (fires once; non-fatal if it fails).
+        try {
+          setProviderStatus(await Location.getProviderStatusAsync());
+        } catch {
+          // Non-fatal , chip falls back to generic wording.
+        }
+
+        try {
+          const last = await Location.getLastKnownPositionAsync({
+            maxAge: 24 * 60 * 60 * 1000,
+            requiredAccuracy: 100,
+          });
+          if (mounted && last) {
+            setLocation(last);
           }
-        } catch (e) {
-          console.warn("Push token unavailable:", e instanceof Error ? e.message : e);
+        } catch {
+          // Ignore , retry loop below is the fallback.
+        }
+
+        if (!location && mounted) {
+          void retryInitialLocation();
         }
       }
 
-      // Flush offline queue
-      await flushOfflineQueue(userId);
+      // Flush offline queue (non-fatal so a sync failure never blocks boot).
+      await flushOfflineQueue(userId).catch(() => undefined);
 
       // Realtime is owned entirely by the appState effect below , subscribed
       // only while foregrounded, removed in background.
@@ -579,25 +773,6 @@ export default function MapScreen() {
     setTimeout(() => void reloadCircle(), 0);
   }, [appState, circleId, myUserId, reloadCircle]);
 
-  // --- Background-permission rationale actions ---
-  const handleAllowBackground = useCallback(async () => {
-    setShowBgRationale(false);
-    try {
-      const res = await Location.requestBackgroundPermissionsAsync();
-      setBgCanAskAgain(res.canAskAgain);
-      if (res.status === "granted") {
-        setBgPermissionMissing(false);
-        const paused = await getSharingPaused().catch(() => false);
-        if (!paused) await startBackgroundSharing();
-      } else if (!res.canAskAgain) {
-        // Android will no longer show the dialog , send the user to Settings.
-        await Linking.openSettings().catch(() => undefined);
-      }
-    } catch {
-      // Permission flow failed , the map chip remains for retry.
-    }
-  }, []);
-
   const handleResumeSharing = useCallback(async () => {
     await applySharingPaused(false, myUserId).catch(() => undefined);
     setSharingPaused(false);
@@ -606,8 +781,6 @@ export default function MapScreen() {
       setBgPermissionMissing(false);
     } else {
       setBgPermissionMissing(true);
-      setBgCanAskAgain(bg?.canAskAgain ?? true);
-      setShowBgRationale(true);
     }
   }, [myUserId]);
 
@@ -622,7 +795,58 @@ export default function MapScreen() {
         const bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
         if (!cancelled && bg) {
           setBgPermissionMissing(bg.status !== "granted");
-          setBgCanAskAgain(bg.canAskAgain);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }, [])
+  );
+
+  // --- Refresh permissions on focus and update reminder state ---
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      (async () => {
+        const store = usePermissionStore.getState();
+        await store.refresh();
+        const state = store.state;
+        if (cancelled || !state) return;
+
+        // If first-run setup hasn't been shown, let PermissionSetup handle it.
+        if (!store.setupDone) return;
+
+        // Build list of missing permission keys for the reminder.
+        const missing: string[] = [];
+        if (state.locationForeground !== "granted")
+          missing.push("locationForeground");
+        if (state.locationServicesEnabled === false)
+          missing.push("locationForeground");
+        if (
+          state.locationForeground === "granted" &&
+          state.locationBackground !== "granted"
+        )
+          missing.push("locationBackground");
+        if (state.notifications !== "granted") missing.push("notifications");
+        if (state.batteryOptimization === "not-exempt")
+          missing.push("batteryOptimization");
+
+        const uniqueMissing = [...new Set(missing)];
+        setMissingKeys(uniqueMissing);
+        setShowReminderBanner(uniqueMissing.length > 0);
+
+        // Post/cancel the sticky Android notification.
+        if (Platform.OS === "android") {
+          if (uniqueMissing.length > 0) {
+            await import("@/features/permissions/services/permissions").then(
+              (m) =>
+                m.postPermissionReminderNotification(uniqueMissing.length)
+            );
+          } else {
+            await import("@/features/permissions/services/permissions").then(
+              (m) => m.cancelPermissionReminderNotification()
+            );
+          }
         }
       })();
       return () => {
@@ -852,24 +1076,37 @@ export default function MapScreen() {
     [members],
   );
 
-  if (permissionDenied) {
+  // Permission setup overlay: shown on first launch before the map is usable.
+  if (!permissionSetupDone) {
     return (
-      <View style={styles.permissionContainer}>
+      <View style={{ flex: 1, backgroundColor: "#240047" }}>
         <StatusBar style="dark" />
-        <SolidSurface style={styles.permissionCard} washColor="#FFFFFF">
-          <Text style={styles.permissionTitle}>Location permission needed</Text>
-          <Text style={styles.permissionText}>
-            Allow location access &quot;While using the app&quot; to see yourself and
-            circle members on the map.
-          </Text>
-          <GlassButton
-            variant="primary"
-            onPress={() => Linking.openSettings()}
-            fullWidth
-          >
-            Open Settings
-          </GlassButton>
-        </SolidSurface>
+        <PermissionSetup
+          visible={true}
+          onFinish={() => {
+            // After setup completes, refresh permissions and decide on reminder.
+            void (async () => {
+              const store = usePermissionStore.getState();
+              await store.refresh();
+              const state = store.state;
+              if (!state) return;
+              const missing: string[] = [];
+              if (state.locationForeground !== "granted")
+                missing.push("locationForeground");
+              if (
+                state.locationForeground === "granted" &&
+                state.locationBackground !== "granted"
+              )
+                missing.push("locationBackground");
+              if (state.notifications !== "granted")
+                missing.push("notifications");
+              if (state.batteryOptimization === "not-exempt")
+                missing.push("batteryOptimization");
+              setMissingKeys([...new Set(missing)]);
+              setShowReminderBanner(missing.length > 0);
+            })();
+          }}
+        />
       </View>
     );
   }
@@ -897,6 +1134,7 @@ export default function MapScreen() {
             markMapReady();
           }}
           onRegionIsChanging={() => setCameraKey((k) => k + 1)}
+          onRegionDidChange={() => void recomputePinLayout()}
         >
           <Camera
             ref={cameraRef}
@@ -904,6 +1142,32 @@ export default function MapScreen() {
           />
           {myMarker}
           {memberMarkers}
+          {clusterMarkers}
+          {leaderLines && (
+            <GeoJSONSource id="pin-leader-lines" data={leaderLines}>
+              <Layer
+                type="line"
+                id="pin-leader-lines-line"
+                source="pin-leader-lines"
+                paint={{
+                  "line-color": "#240047",
+                  "line-width": 2,
+                  "line-opacity": 0.55,
+                }}
+              />
+              <Layer
+                type="circle"
+                id="pin-leader-lines-dot"
+                source="pin-leader-lines"
+                paint={{
+                  "circle-radius": 3.5,
+                  "circle-color": "#240047",
+                  "circle-stroke-color": "#FFFFFF",
+                  "circle-stroke-width": 1.5,
+                }}
+              />
+            </GeoJSONSource>
+          )}
           {selectedMemberData && selectedMember && (
             <GeoJSONSource
               id="member-circle"
@@ -1014,6 +1278,17 @@ export default function MapScreen() {
             </Text>
           </GlassPill>
         )}
+        {/* Bottom-left: location-permission-off prompt */}
+        {!location && permissionDenied && (
+          <GlassPill
+            onPress={handleEnableLocation}
+            style={[styles.locatingPill, { bottom: insets.bottom + 85 }]}
+          >
+            <Text style={styles.locatingText}>
+              Location permission off · Enable
+            </Text>
+          </GlassPill>
+        )}
         {/* Paused sharing chip , tap to resume */}
         {sharingPaused && (
           <GlassPill
@@ -1024,10 +1299,10 @@ export default function MapScreen() {
           </GlassPill>
         )}
 
-        {/* Background permission off chip , tap to re-open the rationale */}
+        {/* Background permission off chip , tap to re-open the permission checklist */}
         {bgPermissionMissing && !sharingPaused && (
           <GlassPill
-            onPress={() => setShowBgRationale(true)}
+            onPress={() => setShowChecklistSheet(true)}
             style={[styles.sharingChip, { bottom: insets.bottom + 95 }]}
           >
             <Text style={styles.locatingText}>Background sharing off</Text>
@@ -1045,14 +1320,15 @@ export default function MapScreen() {
         </GlassPill>
 
         {/* Member callout overlay: absolute positioned by pixel projection */}
-        {selectedMemberData && selectedMember && mapReady && (
+        {selectedMemberData && selectedMember && mapReady && calloutLngLat && (
           <MemberCallout
             mapRef={mapRef}
-            lng={selectedMemberData.lng}
-            lat={selectedMemberData.lat}
+            lng={calloutLngLat[0]}
+            lat={calloutLngLat[1]}
             cameraKey={cameraKey}
             presence={presence}
             member={selectedMemberData}
+            pinOffsetDp={calloutPinOffset}
             onPress={() => {
               setSelectedMember(null);
               setActivePanel(null);
@@ -1074,6 +1350,26 @@ export default function MapScreen() {
             onHistory={() => {
               if (selectedMember) router.push(`/member/${selectedMember}`);
             }}
+          />
+        </GlassSheet>
+
+        {/* Cluster picker: members collapsed into a tapped cluster pin */}
+        <GlassSheet
+          visible={activePanel === "cluster-members"}
+          onClose={() => {
+            setActivePanel(null);
+            setClusterSelection(null);
+          }}
+        >
+          <ClusterMembersSheet
+            members={(pinLayout.clusters.find((c) => c.id === clusterSelection)?.memberIds ?? []).map(
+              (userId) => members[userId]
+            ).filter(Boolean) as any}
+            onClose={() => {
+              setActivePanel(null);
+              setClusterSelection(null);
+            }}
+            onSelect={handleClusterMemberSelect}
           />
         </GlassSheet>
 
@@ -1112,18 +1408,6 @@ export default function MapScreen() {
           />
         </GlassSheet>
 
-        {/* Background-permission rationale (shown before the OS prompt) */}
-        <GlassSheet
-          visible={showBgRationale}
-          onClose={() => setShowBgRationale(false)}
-        >
-          <BackgroundPermissionSheet
-            canAskAgain={bgCanAskAgain}
-            onAllow={() => void handleAllowBackground()}
-            onNotNow={() => setShowBgRationale(false)}
-          />
-        </GlassSheet>
-
         {/* Incoming SOS alert , full attention, above every sheet. */}
         <SosAlertDialog
           visible={!!sosAlert}
@@ -1143,6 +1427,29 @@ export default function MapScreen() {
             onRetry={reloadCircle}
           />
         )}
+
+        {/* Reminder banner: shown when a critical permission is off. */}
+        {showReminderBanner && (
+          <PermissionReminderBanner
+            missingCount={missingKeys.length}
+            reasons={buildReasons(missingKeys)}
+            onPress={() => {
+              setShowChecklistSheet(true);
+            }}
+            onDismiss={() => setShowReminderBanner(false)}
+          />
+        )}
+
+        {/* Checklist sheet: individual Allow / Open settings per permission. */}
+        <PermissionChecklistSheet
+          visible={showChecklistSheet}
+          onClose={() => setShowChecklistSheet(false)}
+          missingKeys={missingKeys}
+          onAllGranted={() => {
+            setShowChecklistSheet(false);
+            setShowReminderBanner(false);
+          }}
+        />
       </GlassBlurTarget>
 
       {/* Status bar stays on top of everything */}

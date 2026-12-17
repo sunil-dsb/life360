@@ -10,6 +10,7 @@ export {
   sendLocationsBatch,
   sendSOS,
   getUserHistory,
+  getUserDayHistory,
   getUserPresence,
   getCirclePresence,
 } from "./services/locations";

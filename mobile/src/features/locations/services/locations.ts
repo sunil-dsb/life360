@@ -69,16 +69,55 @@ export async function sendLocationsBatch(points: LocationPoint[]) {
   return { pointsInserted: ordered.length };
 }
 
+// PostgREST caps a single response (1000 rows by default), while a full day of
+// 3-second sampling is routinely several thousand points. Page through the
+// range in fixed-size chunks so callers always get every point.
+const HISTORY_PAGE_SIZE = 1000;
+const HISTORY_MAX_PAGES = 50;
+
+async function fetchHistoryRange(
+  userId: string,
+  start: Date,
+  end: Date,
+): Promise<HistoryPoint[]> {
+  const startIso = start.toISOString();
+  const endIso = end.toISOString();
+  const rows: HistoryPoint[] = [];
+
+  for (let page = 0; page < HISTORY_MAX_PAGES; page += 1) {
+    const from = page * HISTORY_PAGE_SIZE;
+    const to = from + HISTORY_PAGE_SIZE - 1;
+    const { data, error } = await supabase
+      .from("location_history")
+      .select("*")
+      .eq("user_id", userId)
+      .gte("recorded_at", startIso)
+      .lt("recorded_at", endIso)
+      .order("recorded_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to);
+    throwIfError(error);
+    const batch = data ?? [];
+    rows.push(...batch.map(toHistoryPoint));
+    if (batch.length < HISTORY_PAGE_SIZE) break;
+  }
+
+  return rows;
+}
+
 export async function getUserHistory(userId: string, hours = 24): Promise<HistoryPoint[]> {
-  const since = new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
-  const { data, error } = await supabase
-    .from("location_history")
-    .select("*")
-    .eq("user_id", userId)
-    .gte("recorded_at", since)
-    .order("recorded_at", { ascending: true });
-  throwIfError(error);
-  return (data ?? []).map(toHistoryPoint);
+  const end = new Date();
+  const start = new Date(end.getTime() - hours * 60 * 60 * 1000);
+  return fetchHistoryRange(userId, start, end);
+}
+
+/** Every recorded point for a member within [dayStart, dayEnd). */
+export async function getUserDayHistory(
+  userId: string,
+  dayStart: Date,
+  dayEnd: Date,
+): Promise<HistoryPoint[]> {
+  return fetchHistoryRange(userId, dayStart, dayEnd);
 }
 
 function computePresence(args: {

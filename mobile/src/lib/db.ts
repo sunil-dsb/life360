@@ -195,6 +195,61 @@ export async function setBgRationaleShown() {
   );
 }
 
+/**
+ * Persisted permission-setup flags. Stored in local_identity like the other
+ * per-device flags so the first-run rationale flow only shows once.
+ */
+export async function getPermissionSetupDone(): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["permissionSetupDone"]
+  );
+  return result.length > 0 && result[0].value === "1";
+}
+
+export async function setPermissionSetupDone() {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["permissionSetupDone", "1"]
+  );
+}
+
+export async function getNotificationsPrompted(): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["notificationsPrompted"]
+  );
+  return result.length > 0 && result[0].value === "1";
+}
+
+export async function setNotificationsPrompted() {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["notificationsPrompted", "1"]
+  );
+}
+
+export async function getBatteryPrompted(): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["batteryPrompted"]
+  );
+  return result.length > 0 && result[0].value === "1";
+}
+
+export async function setBatteryPrompted() {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["batteryPrompted", "1"]
+  );
+}
+
 export async function clearLastSentLocation() {
   const database = await getDatabase();
   await database.runAsync(

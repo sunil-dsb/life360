@@ -25,6 +25,7 @@
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_LOCATION",
         "POST_NOTIFICATIONS",
+        "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "WAKE_LOCK"
       ],
       "package": "com.safecordon.app"
@@ -36,9 +37,26 @@
       "@maplibre/maplibre-react-native",
       "expo-sqlite",
       "expo-router",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/android-icon-foreground.png",
+          "color": "#240047",
+          "defaultChannel": "default",
+          "enableRemoteNotifications": true
+        }
+      ],
       "expo-task-manager",
       "expo-system-ui",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow SafeCordon to access your location while using the app to show you and your circle on the map.",
+          "locationAlwaysAndWhenInUsePermission": "Allow SafeCordon to access your location at all times so your circle stays updated and you receive arrival alerts even when the app is closed.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isIosBackgroundLocationEnabled": false
+        }
+      ],
       [
         "expo-splash-screen",
         {

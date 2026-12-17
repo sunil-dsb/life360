@@ -49,6 +49,7 @@ export function MemberCallout({
   cameraKey,
   presence,
   member,
+  pinOffsetDp,
   onPress,
 }: ViewProps & {
   mapRef: React.RefObject<MapRef | null> | null;
@@ -57,6 +58,12 @@ export function MemberCallout({
   cameraKey: number;
   presence: MemberPresence | null;
   member: MemberLocation | null;
+  /**
+   * Displacement (dp) of the displayed pin from (lng, lat) when pins fan
+   * apart, so the pill tucks into the fanned pin instead of the true
+   * (overlapped) position. project() returns dp, so this adds directly.
+   */
+  pinOffsetDp?: { x: number; y: number };
   onPress?: () => void;
 }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
@@ -66,16 +73,21 @@ export function MemberCallout({
     height: number;
   } | null>(null);
 
+  const pinOffsetX = pinOffsetDp?.x ?? 0;
+  const pinOffsetY = pinOffsetDp?.y ?? 0;
   const projectPosition = useCallback(async () => {
     const current = mapRef?.current ?? null;
     if (!current) return;
     try {
       const p: PixelPoint = await current.project([lng, lat]);
-      setPixel({ x: p[0], y: p[1] });
+      setPixel({
+        x: p[0] + pinOffsetX,
+        y: p[1] + pinOffsetY,
+      });
     } catch {
       // projection not ready yet
     }
-  }, [mapRef, lng, lat]);
+  }, [mapRef, lng, lat, pinOffsetX, pinOffsetY]);
 
   useEffect(() => {
     void projectPosition();

@@ -12,12 +12,14 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import Animated, { useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
 import React, { useEffect, useMemo, useState } from "react";
 
+import { useGlassBlurTarget } from "@/shared/components/GlassBlurTarget";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_RED,
   GLASS_RADIUS_LG,
   GLASS_RADIUS_MD,
+  GLASS_CARD_WASH,
   glassShadow,
 } from "@/shared/theme/glass";
 import { haversineMeters } from "@/features/locations/utils/geo";
@@ -120,6 +122,93 @@ export function SosAlertDialog({
 
   const isSelf = myUserId ? myUserId === alert?.userId : false;
 
+  const blurTarget = useGlassBlurTarget();
+
+  const renderCard = () => {
+    const cardChildren = (
+      <>
+        <View style={styles.cardWash} />
+
+        {/* Pulsing SOS badge */}
+        <Animated.View style={[styles.iconChip, { transform: [{ scale: pulse }] }]}>
+          <Ionicons name="alert-circle-outline" size={30} color={GLASS_RED} />
+        </Animated.View>
+
+        <View style={styles.headerRow}>
+          <Text style={styles.brow} accessibilityRole="none">
+            🚨 SOS
+          </Text>
+          <Text style={styles.closeHint} accessibilityLabel="Dismiss alert">
+            Dismiss
+          </Text>
+        </View>
+
+        <Text style={styles.title}>
+          {senderName} needs help
+        </Text>
+
+        <View style={styles.metaRow}>
+          <Text style={styles.metaLabel}>At</Text>
+          <Text style={styles.metaValue}>{address ?? "location unavailable"}</Text>
+        </View>
+        {distanceText ? (
+          <View style={styles.metaRow}>
+            <Text style={styles.metaLabel}>Distance</Text>
+            <Text style={styles.metaValue}>{distanceText}</Text>
+          </View>
+        ) : null}
+        <View style={styles.metaRow}>
+          <Text style={styles.metaLabel}>Received</Text>
+          <Text style={styles.metaValue}>{whenText}</Text>
+        </View>
+
+        <View style={styles.buttonRow}>
+          <TouchableOpacity
+            style={[styles.button, styles.primaryButton]}
+            onPress={() => {
+              if (!alert) return;
+              onViewOnMap(alert);
+            }}
+            activeOpacity={0.8}
+            disabled={isSelf}
+          >
+            <Text style={styles.primaryText}>{isSelf ? "It's you" : "View on map"}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.button, styles.secondaryButton]}
+            onPress={onDismiss}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.secondaryText}>Dismiss</Text>
+          </TouchableOpacity>
+        </View>
+      </>
+    );
+
+    if (blurTarget.current) {
+      return (
+        <BlurView
+          intensity={60}
+          tint="default"
+          blurMethod="dimezisBlurViewSdk31Plus"
+          blurTarget={blurTarget}
+          style={[styles.card, styles.redHairline]}
+          accessibilityRole="alert"
+          accessible
+          accessibilityLabel={`SOS from ${senderName}`}
+        >
+          {cardChildren}
+        </BlurView>
+      );
+    }
+
+    return (
+      <View style={[styles.card, styles.redHairline, { backgroundColor: GLASS_CARD_WASH }]}>
+        {cardChildren}
+      </View>
+    );
+  };
+
   return (
     <Modal
       visible={visible}
@@ -138,71 +227,7 @@ export function SosAlertDialog({
           // Absorb card taps so they don't dismiss via the backdrop.
           onPress={() => {}}
         >
-          <BlurView
-            intensity={60}
-            tint="default"
-            blurMethod="dimezisBlurViewSdk31Plus"
-            style={[styles.card, styles.redHairline]}
-            accessibilityRole="alert"
-            accessible
-            accessibilityLabel={`SOS from ${senderName}`}
-          >
-            <View style={styles.cardWash} />
-
-            {/* Pulsing SOS badge */}
-            <Animated.View style={[styles.iconChip, { transform: [{ scale: pulse }] }]}>
-              <Ionicons name="alert-circle-outline" size={30} color={GLASS_RED} />
-            </Animated.View>
-
-            <View style={styles.headerRow}>
-              <Text style={styles.brow} accessibilityRole="none">
-                🚨 SOS
-              </Text>
-              <Text style={styles.closeHint} accessibilityLabel="Dismiss alert">
-                Dismiss
-              </Text>
-            </View>
-
-            <Text style={styles.title}>
-              {senderName} needs help
-            </Text>
-
-            <View style={styles.metaRow}>
-              <Text style={styles.metaLabel}>At</Text>
-              <Text style={styles.metaValue}>{address ?? "location unavailable"}</Text>
-            </View>
-            {distanceText ? (
-              <View style={styles.metaRow}>
-                <Text style={styles.metaLabel}>Distance</Text>
-                <Text style={styles.metaValue}>{distanceText}</Text>
-              </View>
-            ) : null}
-            <View style={styles.metaRow}>
-              <Text style={styles.metaLabel}>Received</Text>
-              <Text style={styles.metaValue}>{whenText}</Text>
-            </View>
-
-            <View style={styles.buttonRow}>
-              <TouchableOpacity
-                style={[styles.button, styles.primaryButton]}
-                onPress={() => {
-                  if (!alert) return;
-                  onViewOnMap(alert);
-                }}
-                activeOpacity={0.8}
-                disabled={isSelf}
-              >
-                <Text style={styles.primaryText}>{isSelf ? "It's you" : "View on map"}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.button, styles.secondaryButton]}
-                onPress={onDismiss}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.secondaryText}>Dismiss</Text>
-              </TouchableOpacity>
-            </View>
-          </BlurView>
+          {renderCard()}
         </Pressable>
       </Pressable>
     </Modal>

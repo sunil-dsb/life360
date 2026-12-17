@@ -2,6 +2,7 @@ import { StyleSheet, Text, View, ViewProps } from "react-native";
 import { Marker } from "@maplibre/maplibre-react-native";
 
 import { GLASS_INK_ON_PURPLE } from "@/shared/theme/glass";
+import { statusLabel } from "@/features/locations/utils/geo";
 
 type MemberPinProps = ViewProps & {
   userId: string;
@@ -14,6 +15,14 @@ type MemberPinProps = ViewProps & {
   lastSeenAt: string;
   status?: "at_place" | "moving" | "idle" | "offline";
   isSelected?: boolean;
+  /**
+   * Screen-space displacement (dp) from the member's true coordinate,
+   * applied when colliding pins fan apart. Passed straight to the native
+   * Marker offset: both platforms treat the JS offset in dp (Android's
+   * MLRNMarkerView multiplies by display density internally), matching
+   * MapRef.project() units.
+   */
+  offsetDp?: { x: number; y: number };
   onPress?: () => void;
 };
 
@@ -54,16 +63,28 @@ export function MemberPin({
   lat,
   lng,
   initials,
+  displayName,
+  status,
+  offsetDp,
   onPress,
 }: MemberPinProps) {
+  // Always pass an explicit offset (even [0, 0]) so a pin returning to
+  // its true spot reliably clears a previous fan offset on the native side.
+  const nativeOffset: [number, number] = [offsetDp?.x ?? 0, offsetDp?.y ?? 0];
   return (
     <Marker
       id={userId}
       lngLat={[lng, lat]}
       anchor="bottom"
+      offset={nativeOffset}
       onPress={() => onPress?.()}
     >
-      <View style={styles.marker}>
+      <View
+        style={styles.marker}
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={`${displayName ?? userId}${status ? `, ${statusLabel(status)}` : ""}`}
+      >
         <View style={styles.ring}>
           <View style={styles.disc}>
             <Text style={styles.initials} allowFontScaling={false}>

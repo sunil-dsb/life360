@@ -2,7 +2,13 @@ import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from "rea
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useCallback } from "react";
 
-import { GLASS_INK, GLASS_INK_MUTED, GLASS_RED } from "@/shared/theme/glass";
+import {
+  BUTTON_ACCENT_PURPLE,
+  elevatedButtonStyle,
+  GLASS_INK,
+  GLASS_INK_MUTED,
+  GLASS_RED,
+} from "@/shared/theme/glass";
 
 type ErrorNoticeProps = {
   title: string;
@@ -63,16 +69,14 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: "rgba(124, 58, 237, 0.10)",
-    borderWidth: 1,
-    borderColor: "rgba(124, 58, 237, 0.30)",
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 12,
+    ...elevatedButtonStyle("secondary", "compact"),
   },
   retryText: {
     fontSize: 13,
-    fontWeight: "700",
-    color: "#7C3AED",
+    fontWeight: "600",
+    color: BUTTON_ACCENT_PURPLE,
   },
 });

@@ -1,21 +1,23 @@
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { ScrollView } from "react-native-gesture-handler";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import React from "react";
 
 import { SheetHeader } from "@/shared/components/SheetHeader";
+import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { GLASS_INK, GLASS_INK_MUTED, GLASS_PURPLE } from "@/shared/theme/glass";
 import { sinceLabel, statusLabel } from "@/features/locations/utils/geo";
 import type { MemberLocation } from "@/features/locations/types";
 
 type ClusterMembersSheetProps = {
   onClose: () => void;
-  /** Members collapsed into the tapped cluster pin. */
+  /** Members collapsed into the tapped group pin. */
   members: MemberLocation[];
   onSelect: (userId: string) => void;
 };
 
 /**
- * Picker shown when a cluster pin (5+ co-located members) is tapped.
+ * Picker shown when a grouped member pin (2+ co-located members) is tapped.
  * Selecting a row opens that member's normal detail sheet.
  */
 export function ClusterMembersSheet({ onClose, members, onSelect }: ClusterMembersSheetProps) {
@@ -46,15 +48,13 @@ export function ClusterMembersSheet({ onClose, members, onSelect }: ClusterMembe
               <TouchableOpacity
                 key={m.userId}
                 style={styles.row}
-                activeOpacity={0.7}
+                activeOpacity={0.75}
                 accessibilityRole="button"
                 accessibilityLabel={`${m.displayName}, ${metaParts.join(", ")}`}
                 onPress={() => onSelect(m.userId)}
               >
-                <View style={styles.avatar}>
-                  <Text style={styles.avatarText} allowFontScaling={false}>
-                    {(m.displayName ?? m.userId ?? "?").charAt(0).toUpperCase()}
-                  </Text>
+                <View style={styles.avatarRing}>
+                  <ProfileAvatar uri={m.avatarUrl} name={m.displayName} size={40} />
                 </View>
                 <View style={styles.info}>
                   <Text style={styles.name} numberOfLines={1}>
@@ -64,6 +64,7 @@ export function ClusterMembersSheet({ onClose, members, onSelect }: ClusterMembe
                     {metaParts.join(" · ")}
                   </Text>
                 </View>
+                <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
               </TouchableOpacity>
             );
           })}
@@ -84,26 +85,21 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 12,
-    backgroundColor: "rgba(255,255,255,0.5)",
-    borderRadius: 12,
+    backgroundColor: "rgba(255,255,255,0.68)",
+    borderRadius: 14,
     marginHorizontal: 16,
   },
-  avatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+  avatarRing: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     borderWidth: 2,
     borderColor: "#FFFFFF",
-    backgroundColor: GLASS_PURPLE,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
-  },
-  avatarText: {
-    color: "#FFFFFF",
-    fontWeight: "700",
-    fontSize: 15,
   },
   info: {
     flex: 1,

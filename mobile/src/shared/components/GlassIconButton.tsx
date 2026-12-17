@@ -3,10 +3,10 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useCallback, useMemo } from "react";
 
 import {
+  buttonGlassOverlay,
+  buttonHalo,
+  BUTTON_RADIUS,
   glassButton,
-  GLASS_BUTTON_WASH,
-  GLASS_BUTTON_WASH_PURPLE,
-  GLASS_RADIUS_MD,
 } from "@/shared/theme/glass";
 import { GlassSurface } from "./GlassSurface";
 
@@ -65,24 +65,30 @@ export function GlassIconButton({
   // just the glyph so it sits cleanly over the map or sheet.
   const isPlain = wash === "none";
 
+  const borderRadius = useMemo(
+    () => (shape === "circle" ? buttonSize / 2 : BUTTON_RADIUS),
+    [shape, buttonSize],
+  );
+
   const surfaceStyle = useMemo(
     () => [
       wash === "none"
         ? { backgroundColor: "transparent" as const }
-        : glassButton(shape === "circle" ? buttonSize / 2 : undefined),
+        : glassButton(borderRadius),
       { width: buttonSize, height: buttonSize },
     ],
-    [wash, shape, buttonSize],
+    [wash, borderRadius, buttonSize],
   );
 
-  const washColor = useMemo(() => {
+  const haloStyle = useMemo(() => {
     if (isPlain) return undefined;
-    return wash === "purple" ? GLASS_BUTTON_WASH_PURPLE : GLASS_BUTTON_WASH;
-  }, [isPlain, wash]);
+    if (disabled) return buttonHalo("disabled");
+    return wash === "purple" ? buttonHalo("primary") : buttonHalo("secondary");
+  }, [isPlain, disabled, wash]);
 
-  const borderRadius = useMemo(
-    () => (shape === "circle" ? buttonSize / 2 : GLASS_RADIUS_MD),
-    [shape, buttonSize],
+  const overlayStyle = useMemo(
+    () => (isPlain ? undefined : buttonGlassOverlay(wash === "purple" ? "purple" : "light")),
+    [isPlain, wash],
   );
 
   return (
@@ -119,11 +125,12 @@ export function GlassIconButton({
       ) : (
         <Animated.View
           style={[
-            { width: buttonSize, height: buttonSize },
+            { width: buttonSize, height: buttonSize, borderRadius },
+            haloStyle,
             { transform: [{ scale: scaleAnimValue }] },
           ]}
         >
-          <GlassSurface style={surfaceStyle} tint="default" washColor={washColor}>
+          <GlassSurface style={surfaceStyle} tint="default" washStyle={overlayStyle}>
             <Ionicons
               name={icon}
               size={size}

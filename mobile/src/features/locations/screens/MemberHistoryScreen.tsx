@@ -13,9 +13,6 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   Map,
   Camera,
-  Marker,
-  GeoJSONSource,
-  Layer,
   type CameraRef,
 } from "@maplibre/maplibre-react-native";
 
@@ -41,8 +38,6 @@ import {
 // location_history is retained for 30 days (supabase/migrations/0002).
 const MAX_DAY_OFFSET = 29;
 
-type HistoryMode = "pins" | "route";
-
 function formatClock(iso: string): string {
   return new Date(iso).toLocaleTimeString([], {
     hour: "numeric",
@@ -67,7 +62,6 @@ export default function MemberHistoryScreen() {
   const [mapReady, setMapReady] = useState(false);
 
   const [dayOffset, setDayOffset] = useState(0);
-  const [mode, setMode] = useState<HistoryMode>("pins");
   const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
@@ -108,18 +102,6 @@ export default function MemberHistoryScreen() {
 
   const pinData = useMemo(() => buildHistoryPins(history), [history]);
 
-  const routeFeature = useMemo<GeoJSON.Feature<GeoJSON.LineString>>(
-    () => ({
-      type: "Feature",
-      properties: {},
-      geometry: {
-        type: "LineString",
-        coordinates: history.map((p) => [p.lng, p.lat]),
-      },
-    }),
-    [history],
-  );
-
   // Fit the camera to the day's pins whenever the day's data changes.
   useEffect(() => {
     if (!mapReady || loading || error) return;
@@ -158,8 +140,6 @@ export default function MemberHistoryScreen() {
     dayOffset <= 1 ? dayOffsetDateLabel(dayOffset) : null;
 
   const hasPoints = history.length > 0;
-  const firstPoint = history[0];
-  const lastPoint = history[history.length - 1];
   const selectedDef = selectedPin ? TIME_OF_DAY[selectedPin.bucket] : null;
 
   return (
@@ -181,53 +161,16 @@ export default function MemberHistoryScreen() {
           maxZoom={18}
         />
 
-        {mode === "pins" && hasPoints && (
+        {hasPoints && (
           <HistoryPinsLayer
             id="member-history-pins"
             data={pinData.collection}
             onPinPress={(pin) => setSelectedPin(pin)}
           />
         )}
-
-        {mode === "route" && hasPoints && (
-          <>
-            {history.length >= 2 && (
-              <GeoJSONSource id="member-history-route" data={routeFeature}>
-                <Layer
-                  type="line"
-                  id="member-history-route-line"
-                  source="member-history-route"
-                  paint={{ "line-color": "#007AFF", "line-width": 4 }}
-                />
-              </GeoJSONSource>
-            )}
-            {firstPoint && (
-              <Marker
-                id="member-history-start"
-                lngLat={[firstPoint.lng, firstPoint.lat]}
-                anchor="bottom"
-              >
-                <View style={[styles.pinBadge, styles.pinStart]}>
-                  <Text style={styles.pinText}>Start</Text>
-                </View>
-              </Marker>
-            )}
-            {lastPoint && (
-              <Marker
-                id="member-history-last"
-                lngLat={[lastPoint.lng, lastPoint.lat]}
-                anchor="bottom"
-              >
-                <View style={[styles.pinBadge, styles.pinLast]}>
-                  <Text style={styles.pinText}>Last</Text>
-                </View>
-              </Marker>
-            )}
-          </>
-        )}
       </Map>
 
-      {/* Header: back + title + Pins/Route toggle, then day navigator */}
+      {/* Header: back + title, then day navigator */}
       <View
         style={[styles.headerWrap, { paddingTop: insets.top + 6 }]}
         pointerEvents="box-none"
@@ -245,27 +188,6 @@ export default function MemberHistoryScreen() {
             <Text style={styles.title} numberOfLines={1}>
               Location history
             </Text>
-            <View style={styles.modeToggle}>
-              {(["pins", "route"] as const).map((m) => {
-                const active = mode === m;
-                return (
-                  <TouchableOpacity
-                    key={m}
-                    style={[styles.modeButton, active && styles.modeButtonActive]}
-                    onPress={() => {
-                      setMode(m);
-                      setSelectedPin(null);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                  >
-                    <Text style={[styles.modeText, active && styles.modeTextActive]}>
-                      {m === "pins" ? "Pins" : "Route"}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
           </View>
 
           <View style={styles.dayRow}>
@@ -343,7 +265,7 @@ export default function MemberHistoryScreen() {
         style={[styles.bottomWrap, { paddingBottom: insets.bottom + 10 }]}
         pointerEvents="box-none"
       >
-        {mode === "pins" && selectedPin && selectedDef && (
+        {selectedPin && selectedDef && (
           <View style={styles.pinCard}>
             <View
               style={[styles.legendDot, { backgroundColor: selectedDef.color }]}
@@ -370,49 +292,34 @@ export default function MemberHistoryScreen() {
 
         {!error && (loading || hasPoints) && (
           <View style={styles.legendCard}>
-            {mode === "pins" ? (
-              <>
-                <View style={styles.legendHeader}>
-                  <Text style={styles.legendTitle}>
-                    {loading
-                      ? "Loading…"
-                      : `${pinData.totalPoints} ${
-                          pinData.totalPoints === 1 ? "point" : "points"
-                        } · ${pinData.pinCount} ${
-                          pinData.pinCount === 1 ? "pin" : "pins"
-                        }`}
-                  </Text>
-                  <Text style={styles.legendHint}>Pin color = time of day</Text>
-                </View>
-                <View style={styles.legendGrid}>
-                  {TIME_OF_DAY_ORDER.map((key) => {
-                    const def = TIME_OF_DAY[key];
-                    return (
-                      <View key={key} style={styles.legendItem}>
-                        <View
-                          style={[styles.legendDot, { backgroundColor: def.color }]}
-                        />
-                        <View style={styles.legendItemText}>
-                          <Text style={styles.legendLabel}>{def.label}</Text>
-                          <Text style={styles.legendRange}>{def.rangeLabel}</Text>
-                        </View>
-                      </View>
-                    );
-                  })}
-                </View>
-              </>
-            ) : (
-              <View style={styles.legendHeader}>
-                <Text style={styles.legendTitle}>
-                  {loading
-                    ? "Loading…"
-                    : `${history.length} ${
-                        history.length === 1 ? "point" : "points"
-                      } in route`}
-                </Text>
-                <Text style={styles.legendHint}>Start → Last</Text>
-              </View>
-            )}
+            <View style={styles.legendHeader}>
+              <Text style={styles.legendTitle}>
+                {loading
+                  ? "Loading…"
+                  : `${pinData.totalPoints} ${
+                      pinData.totalPoints === 1 ? "point" : "points"
+                    } · ${pinData.pinCount} ${
+                      pinData.pinCount === 1 ? "pin" : "pins"
+                    }`}
+              </Text>
+              <Text style={styles.legendHint}>Pin color = time of day</Text>
+            </View>
+            <View style={styles.legendGrid}>
+              {TIME_OF_DAY_ORDER.map((key) => {
+                const def = TIME_OF_DAY[key];
+                return (
+                  <View key={key} style={styles.legendItem}>
+                    <View
+                      style={[styles.legendDot, { backgroundColor: def.color }]}
+                    />
+                    <View style={styles.legendItemText}>
+                      <Text style={styles.legendLabel}>{def.label}</Text>
+                      <Text style={styles.legendRange}>{def.rangeLabel}</Text>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
           </View>
         )}
       </View>
@@ -467,28 +374,6 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: GLASS_INK,
     letterSpacing: -0.2,
-  },
-  modeToggle: {
-    flexDirection: "row",
-    padding: 3,
-    borderRadius: 12,
-    backgroundColor: "rgba(0, 0, 0, 0.05)",
-  },
-  modeButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 9,
-  },
-  modeButtonActive: {
-    backgroundColor: GLASS_PURPLE,
-  },
-  modeText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: GLASS_INK_MUTED,
-  },
-  modeTextActive: {
-    color: "#FFFFFF",
   },
   dayRow: {
     flexDirection: "row",
@@ -679,23 +564,5 @@ const styles = StyleSheet.create({
     color: GLASS_INK_MUTED,
     lineHeight: 14,
     marginTop: 1,
-  },
-  pinBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#FFFFFF",
-  },
-  pinText: {
-    fontSize: 11,
-    fontWeight: "bold",
-    color: "#FFFFFF",
-  },
-  pinStart: {
-    backgroundColor: "#4CAF50",
-  },
-  pinLast: {
-    backgroundColor: "#F44336",
   },
 });

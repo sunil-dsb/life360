@@ -1,15 +1,15 @@
 import { useRouter } from "expo-router";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   ActivityIndicator,
   Share,
   StyleSheet,
-  Switch,
   Text,
   TouchableOpacity,
   View,
   StatusBar,
   ScrollView,
+  type ScrollViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Feather from "@expo/vector-icons/Feather";
@@ -22,10 +22,14 @@ import {
   GlassTextField,
   GlassButton,
   GlassIconButton,
+  KeyboardSafeView,
   hideDialog,
   showDialog,
+  useKeyboardFocusScroll,
 } from "@/shared/components";
 import {
+  BUTTON_ACCENT_PURPLE,
+  elevatedButtonStyle,
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_PURPLE,
@@ -57,9 +61,7 @@ import {
   type CircleInvite,
 } from "@/features/circles/services/invites";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
-import { signOutUser } from "@/features/auth/services/auth";
-import { applySharingPaused } from "@/features/locations/services/sharing";
-import { getCircleId, getSharingPaused, setCircleId } from "@/lib/db";
+import { getCircleId, setCircleId } from "@/lib/db";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { getCurrentUserId } from "@/lib/supabase";
 
@@ -167,6 +169,8 @@ type CircleData = {
 export default function CircleSettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scheduleScroll = useKeyboardFocusScroll(scrollRef);
   const [circle, setCircle] = useState<CircleData | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [editingIcon, setEditingIcon] = useState(false);
@@ -181,22 +185,18 @@ export default function CircleSettingsScreen() {
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [sharingPaused, setSharingPausedState] = useState(false);
-  const [accountBusy, setAccountBusy] = useState(false);
 
   const isAdmin = myRole === "admin";
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [savedCircleId, savedUserId, paused] = await Promise.all([
+      const [savedCircleId, savedUserId] = await Promise.all([
         getCircleId(),
         getCurrentUserId(),
-        getSharingPaused().catch(() => false),
       ]);
       if (cancelled) return;
       if (savedUserId) setUserId(savedUserId);
-      setSharingPausedState(paused);
       setError(null);
       if (!savedCircleId) {
         setLoading(false);
@@ -232,37 +232,6 @@ export default function CircleSettingsScreen() {
   }, [reloadTick]);
 
   const members = circle?.members ?? [];
-
-  const handleToggleSharing = async (share: boolean) => {
-    const paused = !share;
-    setAccountBusy(true);
-    setSharingPausedState(paused);
-    try {
-      await applySharingPaused(paused, userId);
-    } catch (e) {
-      setSharingPausedState(!paused);
-      setError(e instanceof Error ? e.message : "Could not update sharing.");
-    } finally {
-      setAccountBusy(false);
-    }
-  };
-
-  const handleSignOutPress = () => {
-    showDialog({
-      tone: "danger",
-      icon: "log-out-outline",
-      title: "Sign out?",
-      message:
-        "You will need to sign in again. Location sharing from this device will stop.",
-      confirmLabel: "Sign out",
-      cancelLabel: "Cancel",
-      onConfirm: async () => {
-        await signOutUser();
-        hideDialog();
-        router.replace("/");
-      },
-    });
-  };
 
   const activeInviteCode =
     invite && inviteStatus(invite) === "active" ? invite.code : null;
@@ -445,14 +414,16 @@ export default function CircleSettingsScreen() {
   if (!circle) return null;
 
   return (
-    <View style={styles.container}>
+    <KeyboardSafeView style={styles.container}>
       <StatusBar barStyle="dark-content" />
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: Math.max(insets.bottom, 24) + 16 },
         ]}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
       {/* Circle identity: icon + name */}
       <View style={styles.sectionLabel}>
@@ -519,7 +490,7 @@ export default function CircleSettingsScreen() {
                   setEditingName(true);
                 }}
               >
-                <Feather name="edit-2" size={14} color={GLASS_PURPLE} />
+                <Feather name="edit-2" size={14} color={BUTTON_ACCENT_PURPLE} />
                 <Text style={styles.editPillText}>Edit</Text>
               </TouchableOpacity>
             )}
@@ -550,6 +521,7 @@ export default function CircleSettingsScreen() {
                   placeholder={circle.name}
                   autoCapitalize="words"
                   returnKeyType="done"
+                  onFocus={() => scheduleScroll(0)}
                   onSubmitEditing={handleRename}
                   maxLength={50}
                 />
@@ -576,7 +548,7 @@ export default function CircleSettingsScreen() {
                     fullWidth={false}
                     height={42}
                     radius={GLASS_RADIUS_MD}
-                    style={[styles.nameActionBtn, styles.cancelActionBtn]}
+                    style={styles.nameActionBtn}
                   >
                     Cancel
                   </GlassButton>
@@ -736,59 +708,81 @@ export default function CircleSettingsScreen() {
           )}
         </View>
       </SolidSurface>
-      {/* Location sharing privacy toggle */}
-      <View style={styles.sectionLabel}>
-        <Text style={styles.sectionTitle}>Location sharing</Text>
-      </View>
-      <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
-        <View style={styles.accountCardInner}>
-          <View style={styles.accountRow}>
-            <View style={styles.accountTextWrap}>
-              <Text style={styles.accountTitle}>Share my location</Text>
-              <Text style={styles.accountDesc}>
-                When off, this device stops sending your location and your circle will
-                see you as offline.
-              </Text>
-            </View>
-            <Switch
-              value={!sharingPaused}
-              onValueChange={(share) => void handleToggleSharing(share)}
-              disabled={accountBusy}
-              trackColor={{ false: "rgba(26, 26, 30, 0.25)", true: GLASS_PURPLE }}
-              thumbColor="#FFFFFF"
-              accessibilityLabel="Share my location"
-            />
-          </View>
-        </View>
-      </SolidSurface>
-
-      {/* Join another circle */}
+      {/* Create or join another circle */}
       <View style={styles.sectionLabel}>
         <Text style={styles.sectionTitle}>More circles</Text>
       </View>
       <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
-        <GlassButton
-          variant="secondary"
+        <TouchableOpacity
+          style={styles.accountNavRow}
+          activeOpacity={0.75}
+          onPress={() => router.push("/create-circle")}
+          accessibilityRole="button"
+          accessibilityLabel="Create a new circle"
+        >
+          <View style={styles.accountNavIcon}>
+            <Ionicons name="add-circle-outline" size={20} color={GLASS_PURPLE} />
+          </View>
+          <View style={styles.accountTextWrap}>
+            <Text style={styles.accountTitle}>Create a new circle</Text>
+            <Text style={styles.accountDesc}>Start another private group for family or friends.</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+        </TouchableOpacity>
+
+        <View style={styles.divider} />
+
+        <TouchableOpacity
+          style={styles.accountNavRow}
+          activeOpacity={0.75}
           onPress={() => router.push("/join-circle")}
-          fullWidth
-          height={48}
-          radius={GLASS_RADIUS_MD}
+          accessibilityRole="button"
           accessibilityLabel="Join another circle"
         >
-          <View style={styles.addRow}>
+          <View style={styles.accountNavIcon}>
             <Ionicons name="people-outline" size={18} color={GLASS_PURPLE} />
-            <Text style={styles.addText}>Join another circle</Text>
           </View>
-        </GlassButton>
+          <View style={styles.accountTextWrap}>
+            <Text style={styles.accountTitle}>Join another circle</Text>
+            <Text style={styles.accountDesc}>Enter an invite code or scan a QR code.</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+        </TouchableOpacity>
+      </SolidSurface>
+
+      {/* Account shortcut -> Settings hub (profile, sharing pause, devices, sign out) */}
+      <View style={styles.sectionLabel}>
+        <Text style={styles.sectionTitle}>Account &amp; privacy</Text>
+      </View>
+      <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+        <TouchableOpacity
+          style={styles.accountNavRow}
+          activeOpacity={0.75}
+          onPress={() => router.push("/settings")}
+          accessibilityRole="button"
+          accessibilityLabel="Account and profile settings"
+        >
+          <View style={styles.accountNavIcon}>
+            <Ionicons name="person-outline" size={18} color={GLASS_PURPLE} />
+          </View>
+          <View style={styles.accountTextWrap}>
+            <Text style={styles.accountTitle}>Profile, sharing &amp; devices</Text>
+            <Text style={styles.accountDesc}>
+              Edit your profile, pause location sharing, or manage signed-in phones.
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+        </TouchableOpacity>
       </SolidSurface>
 
       {/* Danger zone: leave or delete */}
       <View style={styles.sectionLabel}>
         <Text style={styles.sectionTitle}>Danger zone</Text>
       </View>
-      <SolidSurface style={isAdmin ? styles.cardDangerAction : styles.cardLeave} washColor="#FFFFFF" shadowless>
+      <View style={isAdmin ? styles.cardDangerAction : styles.cardLeave}>
         <GlassButton
-          variant="secondary"
+          variant="rose"
+          icon="log-out-outline"
           onPress={() => {
             if (!circle?.id || !userId) return;
             showDialog({
@@ -808,54 +802,29 @@ export default function CircleSettingsScreen() {
             });
           }}
           fullWidth
-          height={48}
-          radius={GLASS_RADIUS_MD}
+          height={50}
         >
-          <View style={styles.leaveRow}>
-            <Ionicons name="log-out-outline" size={18} color={GLASS_RED} />
-            <Text style={styles.leaveText}>Leave Circle</Text>
-          </View>
+          Leave Circle
         </GlassButton>
-      </SolidSurface>
+      </View>
 
       {isAdmin && (
-        <SolidSurface style={styles.cardLeave} washColor="#FFFFFF" shadowless>
+        <View style={styles.cardLeave}>
           <GlassButton
             variant="danger"
             icon="trash-outline"
             onPress={handleDeleteCircle}
             disabled={savingCircle}
             fullWidth
-            height={48}
-            radius={GLASS_RADIUS_MD}
+            height={50}
             accessibilityLabel="Delete circle"
           >
             Delete Circle
           </GlassButton>
-        </SolidSurface>
+        </View>
       )}
-
-      {/* Account: sign out */}
-      <View style={styles.sectionLabel}>
-        <Text style={styles.sectionTitle}>Account</Text>
-      </View>
-      <SolidSurface style={styles.cardAccount} washColor="#FFFFFF" shadowless>
-        <GlassButton
-          variant="secondary"
-          onPress={handleSignOutPress}
-          disabled={accountBusy}
-          fullWidth
-          height={48}
-          radius={GLASS_RADIUS_MD}
-        >
-          <View style={styles.leaveRow}>
-            <Ionicons name="log-out-outline" size={18} color={GLASS_RED} />
-            <Text style={styles.leaveText}>Sign out</Text>
-          </View>
-        </GlassButton>
-      </SolidSurface>
     </ScrollView>
-    </View>
+    </KeyboardSafeView>
   );
 }
 
@@ -896,16 +865,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "600",
     color: GLASS_INK,
-  },
-  addRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  addText: {
-    fontSize: 15,
-    fontWeight: "600",
-    color: GLASS_PURPLE,
   },
   card: {
     marginHorizontal: 16,
@@ -962,12 +921,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: "rgba(124, 58, 237, 0.10)",
+    ...elevatedButtonStyle("secondary", "compact"),
   },
   editPillText: {
     fontSize: 13,
     fontWeight: "600",
-    color: GLASS_PURPLE,
+    color: BUTTON_ACCENT_PURPLE,
   },
   inlineEditor: {
     gap: 8,
@@ -984,10 +943,6 @@ const styles = StyleSheet.create({
   },
   nameActionBtn: {
     flex: 1,
-  },
-  cancelActionBtn: {
-    borderWidth: 1,
-    borderColor: "rgba(26, 26, 30, 0.12)",
   },
   divider: {
     height: 1,
@@ -1065,27 +1020,24 @@ const styles = StyleSheet.create({
   cardDangerAction: {
     marginHorizontal: 16,
     marginBottom: 10,
-    overflow: "hidden",
   },
   cardLeave: {
     marginHorizontal: 16,
     marginBottom: 24,
-    overflow: "hidden",
   },
-  cardAccount: {
-    marginHorizontal: 16,
-    marginBottom: 24,
-    overflow: "hidden",
-  },
-  accountCardInner: {
-    padding: 12,
-    gap: 12,
-  },
-  accountRow: {
+  accountNavRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    padding: 14,
     gap: 12,
+  },
+  accountNavIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: "rgba(124, 58, 237, 0.10)",
+    alignItems: "center",
+    justifyContent: "center",
   },
   accountTextWrap: {
     flex: 1,
@@ -1187,17 +1139,6 @@ const styles = StyleSheet.create({
   emptyText: {
     fontSize: 14,
     color: GLASS_INK_MUTED,
-  },
-  leaveRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    justifyContent: "center",
-  },
-  leaveText: {
-    fontSize: 15,
-    fontWeight: "600",
-    color: GLASS_RED,
   },
   dialogCodeContainer: {
     flexDirection: "row",

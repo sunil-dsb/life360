@@ -1,0 +1,328 @@
+import Ionicons from "@expo/vector-icons/Ionicons";
+import { useRouter } from "expo-router";
+import { StatusBar } from "expo-status-bar";
+import React, { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { signOutUser } from "@/features/auth/services/auth";
+import { useAuthStore } from "@/features/auth/store/authStore";
+import { SolidSurface, hideDialog, showDialog } from "@/shared/components";
+import { ErrorNotice } from "@/shared/components/ErrorNotice";
+import {
+  BUTTON_INK_ROSE,
+  elevatedButtonStyle,
+  GLASS_GREEN,
+  GLASS_INK,
+  GLASS_INK_MUTED,
+  GLASS_PURPLE,
+  SCREEN_BACKGROUND,
+} from "@/shared/theme/glass";
+import {
+  getMyDevices,
+  revokeDevice,
+  syncCurrentDevice,
+} from "../services/devices";
+import type { UserDeviceDto } from "../types";
+
+function formatLastActive(iso: string): string {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(diffMs) || diffMs < 60_000) return "Active just now";
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `Active ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Active ${hrs}h ago`;
+  return new Date(iso).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function platformIcon(platform: UserDeviceDto["platform"]): keyof typeof Ionicons.glyphMap {
+  if (platform === "android") return "logo-android";
+  if (platform === "ios") return "logo-apple";
+  return "phone-portrait-outline";
+}
+
+export default function DevicesScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const clearAuth = useAuthStore((s) => s.clearAuth);
+
+  const [devices, setDevices] = useState<UserDeviceDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await syncCurrentDevice({ isLogin: false });
+        const list = await getMyDevices();
+        if (cancelled) return;
+        // Put the current device first for quick recognition.
+        setDevices(
+          [...list].sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent))
+        );
+        setError(null);
+      } catch (e) {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : "Failed to load signed-in devices.");
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadTick]);
+
+  const handleRevoke = (device: UserDeviceDto) => {
+    if (device.isCurrent) {
+      showDialog({
+        tone: "danger",
+        icon: "log-out-outline",
+        title: "Sign out this device?",
+        message: "You will be signed out and location sharing will stop.",
+        confirmLabel: "Sign out",
+        cancelLabel: "Cancel",
+        onConfirm: async () => {
+          await signOutUser();
+          clearAuth();
+          hideDialog();
+          router.replace("/");
+        },
+      });
+      return;
+    }
+
+    showDialog({
+      tone: "danger",
+      icon: "log-out-outline",
+      title: `Sign out ${device.deviceName}?`,
+      message: "This device will be signed out the next time it opens SafeCordon.",
+      confirmLabel: "Sign out device",
+      cancelLabel: "Cancel",
+      onConfirm: async () => {
+        await revokeDevice(device.id);
+        setDevices((curr) => curr.filter((d) => d.id !== device.id));
+      },
+    });
+  };
+
+  if (loading && devices.length === 0) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" color={GLASS_PURPLE} />
+      </View>
+    );
+  }
+
+  if (error && devices.length === 0) {
+    return (
+      <View style={styles.errorWrap}>
+        <ErrorNotice
+          title="Couldn't load devices"
+          message={error}
+          onRetry={() => {
+            setLoading(true);
+            setError(null);
+            setReloadTick((t) => t + 1);
+          }}
+        />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.container}>
+      <StatusBar style="dark" />
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, 24) + 16 },
+        ]}
+      >
+        <Text style={styles.helperText}>
+          Active phones signed into your SafeCordon account. Sign out any device you no
+          longer recognize.
+        </Text>
+
+        {devices.length === 0 ? (
+          <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+            <View style={styles.emptyBox}>
+              <Ionicons name="phone-portrait-outline" size={28} color={GLASS_INK_MUTED} />
+              <Text style={styles.emptyText}>No active devices found.</Text>
+            </View>
+          </SolidSurface>
+        ) : (
+          devices.map((device) => {
+            const metaParts = [
+              device.osVersion,
+              device.appVersion ? `v${device.appVersion}` : null,
+            ].filter(Boolean);
+
+            return (
+              <SolidSurface
+                key={device.id}
+                style={styles.card}
+                washColor="#FFFFFF"
+                shadowless
+              >
+                <View style={styles.deviceRow}>
+                  <View style={styles.iconTile}>
+                    <Ionicons
+                      name={platformIcon(device.platform)}
+                      size={22}
+                      color={GLASS_PURPLE}
+                    />
+                  </View>
+
+                  <View style={styles.deviceInfo}>
+                    <View style={styles.nameRow}>
+                      <Text style={styles.deviceName} numberOfLines={1}>
+                        {device.deviceName}
+                      </Text>
+                      {device.isCurrent && (
+                        <View style={styles.currentBadge}>
+                          <Text style={styles.currentBadgeText}>This device</Text>
+                        </View>
+                      )}
+                    </View>
+                    {metaParts.length > 0 && (
+                      <Text style={styles.metaText}>{metaParts.join(" · ")}</Text>
+                    )}
+                    <Text style={styles.metaText}>
+                      {formatLastActive(device.lastActiveAt)}
+                    </Text>
+                  </View>
+
+                  <TouchableOpacity
+                    style={styles.revokeButton}
+                    activeOpacity={0.75}
+                    onPress={() => handleRevoke(device)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Sign out ${device.deviceName}`}
+                  >
+                    <Text style={styles.revokeButtonText}>Sign out</Text>
+                  </TouchableOpacity>
+                </View>
+              </SolidSurface>
+            );
+          })
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: SCREEN_BACKGROUND,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    paddingTop: 14,
+  },
+  center: {
+    flex: 1,
+    backgroundColor: SCREEN_BACKGROUND,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  errorWrap: {
+    flex: 1,
+    backgroundColor: SCREEN_BACKGROUND,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+  },
+  helperText: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: GLASS_INK_MUTED,
+    marginHorizontal: 16,
+    marginBottom: 12,
+  },
+  card: {
+    marginHorizontal: 16,
+    marginBottom: 10,
+    overflow: "hidden",
+  },
+  deviceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 14,
+    gap: 12,
+  },
+  iconTile: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: "rgba(124, 58, 237, 0.10)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  deviceInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  nameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexWrap: "wrap",
+  },
+  deviceName: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: GLASS_INK,
+    flexShrink: 1,
+  },
+  currentBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: "rgba(16, 185, 129, 0.12)",
+  },
+  currentBadgeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: GLASS_GREEN,
+  },
+  metaText: {
+    fontSize: 12,
+    color: GLASS_INK_MUTED,
+  },
+  revokeButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    ...elevatedButtonStyle("rose", "compact"),
+  },
+  revokeButtonText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: BUTTON_INK_ROSE,
+  },
+  emptyBox: {
+    padding: 28,
+    alignItems: "center",
+    gap: 8,
+  },
+  emptyText: {
+    fontSize: 14,
+    color: GLASS_INK_MUTED,
+  },
+});

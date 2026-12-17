@@ -1,8 +1,6 @@
 import { useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import {
-  KeyboardAvoidingView,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -30,7 +28,12 @@ import {
 } from "@/features/circles/constants/circleIcons";
 import { updateCircleIcon } from "@/features/circles/services/circles";
 
-import { GlassButton, GlassTextField } from "@/shared/components";
+import {
+  GlassButton,
+  GlassTextField,
+  KeyboardSafeView,
+  useKeyboardFocusScroll,
+} from "@/shared/components";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
@@ -66,23 +69,10 @@ export default function OnboardingScreen() {
   const isJoinStep = step === "join-circle";
 
   const scrollViewRef = useRef<ScrollViewInstance>(null);
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Keep the focused field (and its CTA) above the keyboard. Android's
-  // adjustResize + this delay after focus lets the field settle first.
+  const scheduleFocusScroll = useKeyboardFocusScroll(scrollViewRef);
   const handleFieldFocus = useCallback(() => {
-    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-    scrollTimerRef.current = setTimeout(() => {
-      scrollViewRef.current?.scrollToEnd({ animated: true });
-    }, 300);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-    },
-    []
-  );
+    scheduleFocusScroll("end");
+  }, [scheduleFocusScroll]);
 
   // After sign-in: skip the name step when Google/profile already gave us a
   // name; only show it as a fallback when no name exists anywhere.
@@ -222,16 +212,12 @@ export default function OnboardingScreen() {
   return (
     <View style={styles.container}>
       <StatusBar style="light" />
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={0}
-      >
+      <KeyboardSafeView style={styles.flex}>
         <ScrollView
           ref={scrollViewRef}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
-          automaticallyAdjustKeyboardInsets
+          keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.contentInner}>
@@ -472,7 +458,7 @@ export default function OnboardingScreen() {
             </View>
       </View>
     </ScrollView>
-  </KeyboardAvoidingView>
+  </KeyboardSafeView>
     </View>
   );
 }

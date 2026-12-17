@@ -3,16 +3,17 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useCallback, useMemo } from "react";
 
 import {
-  GLASS_BUTTON_WASH,
-  GLASS_PURPLE,
-  GLASS_INK,
-  GLASS_INK_MUTED,
+  BUTTON_ACCENT_PURPLE,
+  BUTTON_INK_DARK,
+  BUTTON_INK_MUTED,
+  BUTTON_INK_ROSE,
+  BUTTON_RADIUS,
+  buttonHalo,
+  buttonSurface,
   GLASS_INK_ON_PURPLE,
-  GLASS_RADIUS_MD,
-  GLASS_RED,
 } from "@/shared/theme/glass";
 
-type GlassButtonVariant = "primary" | "secondary" | "danger";
+type GlassButtonVariant = "primary" | "secondary" | "danger" | "rose";
 
 type GlassButtonProps = ViewProps & {
   children: React.ReactNode;
@@ -48,7 +49,7 @@ export function GlassButton({
   fullWidth = true,
   width,
   height = 50,
-  radius = GLASS_RADIUS_MD,
+  radius = BUTTON_RADIUS,
   accessibilityLabel,
   style,
   ...props
@@ -60,7 +61,7 @@ export function GlassButton({
   const pressIn = useCallback(() => {
     if (isDisabled) return;
     Animated.timing(scaleAnimValue, {
-      toValue: 0.94,
+      toValue: 0.955,
       duration: 80,
       useNativeDriver: true,
     }).start();
@@ -81,25 +82,24 @@ export function GlassButton({
     onPress?.();
   }, [isDisabled, onPress]);
 
-  const config = useMemo(() => {
+  const textColor = useMemo(() => {
+    if (isDisabled) return BUTTON_INK_MUTED;
     switch (variant) {
       case "primary":
-        return {
-          wash: GLASS_PURPLE,
-          textColor: GLASS_INK_ON_PURPLE,
-        };
       case "danger":
-        return {
-          wash: GLASS_RED,
-          textColor: GLASS_INK_ON_PURPLE,
-        };
-      default: // secondary
-        return {
-          wash: GLASS_BUTTON_WASH,
-          textColor: GLASS_INK,
-        };
+        return GLASS_INK_ON_PURPLE;
+      case "rose":
+        return BUTTON_INK_ROSE;
+      default:
+        return BUTTON_INK_DARK;
     }
-  }, [variant]);
+  }, [isDisabled, variant]);
+
+  const iconColor = useMemo(() => {
+    if (isDisabled) return BUTTON_INK_MUTED;
+    if (variant === "secondary") return BUTTON_ACCENT_PURPLE;
+    return textColor;
+  }, [isDisabled, variant, textColor]);
 
   const containerStyle = useMemo(() => {
     const base: ViewProps["style"] = [
@@ -125,52 +125,51 @@ export function GlassButton({
     >
       <Animated.View
         style={[
-          { transform: [{ scale: scaleAnimValue }] },
-          styles.inner,
-          !fullWidth && styles.innerAutoWidth,
-          {
-            backgroundColor: isDisabled
-              ? "rgba(124, 58, 237, 0.10)"
-              : config.wash,
-            borderRadius: radius,
-            overflow: "hidden",
-            opacity: 1,
-          },
+          styles.haloWrap,
+          { borderRadius: radius, transform: [{ scale: scaleAnimValue }] },
+          isDisabled ? buttonHalo("disabled") : buttonHalo(variant),
         ]}
       >
-        <View style={styles.row}>
-          {icon && (
-            <Ionicons
-              name={icon}
-              size={iconSize}
-              color={isDisabled ? GLASS_INK_MUTED : config.textColor}
-              style={styles.icon}
-            />
-          )}
-          {loading ? (
-            <ActivityIndicator
-              size="small"
-              color={isDisabled ? GLASS_INK_MUTED : config.textColor}
-              style={styles.spinner}
-            />
-          ) : (
-            <View style={styles.childrenWrap}>
-              {typeof children === "string" ? (
-                <Text
-                  style={[
-                    styles.text,
-                    {
-                      color: isDisabled ? GLASS_INK_MUTED : config.textColor,
-                    },
-                  ]}
-                >
-                  {children}
-                </Text>
-              ) : (
-                children
-              )}
-            </View>
-          )}
+        <View
+          style={[
+            styles.inner,
+            !fullWidth && styles.innerAutoWidth,
+            isDisabled ? buttonSurface("disabled") : buttonSurface(variant),
+            { borderRadius: radius, overflow: "hidden" },
+          ]}
+        >
+          <View style={styles.row}>
+            {icon && (
+              <Ionicons
+                name={icon}
+                size={iconSize}
+                color={iconColor}
+                style={styles.icon}
+              />
+            )}
+            {loading ? (
+              <ActivityIndicator
+                size="small"
+                color={textColor}
+                style={styles.spinner}
+              />
+            ) : (
+              <View style={styles.childrenWrap}>
+                {typeof children === "string" ? (
+                  <Text
+                    style={[
+                      styles.text,
+                      { color: textColor },
+                    ]}
+                  >
+                    {children}
+                  </Text>
+                ) : (
+                  children
+                )}
+              </View>
+            )}
+          </View>
         </View>
       </Animated.View>
     </Pressable>
@@ -182,6 +181,9 @@ GlassButton.displayName = "GlassButton";
 const styles = StyleSheet.create({
   container: {
     alignSelf: "stretch",
+  },
+  haloWrap: {
+    flex: 1,
   },
   inner: {
     flex: 1,
@@ -204,12 +206,12 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   icon: {
-    marginRight: 4,
+    marginRight: 2,
   },
   text: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "600",
-    letterSpacing: 0.2,
+    letterSpacing: -0.1,
   },
   spinner: {
     marginLeft: 4,

@@ -45,6 +45,7 @@ import {
   placeKindFromName,
 } from "@/features/locations/utils/geo";
 import { MemberPin } from "@/features/locations/components/MemberPin";
+import { PlaceCircles, PlaceMarkers } from "../components/PlaceLayers";
 import { getCircleId } from "@/lib/db";
 import { GlassButton, GlassIconButton, GlassSurface, GlassTextField } from "@/shared/components";
 import {
@@ -882,41 +883,10 @@ export default function PlacesScreen() {
   }, [mode, wizardStep, draftName, draftCoords, draftRadius, editingPlaceId]);
 
   // ---- Map layers ---------------------------------------------------------
+  const selectedPlaceMapId = mode === "detail" ? selectedPlaceId : null;
   const visiblePlacesForCircles = places.filter(
     (p) => !(mode === "wizard" && editingPlaceId === p.id)
   );
-
-  const placeCircles = visiblePlacesForCircles.map((place) => {
-    const isSelected = mode === "detail" && selectedPlaceId === place.id;
-    const sourceId = `place-circle-${place.id}`;
-    return (
-      <GeoJSONSource
-        key={sourceId}
-        id={sourceId}
-        data={circlePolygon(place.lat, place.lng, place.radiusMeters)}
-      >
-        <Layer
-          type="fill"
-          id={`${sourceId}-fill`}
-          source={sourceId}
-          paint={{
-            "fill-color": GLASS_PURPLE,
-            "fill-opacity": isSelected ? 0.18 : 0.1,
-          }}
-        />
-        <Layer
-          type="line"
-          id={`${sourceId}-line`}
-          source={sourceId}
-          paint={{
-            "line-color": GLASS_PURPLE,
-            "line-width": isSelected ? 2 : 1.5,
-            "line-opacity": isSelected ? 0.7 : 0.45,
-          }}
-        />
-      </GeoJSONSource>
-    );
-  });
 
   const draftCircle =
     mode === "wizard" && draftCoords ? (
@@ -939,31 +909,6 @@ export default function PlacesScreen() {
             lastSeenAt={member.lastSeenAt ?? ""}
           />
         ));
-
-  const placeMarkers =
-    mode === "wizard"
-      ? null
-      : places.map((place) => {
-          const isSelected = mode === "detail" && selectedPlaceId === place.id;
-          const iconName = iconForKind(placeKindFromName(place.name)) as keyof typeof Ionicons.glyphMap;
-          return (
-            <Marker
-              key={`place-${place.id}`}
-              id={`place-${place.id}`}
-              lngLat={[place.lng, place.lat]}
-              anchor="bottom"
-              onPress={() => selectPlace(place)}
-            >
-              <View style={[styles.placePin, isSelected && styles.placePinSelected]}>
-                <Ionicons
-                  name={iconName}
-                  size={isSelected ? 20 : 17}
-                  color={isSelected ? "#FFFFFF" : GLASS_PURPLE}
-                />
-              </View>
-            </Marker>
-          );
-        });
 
   const draftMarker =
     mode === "wizard" && draftCoords ? (
@@ -1442,10 +1387,19 @@ export default function PlacesScreen() {
         }}
       >
         <Camera ref={cameraRef} initialViewState={{ center: defaultCenter, zoom: 14 }} />
-        {placeCircles}
+        <PlaceCircles
+          places={visiblePlacesForCircles}
+          selectedPlaceId={selectedPlaceMapId}
+        />
         {draftCircle}
         {memberMarkers}
-        {placeMarkers}
+        {mode === "wizard" ? null : (
+          <PlaceMarkers
+            places={places}
+            selectedPlaceId={selectedPlaceMapId}
+            onPlacePress={selectPlace}
+          />
+        )}
         {draftMarker}
       </Map>
 
@@ -1585,27 +1539,6 @@ const styles = StyleSheet.create({
   },
 
   // Map pins
-  placePin: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "#FFFFFF",
-    borderWidth: 2.5,
-    borderColor: GLASS_PURPLE,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    elevation: 6,
-  },
-  placePinSelected: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: GLASS_PURPLE,
-  },
   draftPinWrap: {
     alignItems: "center",
   },

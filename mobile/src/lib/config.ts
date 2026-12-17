@@ -4,7 +4,7 @@ const SUPABASE_PUBLISHABLE_KEY =
 
 /**
  * Public base URL for invite links. Defaults to the Supabase Edge Function
- * that serves the landing page (supabase/functions/invite). Override with
+ * that redirects into the app (supabase/functions/invite). Override with
  * EXPO_PUBLIC_INVITE_BASE_URL when a branded domain is available.
  */
 const INVITE_BASE_URL =

@@ -2,7 +2,7 @@ import * as Battery from "expo-battery";
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
 import * as IntentLauncher from "expo-intent-launcher";
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 
 import {
   getBatteryPrompted,
@@ -112,16 +112,47 @@ export async function requestNotifications() {
  */
 export async function openAppSettings(): Promise<void> {
   if (Platform.OS === "ios") {
-    const { Linking } = require("react-native");
     await Linking.openSettings().catch(() => undefined);
     return;
   }
   try {
     await IntentLauncher.openApplication(getCurrentAppPackageName());
   } catch {
-    const { Linking } = require("react-native");
     await Linking.openSettings().catch(() => undefined);
   }
+}
+
+/**
+ * Android: show the system Location Accuracy dialog explicitly.
+ * Resolves true when the user accepts, false when they choose "No, thanks"
+ * or the prompt cannot be shown.
+ */
+export async function promptForLocationSettings(): Promise<boolean> {
+  if (Platform.OS !== "android") return true;
+  try {
+    await Location.enableNetworkProviderAsync();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Open the device's system Location settings page (Device location and
+ * Location Accuracy), falling back to app settings when unavailable.
+ */
+export async function openLocationSettings(): Promise<void> {
+  if (Platform.OS === "android") {
+    try {
+      await IntentLauncher.startActivityAsync(
+        IntentLauncher.ActivityAction.LOCATION_SOURCE_SETTINGS
+      );
+      return;
+    } catch {
+      // Fall through to app settings.
+    }
+  }
+  await Linking.openSettings().catch(() => undefined);
 }
 
 /**

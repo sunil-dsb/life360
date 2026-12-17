@@ -15,12 +15,17 @@ type GlassSheetProps = ViewProps & {
   children: React.ReactNode;
   /** Snap points as fractions of window height. Defaults to content height clamped to 88%. */
   snapPoints?: number[];
+  /**
+   * "glass" keeps the existing frosted surface. "solid" renders an opaque
+   * white card for content-heavy sheets that need crisp contrast over the map.
+   */
+  surface?: "glass" | "solid";
 };
 
 const CLOSE_DURATION = 220;
 const OPEN_DURATION = 260;
 
-export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPoints, ...props }: GlassSheetProps) {
+export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPoints, surface = "glass", ...props }: GlassSheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [shouldRender, setShouldRender] = useState(visible);
@@ -141,6 +146,7 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
             <Animated.View
               style={[
                 styles.card,
+                surface === "solid" && styles.solidCard,
                 sheetStyle,
                 ...(props.style ? [props.style] : []),
               ]}
@@ -149,11 +155,22 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
                 contentHeight.value = e.nativeEvent.layout.height;
               }}
             >
-              <GlassSurface
-                style={[glassSheet(), { paddingBottom: insets.bottom }]}
-              >
-                {children}
-              </GlassSurface>
+              {surface === "solid" ? (
+                <View
+                  style={[
+                    styles.solidCardContent,
+                    { paddingBottom: insets.bottom },
+                  ]}
+                >
+                  {children}
+                </View>
+              ) : (
+                <GlassSurface
+                  style={[glassSheet(), { paddingBottom: insets.bottom }]}
+                >
+                  {children}
+                </GlassSurface>
+              )}
             </Animated.View>
           </GestureDetector>
         </View>
@@ -183,5 +200,18 @@ const styles = StyleSheet.create({
     maxHeight: "88%",
     borderRadius: 0,
     overflow: "hidden",
+  },
+  solidCard: {
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.16,
+    shadowRadius: 18,
+    elevation: 18,
+  },
+  solidCardContent: {
+    width: "100%",
   },
 });

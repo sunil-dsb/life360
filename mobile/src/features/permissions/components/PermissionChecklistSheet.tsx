@@ -1,5 +1,5 @@
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import React, { useCallback } from "react";
+import { AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useCallback, useEffect, useState } from "react";
 import Ionicons from "@expo/vector-icons/Ionicons";
 
 import { GlassButton } from "@/shared/components";
@@ -11,6 +11,9 @@ import {
 } from "@/shared/theme/glass";
 
 import {
+  getBackgroundLocationStatus,
+  getForegroundLocationStatus,
+  getNotificationStatus,
   openAppSettings,
   openBatteryOptimizationSettings,
   requestBackgroundLocation,
@@ -22,48 +25,145 @@ type PermissionChecklistSheetProps = {
   visible: boolean;
   onClose: () => void;
   missingKeys: string[];
+  /** Refresh parent permission state; resolves true when nothing is missing. */
+  onPermissionsChanged?: () => Promise<boolean> | boolean;
   onAllGranted: () => void;
 };
 
 /**
  * Sheet listing each missing permission with its own Allow / Open settings
- * action. Opened from the reminder banner.
+ * action. Opened from the location prompt, reminder banner, or recenter button.
  */
 export function PermissionChecklistSheet({
   visible,
   onClose,
   missingKeys,
+  onPermissionsChanged,
   onAllGranted,
 }: PermissionChecklistSheetProps) {
+  const [needsSettings, setNeedsSettings] = useState<Record<string, boolean>>({});
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const refreshActionability = useCallback(async () => {
+    const [fg, bg, notifications] = await Promise.all([
+      getForegroundLocationStatus().catch(() => null),
+      getBackgroundLocationStatus().catch(() => null),
+      getNotificationStatus().catch(() => null),
+    ]);
+
+    setNeedsSettings((previous) => {
+      const next: Record<string, boolean> = {
+        ...previous,
+        batteryOptimization: true,
+      };
+      if (fg) {
+        next.locationForeground = fg.status !== "granted" && !fg.canAskAgain;
+      }
+      if (bg) {
+        next.locationBackground = bg.status !== "granted" && !bg.canAskAgain;
+      }
+      if (notifications) {
+        next.notifications =
+          notifications.status !== "granted" && !notifications.canAskAgain;
+      }
+      return next;
+    });
+  }, []);
+
+  // Re-read each permission when the sheet opens so a permanently denied
+  // location permission shows Open Settings instead of an Allow button that
+  // Android will silently ignore.
+  useEffect(() => {
+    if (!visible) return undefined;
+    // Defer so setState isn't called synchronously inside the effect body.
+    const timer = setTimeout(() => void refreshActionability(), 0);
+    return () => clearTimeout(timer);
+  }, [refreshActionability, visible]);
+
+  // Coming back from the system permission dialog or Settings should update
+  // the sheet immediately, even when the app never lost screen focus.
+  useEffect(() => {
+    if (!visible) return undefined;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState !== "active") return;
+      void (async () => {
+        const allGranted = await onPermissionsChanged?.();
+        await refreshActionability();
+        if (allGranted) onAllGranted();
+      })();
+    });
+    return () => subscription.remove();
+  }, [onAllGranted, onPermissionsChanged, refreshActionability, visible]);
+
   const handleAction = useCallback(
     async (key: string) => {
-      switch (key) {
-        case "locationForeground":
-          await requestForegroundLocation();
-          break;
-        case "locationBackground":
-          await requestBackgroundLocation();
-          break;
-        case "notifications":
-          await requestNotifications();
-          break;
-        case "batteryOptimization":
-          if (Platform.OS === "android") {
+      if (busyKey) return;
+      setBusyKey(key);
+
+      try {
+        const openSettingsFor = async () => {
+          if (key === "batteryOptimization" && Platform.OS === "android") {
             await openBatteryOptimizationSettings();
           } else {
             await openAppSettings();
           }
-          break;
-        default:
-          await openAppSettings();
-          break;
+        };
+
+        const opensSettings =
+          key === "batteryOptimization" || needsSettings[key] === true;
+
+        if (opensSettings) {
+          await openSettingsFor();
+        } else {
+          let outcome:
+            | { granted?: boolean; status?: string; canAskAgain?: boolean }
+            | null = null;
+          switch (key) {
+            case "locationForeground":
+              outcome = await requestForegroundLocation();
+              break;
+            case "locationBackground":
+              outcome = await requestBackgroundLocation();
+              break;
+            case "notifications":
+              outcome = await requestNotifications();
+              break;
+            default:
+              await openAppSettings();
+              break;
+          }
+
+          const granted =
+            outcome != null &&
+            (outcome.granted ?? outcome.status === "granted");
+          if (outcome && !granted && outcome.canAskAgain === false) {
+            setNeedsSettings((previous) => ({ ...previous, [key]: true }));
+          }
+        }
+
+        const allGranted = await onPermissionsChanged?.();
+        await refreshActionability();
+        if (allGranted) onAllGranted();
+      } catch {
+        // Keep the modal truthful if a native request or Settings handoff fails.
+        await onPermissionsChanged?.();
+        await refreshActionability();
+      } finally {
+        setBusyKey(null);
       }
     },
-    []
+    [
+      busyKey,
+      needsSettings,
+      onAllGranted,
+      onPermissionsChanged,
+      refreshActionability,
+    ]
   );
 
   if (!visible) return null;
 
+  const foregroundMissing = missingKeys.includes("locationForeground");
   const iconMap: Record<string, string> = {
     locationForeground: "location-outline",
     locationBackground: "location-outline",
@@ -93,35 +193,55 @@ export function PermissionChecklistSheet({
         >
           <ScrollView showsVerticalScrollIndicator={false}>
             <View style={styles.headerRow}>
-              <Text style={styles.headerTitle}>Fix permissions</Text>
+              <Text style={styles.headerTitle}>
+                {foregroundMissing
+                  ? "Location access needed"
+                  : "Fix permissions"}
+              </Text>
               <Text style={styles.headerSubtitle}>
-                Tap each item below to allow it.
+                {foregroundMissing
+                  ? "Allow location access so you can see yourself on the map and share your location."
+                  : "Tap each item below to allow it."}
               </Text>
             </View>
             <View style={styles.list}>
-              {missingKeys.map((key) => (
-                <View key={key} style={styles.item}>
-                  <View style={styles.itemIcon}>
-                    <Ionicons
-                      name={(iconMap[key] ?? "settings-outline") as any}
-                      size={20}
-                      color={GLASS_PURPLE}
-                    />
+              {missingKeys.map((key) => {
+                const opensSettings =
+                  key === "batteryOptimization" ||
+                  needsSettings[key] === true;
+                const actionLabel = opensSettings ? "Open Settings" : "Allow";
+                return (
+                  <View key={key} style={styles.item}>
+                    <View style={styles.itemIcon}>
+                      <Ionicons
+                        name={(iconMap[key] ?? "settings-outline") as any}
+                        size={20}
+                        color={GLASS_PURPLE}
+                      />
+                    </View>
+                    <View style={styles.itemText}>
+                      <Text style={styles.itemTitle}>{titleFor(key)}</Text>
+                      <Text style={styles.itemSubtitle}>
+                        {subtitleFor(key, opensSettings)}
+                      </Text>
+                    </View>
+                    <GlassButton
+                      variant="primary"
+                      fullWidth={false}
+                      onPress={() => void handleAction(key)}
+                      loading={busyKey === key}
+                      disabled={busyKey !== null && busyKey !== key}
+                      accessibilityLabel={
+                        opensSettings
+                          ? `Open settings for ${titleFor(key)}`
+                          : `Allow ${titleFor(key)}`
+                      }
+                    >
+                      {actionLabel}
+                    </GlassButton>
                   </View>
-                  <View style={styles.itemText}>
-                    <Text style={styles.itemTitle}>{titleFor(key)}</Text>
-                    <Text style={styles.itemSubtitle}>{subtitleFor(key)}</Text>
-                  </View>
-                  <GlassButton
-                    variant="primary"
-                    fullWidth={false}
-                    onPress={() => void handleAction(key)}
-                    accessibilityLabel={`Allow ${titleFor(key)}`}
-                  >
-                    Allow
-                  </GlassButton>
-                </View>
-              ))}
+                );
+              })}
             </View>
             <View style={styles.footer}>
               <GlassButton
@@ -154,14 +274,20 @@ function titleFor(key: string): string {
   }
 }
 
-function subtitleFor(key: string): string {
+function subtitleFor(key: string, opensSettings: boolean): string {
   switch (key) {
     case "locationForeground":
-      return "Needed to see yourself and your circle on the map.";
+      return opensSettings
+        ? "Location is off. Open Settings and allow location access."
+        : "Needed to see yourself and your circle on the map.";
     case "locationBackground":
-      return "Needed to share location when the app is closed.";
+      return opensSettings
+        ? "Background location is off. Open Settings and allow it."
+        : "Needed to share location when the app is closed.";
     case "notifications":
-      return "Needed for SOS and place alerts.";
+      return opensSettings
+        ? "Notifications are off. Open Settings and allow them."
+        : "Needed for SOS and place alerts.";
     case "batteryOptimization":
       return "Needed so Android doesn't stop background location.";
     default:

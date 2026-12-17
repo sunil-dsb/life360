@@ -1,15 +1,10 @@
-import { StyleSheet, Text, View, TouchableOpacity } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React from "react";
 
-import { SheetHeader } from "@/shared/components/SheetHeader";
-import {
-  GLASS_GREEN,
-  GLASS_INK,
-  GLASS_INK_MUTED,
-  GLASS_PURPLE,
-} from "@/shared/theme/glass";
+import { GLASS_INK, GLASS_PURPLE } from "@/shared/theme/glass";
 import { formatDuration, sinceLabel } from "@/features/locations/utils/geo";
+import { hasValidCoordinates } from "@/features/locations/utils/directions";
 import type { MemberPresence, MemberLocation } from "@/features/locations/types";
 
 type MemberSheetProps = {
@@ -17,111 +12,288 @@ type MemberSheetProps = {
   member: MemberLocation | null;
   presence: MemberPresence | null;
   address: string | null;
-  onMemberFocus?: (userId: string) => void;
   onHistory?: () => void;
+  onDirections?: (lat: number, lng: number) => void;
 };
+
+const INK = "#1F1B2D";
+const MUTED = "#746F80";
+const CARD_BG = "#F6F4FA";
+const CARD_DIVIDER = "rgba(36, 0, 71, 0.08)";
+const AVATAR_BG = "#EEE7FB";
+const AVATAR_INK = "#4B2188";
+const CLOSE_BG = "#F4F3F7";
+const SECONDARY_BG = "#F3F1F8";
+const SECONDARY_PRESSED = "#EAE6F3";
+const SECONDARY_ICON_BG = "#E8E1F6";
+const LOW_BATTERY = "#DC2626";
+const CHARGING_BATTERY = "#059669";
+const OFFLINE_GRAY = "#9CA3AF";
+const IDLE_AMBER = "#F59E0B";
+const MOVING_BLUE = "#3B82F6";
+const PLACE_GREEN = "#10B981";
 
 export function MemberSheet({
   onClose,
   member,
   presence,
   address,
-  onMemberFocus,
   onHistory,
+  onDirections,
 }: MemberSheetProps) {
-  const place = presence?.place;
+  const place = presence?.place ?? null;
+  const placeName = place?.name ?? member?.placeName ?? null;
+  const status =
+    presence?.status ?? member?.status ?? (placeName ? "at_place" : undefined);
   const duration = presence?.durationMinutes ?? 0;
-  const since = presence?.since ?? member?.lastSeenAt;
-  const status = presence?.status ?? member?.status;
+  const since = sinceLabel(presence?.since ?? member?.lastSeenAt ?? null);
   const battery = presence?.batteryLevel ?? member?.batteryLevel ?? null;
   const isCharging = presence?.isCharging ?? member?.isCharging ?? false;
 
-  const statusColor = (): string => {
-    switch (status) {
-      case "offline": return "#9CA3AF";
-      case "idle": return "#F59E0B";
-      default: return GLASS_GREEN;
-    }
+  const displayName = member?.displayName?.trim() || "Member";
+  const initial = displayName.charAt(0).toUpperCase() || "?";
+  const summary = buildSummary({
+    status,
+    placeName,
+    address,
+    duration,
+    since,
+  });
+
+  const batteryText = battery != null ? `${Math.round(battery)}%` : null;
+  const batteryColor = isCharging
+    ? CHARGING_BATTERY
+    : battery != null && battery < 20
+      ? LOW_BATTERY
+      : MUTED;
+  const canOpenDirections =
+    member != null && hasValidCoordinates(member.lat, member.lng);
+
+  const handleDirections = () => {
+    if (!member || !canOpenDirections) return;
+    onDirections?.(member.lat, member.lng);
   };
 
-  const placeName = place?.name || address || "Location unavailable";
+  const summaryAccessibility = [
+    summary.headline,
+    summary.locationTitle,
+    summary.locationSubtitle,
+    batteryText ? `Battery ${batteryText}${isCharging ? ", charging" : ""}` : null,
+  ]
+    .filter(Boolean)
+    .join(". ");
 
   return (
-    <>
-      <SheetHeader onClose={onClose} title={member?.displayName || "Member"} showDragHandle />
+    <View style={styles.sheet}>
+      <View style={styles.handleArea}>
+        <View style={styles.handle} />
+      </View>
 
-      <View style={styles.content}>
-        {/* Top status row: dot + "At Home"/status + battery + locate */}
-        <View style={styles.statusRow}>
-          <View style={[styles.statusDot, { backgroundColor: statusColor() }]} />
-          <Text style={styles.statusTitle} numberOfLines={1}>
-            {place ? `At ${placeName}` : statusLabel(status ?? ",")}
+      <View style={styles.header}>
+        <View style={styles.avatar}>
+          <Text style={styles.avatarText} allowFontScaling={false}>
+            {initial}
           </Text>
-          <View style={styles.battery}>
-            <Ionicons
-              name={batteryIconName(battery, isCharging)}
-              size={17}
-              color={GLASS_INK_MUTED}
+        </View>
+        <Text style={styles.name} numberOfLines={1}>
+          {displayName}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+          hitSlop={6}
+          onPress={onClose}
+          style={({ pressed }) => [
+            styles.closeButton,
+            pressed && styles.closeButtonPressed,
+          ]}
+        >
+          <Ionicons name="close" size={20} color={INK} />
+        </Pressable>
+      </View>
+
+      <View style={styles.body}>
+        <View
+          style={styles.summaryCard}
+          accessible
+          accessibilityLabel={summaryAccessibility}
+        >
+          <View style={styles.summaryTop}>
+            <View
+              style={[
+                styles.statusDot,
+                { backgroundColor: statusColor(status) },
+              ]}
             />
-            <Text style={styles.batteryText}>
-              {battery != null ? `${Math.round(battery)}%` : ","}
-            </Text>
+            <Text style={styles.headline}>{summary.headline}</Text>
+            {batteryText != null ? (
+              <View style={styles.batteryChip}>
+                <Ionicons
+                  name={batteryIconName(battery, isCharging)}
+                  size={15}
+                  color={batteryColor}
+                />
+                <Text style={[styles.batteryText, { color: batteryColor }]}>
+                  {batteryText}
+                </Text>
+              </View>
+            ) : null}
           </View>
-          <TouchableOpacity style={styles.focusButton} onPress={() => onMemberFocus?.(member?.userId ?? "")}>
-            <Ionicons name="navigate-outline" size={20} color={GLASS_PURPLE} />
-          </TouchableOpacity>
+
+          {summary.locationTitle ? (
+            <View style={styles.locationRow}>
+              <Ionicons
+                name="location-outline"
+                size={17}
+                color={GLASS_PURPLE}
+                style={styles.locationIcon}
+              />
+              <View style={styles.locationText}>
+                <Text style={styles.locationTitle} numberOfLines={2}>
+                  {summary.locationTitle}
+                </Text>
+                {summary.locationSubtitle ? (
+                  <Text style={styles.locationSubtitle} numberOfLines={2}>
+                    {summary.locationSubtitle}
+                  </Text>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
         </View>
 
-        {/* Dwell / since */}
-        <View style={styles.dwellRow}>
-          <Text style={styles.dwellLabel}>
-            {place ? "Here for" : status === "idle" ? "Idle for" : "Since"}
-          </Text>
-          <Text style={styles.dwellValue}>
-            {place || status === "idle"
-              ? formatDuration(duration)
-              : since
-                ? sinceLabel(since)
-                : ","}
-          </Text>
-        </View>
-
-        {/* Divider */}
-        <View style={styles.divider} />
-
-        {/* Actions */}
         <View style={styles.actions}>
-          <TouchableOpacity style={styles.actionButton} onPress={onHistory}>
-            <View style={styles.actionCircle}>
-              <Ionicons name="time-outline" size={22} color={GLASS_INK_MUTED} />
+          {onHistory ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Location history"
+              onPress={onHistory}
+              style={({ pressed }) => [
+                styles.secondaryAction,
+                pressed && styles.secondaryActionPressed,
+              ]}
+            >
+              <View style={styles.secondaryIconWrap}>
+                <Ionicons
+                  name="time-outline"
+                  size={18}
+                  color={GLASS_PURPLE}
+                />
+              </View>
+              <Text
+                style={styles.secondaryLabel}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+              >
+                Location history
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Directions in Google Maps"
+            accessibilityState={{ disabled: !canOpenDirections }}
+            disabled={!canOpenDirections}
+            onPress={handleDirections}
+            style={({ pressed }) => [
+              styles.primaryAction,
+              !canOpenDirections && styles.actionDisabled,
+              pressed && canOpenDirections && styles.primaryActionPressed,
+            ]}
+          >
+            <View style={styles.primaryIconWrap}>
+              <Ionicons name="navigate" size={16} color="#FFFFFF" />
             </View>
-            <Text style={styles.actionLabel}>Location history</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.actionButton}>
-            <View style={styles.actionCircle}>
-              <Ionicons name="locate-outline" size={22} color={GLASS_INK_MUTED} />
-            </View>
-            <Text style={styles.actionLabel}>Directions</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.actionButton}>
-            <View style={styles.actionCircle}>
-              <Ionicons name="chatbubble-outline" size={22} color={GLASS_INK_MUTED} />
-            </View>
-            <Text style={styles.actionLabel}>Message</Text>
-          </TouchableOpacity>
+            <Text
+              style={styles.primaryLabel}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+            >
+              Directions
+            </Text>
+          </Pressable>
         </View>
       </View>
-    </>
+    </View>
   );
 }
 
-function statusLabel(status: string): string {
+type SummaryInput = {
+  status: string | undefined;
+  placeName: string | null;
+  address: string | null;
+  duration: number;
+  since: string;
+};
+
+type SummaryContent = {
+  headline: string;
+  locationTitle: string | null;
+  locationSubtitle: string | null;
+};
+
+function buildSummary({
+  status,
+  placeName,
+  address,
+  duration,
+  since,
+}: SummaryInput): SummaryContent {
+  const trimmedAddress = address?.trim() || null;
+  const trimmedPlace = placeName?.trim() || null;
+  let headline: string;
+  let locationTitle: string | null = trimmedPlace ?? trimmedAddress;
+  let locationSubtitle: string | null = null;
+
+  if (status === "at_place" || trimmedPlace) {
+    if (duration >= 1) {
+      headline = `Here for ${formatDuration(duration)}`;
+      if (trimmedPlace && trimmedAddress && trimmedAddress !== trimmedPlace) {
+        locationSubtitle = trimmedAddress;
+      }
+    } else if (trimmedPlace) {
+      headline = `At ${trimmedPlace}`;
+      locationTitle =
+        trimmedAddress && trimmedAddress !== trimmedPlace
+          ? trimmedAddress
+          : null;
+    } else {
+      headline = "At a place";
+      locationTitle = trimmedAddress;
+    }
+  } else if (status === "idle") {
+    headline =
+      duration >= 1
+        ? `Idle for ${formatDuration(duration)}`
+        : since
+          ? `Idle since ${since}`
+          : "Idle";
+  } else if (status === "moving") {
+    headline = since ? `On the move since ${since}` : "On the move";
+  } else if (status === "offline") {
+    headline = since ? `Last seen ${since}` : "Offline";
+  } else {
+    headline = since ? `Last seen ${since}` : "Location unavailable";
+  }
+
+  return { headline, locationTitle, locationSubtitle };
+}
+
+function statusColor(status: string | undefined): string {
   switch (status) {
-    case "at_place": return "At place";
-    case "moving": return "On the move";
-    case "idle": return "Idle";
-    case "offline": return "Offline";
-    default: return ",";
+    case "at_place":
+      return PLACE_GREEN;
+    case "moving":
+      return MOVING_BLUE;
+    case "idle":
+      return IDLE_AMBER;
+    case "offline":
+      return OFFLINE_GRAY;
+    default:
+      return OFFLINE_GRAY;
   }
 }
 
@@ -131,91 +303,208 @@ function batteryIconName(
 ): keyof typeof Ionicons.glyphMap {
   if (charging) return "battery-charging";
   if (level == null) return "battery-dead";
-  if (level >= 80) return "battery-full";
-  if (level >= 40) return "battery-half";
+  const rounded = Math.round(level);
+  if (rounded >= 80) return "battery-full";
+  if (rounded >= 20) return "battery-half";
   return "battery-dead";
 }
 
 const styles = StyleSheet.create({
-  content: {
-    paddingHorizontal: 20,
-    paddingBottom: 24,
-    gap: 18,
+  sheet: {
+    backgroundColor: "#FFFFFF",
   },
-  statusRow: {
+  handleArea: {
+    alignItems: "center",
+    paddingTop: 10,
+    paddingBottom: 6,
+  },
+  handle: {
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: "#D8D6DF",
+  },
+  header: {
     flexDirection: "row",
     alignItems: "center",
+    paddingHorizontal: 20,
+    paddingTop: 4,
+    paddingBottom: 14,
+    gap: 12,
+  },
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: AVATAR_BG,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  avatarText: {
+    fontSize: 18,
+    fontWeight: "800",
+    color: AVATAR_INK,
+    lineHeight: 22,
+    textAlign: "center",
+    includeFontPadding: false,
+  },
+  name: {
+    flex: 1,
+    fontSize: 20,
+    fontWeight: "800",
+    letterSpacing: -0.3,
+    color: INK,
+  },
+  closeButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: CLOSE_BG,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  closeButtonPressed: {
+    backgroundColor: "#EBE9F0",
+  },
+  body: {
+    paddingHorizontal: 20,
+    paddingBottom: 16,
+    gap: 14,
+  },
+  summaryCard: {
+    backgroundColor: CARD_BG,
+    borderRadius: 18,
+    padding: 16,
+  },
+  summaryTop: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 9,
   },
   statusDot: {
-    width: 10,
-    height: 10,
+    width: 9,
+    height: 9,
     borderRadius: 5,
-    marginRight: 8,
+    marginTop: 7,
   },
-  statusTitle: {
+  headline: {
     flex: 1,
-    fontSize: 17,
+    fontSize: 19,
+    lineHeight: 25,
     fontWeight: "700",
-    color: GLASS_INK,
+    letterSpacing: -0.2,
+    color: INK,
   },
-  battery: {
+  batteryChip: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 5,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginLeft: 2,
   },
   batteryText: {
     fontSize: 13,
-    fontWeight: "600",
-    color: GLASS_INK_MUTED,
+    fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },
-  focusButton: {
-    padding: 6,
-    marginLeft: 6,
-  },
-  dwellRow: {
+  locationRow: {
     flexDirection: "row",
-    alignItems: "baseline",
+    alignItems: "flex-start",
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: CARD_DIVIDER,
   },
-  dwellLabel: {
-    fontSize: 13,
+  locationIcon: {
+    marginTop: 1,
+    marginRight: 8,
+  },
+  locationText: {
+    flex: 1,
+  },
+  locationTitle: {
+    fontSize: 14,
+    lineHeight: 19,
     fontWeight: "600",
-    color: GLASS_INK_MUTED,
-  },
-  dwellValue: {
-    fontSize: 21,
-    fontWeight: "800",
     color: GLASS_INK,
-    marginLeft: 6,
   },
-  divider: {
-    height: 1,
-    backgroundColor: "rgba(0,0,0,0.08)",
-    marginVertical: 2,
+  locationSubtitle: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: "400",
+    color: MUTED,
+    marginTop: 2,
   },
   actions: {
     flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: 4,
+    gap: 10,
   },
-  actionButton: {
+  primaryAction: {
     flex: 1,
+    height: 54,
+    borderRadius: 16,
+    backgroundColor: GLASS_PURPLE,
+    paddingHorizontal: 10,
+    flexDirection: "row",
     alignItems: "center",
+    shadowColor: GLASS_PURPLE,
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.22,
+    shadowRadius: 10,
+    elevation: 5,
   },
-  actionCircle: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+  primaryActionPressed: {
+    opacity: 0.9,
+  },
+  actionDisabled: {
+    backgroundColor: "#C9C3D6",
+    shadowOpacity: 0,
+    elevation: 0,
+  },
+  primaryIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    backgroundColor: "rgba(255, 255, 255, 0.18)",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(0,0,0,0.04)",
+    marginRight: 7,
   },
-  actionLabel: {
-    marginTop: 8,
-    fontSize: 12,
-    fontWeight: "600",
-    color: GLASS_INK_MUTED,
-    textAlign: "center",
+  primaryLabel: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#FFFFFF",
+  },
+  secondaryAction: {
+    flex: 1,
+    height: 54,
+    borderRadius: 16,
+    backgroundColor: SECONDARY_BG,
+    paddingHorizontal: 10,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  secondaryActionPressed: {
+    backgroundColor: SECONDARY_PRESSED,
+  },
+  secondaryIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    backgroundColor: SECONDARY_ICON_BG,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 7,
+  },
+  secondaryLabel: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: "700",
+    color: GLASS_INK,
   },
 });
 

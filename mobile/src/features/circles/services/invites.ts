@@ -58,7 +58,7 @@ export function inviteStatus(invite: CircleInvite | null | undefined): InviteSta
   return "active";
 }
 
-/** Public https link for an invite token (landing page served by Supabase). */
+/** Public https link for an invite token (redirect served by Supabase). */
 export function buildInviteUrl(token: string): string {
   const base = APP_CONFIG.inviteBaseUrl.replace(/\/+$/, "");
   return base ? `${base}/${encodeURIComponent(token)}` : token;

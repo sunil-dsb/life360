@@ -56,9 +56,9 @@ Everything not yet built, grouped by phase. Check items off as they ship.
 
 - [x] `circle_invites`: one active 7-day invite per circle; code, link token, and QR resolve to the same row (`supabase/migrations/0004_circle_invites.sql`). Existing circles are backfilled with their legacy code + a fresh 7-day expiry; new circles auto-create an invite via trigger.
 - [x] Admins can generate/revoke invites (revoking kills code + link + QR instantly); any member can share the active invite. Legacy permanent-code join now only accepts active invite codes.
-- [x] Public landing page Edge Function (`supabase/functions/invite`) at `/functions/v1/invite/<token>` → "Open in SafeCordon" (`safecordon://join/<token>`).
+- [x] Public invite redirect Edge Function (`supabase/functions/invite`) at `/functions/v1/invite/<token>` → `safecordon://join/<token>` (Android uses an `intent://` redirect that falls back to the Play Store). Supabase rewrites HTML responses on the default domain to `text/plain`, so redirecting is the no-domain approach.
 - [x] Mobile: invite sheet (QR display, share link, copy code/link), join-by-code/link screens, in-app QR scanner (`expo-camera`), deep links resume after sign-in/name via a persisted pending token.
-- [ ] Deploy: run migration 0004 in the SQL Editor, then `supabase functions deploy invite --no-verify-jwt` (optional secret `PLAY_STORE_URL` for an app-store link on the landing page)
+- [ ] Deploy: run migration 0004 in the SQL Editor, then `supabase functions deploy invite --no-verify-jwt` (optional secret `PLAY_STORE_URL` overrides the Android Play Store fallback)
 - [ ] Rebuild the dev app (new native module: `expo-camera`) and test: share link cold/warm, scan QR signed-out and signed-in, expired/revoked invite, join by code from onboarding and from the map menu
 
 ## Decisions log

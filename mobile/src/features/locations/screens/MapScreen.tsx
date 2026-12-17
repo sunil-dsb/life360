@@ -4,15 +4,19 @@ import * as Location from "expo-location";
 import * as Battery from "expo-battery";
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   AppStateStatus,
   Linking,
   Platform,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
   View,
 } from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
 import { Map, Camera, Marker, GeoJSONSource, Layer, type MapRef } from "@maplibre/maplibre-react-native";
@@ -23,14 +27,16 @@ import {
   GlassIconButton,
   GlassPill,
   GlassSheet,
+  GlassSurface,
 } from "@/shared/components";
 import {
   GLASS_PURPLE,
   GLASS_INK,
   GLASS_INK_ON_PURPLE,
   GLASS_INK_MUTED,
+  glassSurface,
 } from "@/shared/theme/glass";
-import { MAP_STYLE_SATELLITE, MAP_STYLE_STREETS } from "@/lib/mapStyles";
+import { MAP_STYLES, MAP_STYLE_GROUPS, type MapStyleId } from "@/lib/mapStyles";
 import { APP_CONFIG } from "@/lib/config";
 import { getCircle as apiGetCircle, getMyCircles } from "@/features/circles/services/circles";
 import {
@@ -41,6 +47,11 @@ import {
 import { sendLocationsBatch } from "@/features/locations/services/locations";
 import { getCurrentUserId, supabase } from "@/lib/supabase";
 import { useLocationStore } from "@/features/locations/store/locationStore";
+import {
+  PlaceCircles,
+  PlaceMarkers,
+  type MapPlace,
+} from "@/features/places/components/PlaceLayers";
 import {
   getCircleId,
   setCircleId,
@@ -74,6 +85,7 @@ import { useConnectionStore } from "@/shared/store/connectionStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import { circlePolygon, haversineMeters } from "@/features/locations/utils/geo";
+import { openGoogleMapsDirections } from "@/features/locations/utils/directions";
 import {
   buildLeaderLinesFeatureCollection,
   computePinLayout,
@@ -82,13 +94,22 @@ import {
   type PinOffset,
 } from "@/features/locations/utils/pinLayout";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
+import {
+  cancelPermissionReminderNotification,
+  openLocationSettings,
+  postPermissionReminderNotification,
+  promptForLocationSettings,
+  type PermissionState,
+} from "@/features/permissions/services/permissions";
 import { PermissionSetup } from "@/features/permissions/components/PermissionSetup";
 import { PermissionReminderBanner, buildReasons } from "@/features/permissions/components/PermissionReminderBanner";
 import { PermissionChecklistSheet } from "@/features/permissions/components/PermissionChecklistSheet";
+import { LocationSettingsModal } from "@/features/permissions/components/LocationSettingsModal";
 
 const MAX_QUEUE_SIZE = 200;
 const WATCH_DISTANCE_INTERVAL = 0; // meters , time-based, live feel
 const WATCH_TIME_INTERVAL = 3000; // ms , 3s sampling
+const CAMERA_FOCUS_DURATION_MS = 700;
 
 const flushOfflineQueue = async (_userId: string) => {
   try {
@@ -136,20 +157,83 @@ const flushOfflineQueue = async (_userId: string) => {
   }
 };
 
+function hasLocationSettings(
+  status: Location.LocationProviderStatus | null
+): boolean {
+  if (!status) return true;
+  if (Platform.OS === "android") {
+    return (
+      status.networkAvailable !== false &&
+      status.locationServicesEnabled !== false
+    );
+  }
+  return status.gpsAvailable ?? status.locationServicesEnabled;
+}
+
+function missingPermissionKeys(state: PermissionState): string[] {
+  const missing: string[] = [];
+  // GPS / location services are handled by the locating pill, not as a
+  // permission that the Allow / Open Settings modal can grant.
+  if (state.locationForeground !== "granted") {
+    missing.push("locationForeground");
+  }
+  if (
+    state.locationForeground === "granted" &&
+    state.locationBackground !== "granted"
+  ) {
+    missing.push("locationBackground");
+  }
+  if (state.notifications !== "granted") missing.push("notifications");
+  if (state.batteryOptimization === "not-exempt") {
+    missing.push("batteryOptimization");
+  }
+  return [...new Set(missing)];
+}
+
 export default function MapScreen() {
   const router = useRouter();
   const cameraRef = useRef<React.ComponentRef<typeof Camera>>(null);
   const mapRef = useRef<MapRef | null>(null);
   const watchRef = useRef<Location.LocationSubscription | null>(null);
   const centeredOnce = useRef(false);
+
+  // Shared animated camera focus for member selection, SOS and recentering,
+  // matching the original member-selection fly-to feel.
+  const focusCamera = useCallback(
+    (
+      lat: number,
+      lng: number,
+      zoom: number = APP_CONFIG.defaultMapZoom
+    ) => {
+      cameraRef.current?.flyTo({
+        center: [lng, lat],
+        zoom,
+        duration: CAMERA_FOCUS_DURATION_MS,
+      });
+    },
+    []
+  );
+
+  const handleMemberDirections = useCallback((lat: number, lng: number) => {
+    void openGoogleMapsDirections(lat, lng).catch(() => {
+      Alert.alert(
+        "Couldn't open Google Maps",
+        "Directions could not be opened. Please try again."
+      );
+    });
+  }, []);
   const [circleId, setCircleIdState] = useState<string | null>(null);
   const [circleName, setCircleNameState] = useState<string | null>(null);
   const [circleIcon, setCircleIcon] = useState<CircleIcon>(DEFAULT_CIRCLE_ICON);
   const [circleInviteCode, setCircleInviteCodeState] = useState<string | null>(null);
+  const [places, setPlaces] = useState<MapPlace[]>([]);
+  const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [location, setLocation] = useState<Location.LocationObject | null>(null);
   const [appState, setAppState] = useState<AppStateStatus>("active");
   const [mapReady, setMapReady] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
+  const [permissionChecked, setPermissionChecked] = useState(false);
+  const [locationSettingsRequired, setLocationSettingsRequired] = useState(false);
   const [locatingStage, setLocatingStage] = useState<"initial" | "stalled" | "gpsOff" | null>(null);
   const [providerStatus, setProviderStatus] = useState<Location.LocationProviderStatus | null>(null);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
@@ -165,12 +249,17 @@ export default function MapScreen() {
   const [leaderLines, setLeaderLines] = useState<GeoJSON.FeatureCollection | null>(null);
   const [clusterSelection, setClusterSelection] = useState<string | null>(null);
   const layoutSeqRef = useRef(0);
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
 
   const mountedRef = useRef(false);
   const hasLocationRef = useRef(!!location);
+  const permissionDeniedRef = useRef(false);
+  const locationSettingsRequiredRef = useRef(false);
   const isRetryingRef = useRef(false);
-  const [satellite, setSatellite] = useState(false);
+  const [mapStyleId, setMapStyleId] = useState<MapStyleId>("streets");
+  const [stylePickerOpen, setStylePickerOpen] = useState(false);
+  const activeMapStyle =
+    MAP_STYLES.find((option) => option.id === mapStyleId) ?? MAP_STYLES[0];
   const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | "cluster-members" | null>(null);
   const insets = useSafeAreaInsets();
   const [cameraKey, setCameraKey] = useState(0);
@@ -249,11 +338,71 @@ export default function MapScreen() {
         }
         setRoles(roleMap);
       }
+      if (Array.isArray(circle.places)) {
+        setPlaces(
+          circle.places
+            .filter(
+              (p: any) =>
+                p &&
+                Number.isFinite(Number(p.lat)) &&
+                Number.isFinite(Number(p.lng))
+            )
+            .map((p: any) => ({
+              id: p.id,
+              name: p.name ?? "Place",
+              lat: Number(p.lat),
+              lng: Number(p.lng),
+              radiusMeters: Number(
+                p.radiusMeters ?? APP_CONFIG.defaultPlaceRadiusMeters
+              ),
+            }))
+        );
+      }
     },
     [setMembers, setMyRole, setRoles]
   );
 
   // --- Map style (streets vs satellite) ---
+
+  // --- Place geofence circles and pins ---
+  const handlePlacePress = useCallback((place: MapPlace) => {
+    setSelectedPlaceId(place.id);
+    setSelectedMember(null);
+    setClusterSelection(null);
+    setActivePanel(null);
+
+    const deltaLat = place.radiusMeters / 111_320;
+    const deltaLng =
+      deltaLat / Math.max(Math.cos((place.lat * Math.PI) / 180), 0.2);
+    cameraRef.current?.fitBounds(
+      [
+        place.lng - deltaLng,
+        place.lat - deltaLat,
+        place.lng + deltaLng,
+        place.lat + deltaLat,
+      ],
+      {
+        padding: { top: 100, bottom: 240, left: 40, right: 40 },
+        duration: 700,
+      }
+    );
+  }, []);
+
+  const activeSelectedPlaceId =
+    selectedPlaceId && places.some((place) => place.id === selectedPlaceId)
+      ? selectedPlaceId
+      : null;
+
+  const placeCircles = (
+    <PlaceCircles places={places} selectedPlaceId={activeSelectedPlaceId} />
+  );
+  const placeMarkers = (
+    <PlaceMarkers
+      places={places}
+      selectedPlaceId={activeSelectedPlaceId}
+      onPlacePress={handlePlacePress}
+    />
+  );
 
   // --- My marker: skip it when our own member pin already marks us ---
   const showMyDot = location != null && !(myUserId && members[myUserId]);
@@ -300,6 +449,7 @@ export default function MapScreen() {
         isSelected={isSelected}
         offsetDp={pinLayout.offsets[member.userId]}
         onPress={() => {
+          setSelectedPlaceId(null);
           setSelectedMember(member.userId);
           setActivePanel("member");
         }}
@@ -314,6 +464,7 @@ export default function MapScreen() {
       lng={cluster.lng}
       count={cluster.memberIds.length}
       onPress={() => {
+        setSelectedPlaceId(null);
         setClusterSelection(cluster.id);
         setActivePanel("cluster-members");
       }}
@@ -461,6 +612,7 @@ export default function MapScreen() {
 
   const handleClusterMemberSelect = useCallback(
     (userId: string) => {
+      setSelectedPlaceId(null);
       setClusterSelection(null);
       setSelectedMember(userId);
       setActivePanel("member");
@@ -468,19 +620,11 @@ export default function MapScreen() {
         (x: any) => x?.userId === userId
       ) as any;
       if (m) {
-        cameraRef.current?.flyTo({ center: [m.lng, m.lat], zoom: 15, duration: 700 });
+        focusCamera(m.lat, m.lng);
       }
     },
-    []
+    [focusCamera]
   );
-
-  // --- AppState lifecycle: background -> abort SSE, active -> reconnect ---
-  useEffect(() => {
-    const subscription = AppState.addEventListener("change", (nextAppState) => {
-      setAppState(nextAppState);
-    });
-    return () => subscription.remove();
-  }, []);
 
   // Keep a ref mirroring `location` so the retry loop (defined outside init)
   // can read a current value without stale closures.
@@ -496,53 +640,192 @@ export default function MapScreen() {
     };
   }, []);
 
+  const clearLocationSettingsBlock = useCallback(() => {
+    locationSettingsRequiredRef.current = false;
+    setLocationSettingsRequired(false);
+  }, []);
+
+  const blockForLocationSettings = useCallback(() => {
+    locationSettingsRequiredRef.current = true;
+    setLocationSettingsRequired(true);
+    setLocation(null);
+    hasLocationRef.current = false;
+    centeredOnce.current = false;
+  }, []);
+
+  // Single source of truth for foreground permission, the reminder banner,
+  // and the foreground watcher. Every caller awaits this instead of reading
+  // the pre-refresh Zustand snapshot.
+  const refreshPermissionState = useCallback(async (): Promise<PermissionState | null> => {
+    const permissionStore = usePermissionStore.getState();
+    await permissionStore.refresh();
+    const state = usePermissionStore.getState().state;
+    if (!state) return null;
+
+    const foregroundDenied = state.locationForeground !== "granted";
+    permissionDeniedRef.current = foregroundDenied;
+    if (!mountedRef.current) return state;
+
+    setPermissionDenied(foregroundDenied);
+    setPermissionChecked(true);
+    setBgPermissionMissing(state.locationBackground !== "granted");
+
+    if (foregroundDenied) {
+      // Drop a stale fix and stop treating the map as actively locating.
+      setLocation(null);
+      hasLocationRef.current = false;
+      centeredOnce.current = false;
+      setLocatingStage(null);
+      clearLocationSettingsBlock();
+    } else {
+      try {
+        const status = await Location.getProviderStatusAsync();
+        if (mountedRef.current) {
+          setProviderStatus(status);
+          // Returning from system Settings with Device location / Location
+          // Accuracy enabled clears the blocked state and restarts tracking.
+          if (
+            Platform.OS === "android" &&
+            locationSettingsRequiredRef.current &&
+            status.networkAvailable === true
+          ) {
+            clearLocationSettingsBlock();
+          }
+        }
+      } catch {
+        // Non-fatal; the locating chip falls back to generic wording.
+      }
+    }
+
+    if (!mountedRef.current) return state;
+    if (!usePermissionStore.getState().setupDone) return state;
+
+    const missing = missingPermissionKeys(state);
+    setMissingKeys(missing);
+    setShowReminderBanner(missing.length > 0);
+
+    if (Platform.OS === "android") {
+      if (missing.length > 0) {
+        await postPermissionReminderNotification(missing.length);
+      } else {
+        await cancelPermissionReminderNotification();
+      }
+    }
+    return state;
+  }, [clearLocationSettingsBlock]);
+
+  const handlePermissionsChanged = useCallback(async (): Promise<boolean> => {
+    const state = await refreshPermissionState();
+    if (!state) return false;
+    return missingPermissionKeys(state).length === 0;
+  }, [refreshPermissionState]);
+
+  // --- AppState lifecycle: background -> abort SSE, active -> reconnect ---
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextAppState) => {
+      setAppState(nextAppState);
+      if (nextAppState === "active") {
+        void refreshPermissionState();
+      }
+    });
+    return () => subscription.remove();
+  }, [refreshPermissionState]);
+
   const recenter = useCallback(() => {
     if (!location) return;
-    cameraRef.current?.jumpTo({
-      center: [location.coords.longitude, location.coords.latitude],
-      zoom: APP_CONFIG.defaultMapZoom,
-    });
-  }, [location]);
+    setSelectedPlaceId(null);
+    setSelectedMember(null);
+    setClusterSelection(null);
+    setActivePanel(null);
+    focusCamera(location.coords.latitude, location.coords.longitude);
+  }, [focusCamera, location]);
+
+  const openPermissionChecklist = useCallback(() => {
+    setShowChecklistSheet(true);
+  }, []);
+
+  const closePermissionChecklist = useCallback(() => {
+    setShowChecklistSheet(false);
+  }, []);
+
+  const handleAllPermissionsGranted = useCallback(() => {
+    setShowChecklistSheet(false);
+    setShowReminderBanner(false);
+  }, []);
+
+  const handleTurnOnLocationSettings = useCallback(async () => {
+    const accepted = await promptForLocationSettings();
+    if (!accepted) return;
+
+    let status: Location.LocationProviderStatus | null = null;
+    try {
+      status = await Location.getProviderStatusAsync();
+    } catch {
+      // Trust the accepted system dialog when status cannot be read.
+    }
+    if (status) setProviderStatus(status);
+    if (status && status.networkAvailable === false) return;
+    clearLocationSettingsBlock();
+  }, [clearLocationSettingsBlock]);
+
+  const handleOpenLocationSettings = useCallback(async () => {
+    await openLocationSettings();
+  }, []);
+
+  const handleRecenterPress = useCallback(() => {
+    if (permissionDenied) {
+      openPermissionChecklist();
+      return;
+    }
+    recenter();
+  }, [openPermissionChecklist, permissionDenied, recenter]);
 
   const handleMemberFocus = (userId: string) => {
     const m = membersArray.find((x) => x.userId === userId);
     if (!m) return;
     setActivePanel(null);
+    setSelectedPlaceId(null);
     setSelectedMember(userId);
-    cameraRef.current?.flyTo({ center: [m.lng, m.lat], zoom: 15, duration: 700 });
+    focusCamera(m.lat, m.lng);
   };
 
-  const handleLocatingPress = useCallback(() => {
-    if (locatingStage === "gpsOff") {
-      Linking.openSettings();
-    } else if (locatingStage === "stalled") {
-      void retryInitialLocation();
-    }
-  }, [locatingStage]);
-
-  // Open system Settings so the user can grant location after denying it in
-  // the rationale flow. Re-enabling restarts locating automatically via the
-  // focus effect / watch logic above.
-  const handleEnableLocation = useCallback(() => {
-    Linking.openSettings();
-  }, []);
-
   // --- Retry loop: keep trying a fresh GPS fix every 20 s (10 s timeout per
-  //     attempt) until we get one or the screen unmounts. Self-heals when the
-  //     emulator's mock provider is stale or GPS needs a warm-up. ---
-  async function retryInitialLocation() {
-    if (isRetryingRef.current || !mountedRef.current || hasLocationRef.current) return;
+  //     attempt) until we get one, permission is revoked, or the screen
+  //     unmounts. Self-heals when the mock provider is stale or GPS warms up. ---
+  const retryInitialLocation = useCallback(async () => {
+    if (
+      isRetryingRef.current ||
+      !mountedRef.current ||
+      hasLocationRef.current ||
+      permissionDeniedRef.current ||
+      locationSettingsRequiredRef.current
+    ) {
+      return;
+    }
     isRetryingRef.current = true;
 
-    while (mountedRef.current && !hasLocationRef.current) {
+    while (
+      mountedRef.current &&
+      !hasLocationRef.current &&
+      !permissionDeniedRef.current &&
+      !locationSettingsRequiredRef.current
+    ) {
       try {
         const loc = await Promise.race([
-          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+          Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+            mayShowUserSettingsDialog: false,
+          }),
           new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error("location timeout")), 10000)
           ),
         ]);
-        if (mountedRef.current && loc) {
+        if (
+          mountedRef.current &&
+          loc &&
+          !permissionDeniedRef.current &&
+          !locationSettingsRequiredRef.current
+        ) {
           setLocation(loc);
           hasLocationRef.current = true;
           break;
@@ -551,13 +834,158 @@ export default function MapScreen() {
         // Ignore individual failures , the loop keeps retrying.
       }
 
-      if (mountedRef.current && !hasLocationRef.current) {
+      if (
+        mountedRef.current &&
+        !hasLocationRef.current &&
+        !permissionDeniedRef.current &&
+        !locationSettingsRequiredRef.current
+      ) {
         await new Promise<void>((resolve) => setTimeout(() => resolve(), 20000));
       }
     }
 
     isRetryingRef.current = false;
-  }
+  }, []);
+
+  const handleLocatingPress = useCallback(() => {
+    if (locatingStage === "gpsOff" || locationSettingsRequired) {
+      if (Platform.OS === "android") {
+        blockForLocationSettings();
+      } else {
+        Linking.openSettings();
+      }
+    } else if (locatingStage === "stalled") {
+      void retryInitialLocation();
+    }
+  }, [
+    blockForLocationSettings,
+    locatingStage,
+    locationSettingsRequired,
+    retryInitialLocation,
+  ]);
+
+  // Start/restart the foreground watcher whenever permission is granted, and
+  // tear it down when permission is revoked or Location Accuracy is declined.
+  // Never register two subscriptions and never let Expo show a hidden prompt.
+  useEffect(() => {
+    if (
+      !permissionSetupDone ||
+      !permissionChecked ||
+      permissionDenied ||
+      locationSettingsRequired
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+
+    async function startTracking() {
+      if (Platform.OS === "android") {
+        let status: Location.LocationProviderStatus | null = null;
+        try {
+          status = await Location.getProviderStatusAsync();
+        } catch {
+          // Non-fatal; continue with the request if status is unavailable.
+        }
+        if (cancelled) return;
+        if (status) setProviderStatus(status);
+
+        // Android's "Location Accuracy" prompt is shown explicitly so that
+        // "No, thanks" rejects and opens our own modal instead of failing
+        // silently inside watchPositionAsync.
+        if (status && status.networkAvailable === false) {
+          const accepted = await promptForLocationSettings();
+          if (cancelled) return;
+          if (!accepted) {
+            blockForLocationSettings();
+            return;
+          }
+
+          try {
+            const updated = await Location.getProviderStatusAsync();
+            if (cancelled) return;
+            if (updated) setProviderStatus(updated);
+            if (updated && updated.networkAvailable === false) {
+              blockForLocationSettings();
+              return;
+            }
+          } catch {
+            // Settings dialog accepted; continue with the request.
+          }
+        }
+      }
+      if (cancelled) return;
+
+      if (watchRef.current) return;
+      try {
+        const sub = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.High,
+            distanceInterval: WATCH_DISTANCE_INTERVAL,
+            timeInterval: WATCH_TIME_INTERVAL,
+            mayShowUserSettingsDialog: false,
+          },
+          (next) => {
+            if (!cancelled && mountedRef.current && next) {
+              setLocation(next);
+              hasLocationRef.current = true;
+            }
+          }
+        );
+        if (cancelled) {
+          sub.remove();
+          return;
+        }
+        watchRef.current = sub;
+      } catch {
+        // Non-fatal; last-known fix / retry loop below still run.
+      }
+      if (cancelled) return;
+
+      try {
+        const status = await Location.getProviderStatusAsync();
+        if (!cancelled) setProviderStatus(status);
+      } catch {
+        // Non-fatal , the locating chip falls back to generic wording.
+      }
+      if (cancelled) return;
+
+      try {
+        const last = await Location.getLastKnownPositionAsync({
+          maxAge: 24 * 60 * 60 * 1000,
+          requiredAccuracy: 100,
+        });
+        if (!cancelled && mountedRef.current && last) {
+          setLocation(last);
+          hasLocationRef.current = true;
+        }
+      } catch {
+        // Ignore , retry loop below is the fallback.
+      }
+
+      if (
+        !cancelled &&
+        mountedRef.current &&
+        !hasLocationRef.current &&
+        !locationSettingsRequiredRef.current
+      ) {
+        void retryInitialLocation();
+      }
+    }
+
+    void startTracking();
+    return () => {
+      cancelled = true;
+      watchRef.current?.remove();
+      watchRef.current = null;
+    };
+  }, [
+    blockForLocationSettings,
+    locationSettingsRequired,
+    permissionChecked,
+    permissionDenied,
+    permissionSetupDone,
+    retryInitialLocation,
+  ]);
 
   // --- Initialize: load Supabase user, load circle, start tracking, sync push token ---
   useEffect(() => {
@@ -624,71 +1052,14 @@ export default function MapScreen() {
         }
       })();
 
-      // Foreground location is required to watch the user's position and
-      // center the map. Check before starting the watch so a denied status
-      // shows as a clear enable-location prompt instead of an unhandled
-      // rejection that aborts the rest of init (map warmup, reminder banner).
-      let foregroundPermitted = true;
-      try {
-        const fg = await Location.getForegroundPermissionsAsync();
-        foregroundPermitted = fg.status === "granted";
-        if (!mounted) return;
-      } catch {
-        foregroundPermitted = false;
-      }
-      setPermissionDenied(!foregroundPermitted);
-
-      if (foregroundPermitted) {
-        // Live location updates , registered first so we never miss updates
-        // even if the one-shot fix below fails (common on emulators/cold GPS).
-        try {
-          const sub = await Location.watchPositionAsync(
-            {
-              accuracy: Location.Accuracy.High,
-              distanceInterval: WATCH_DISTANCE_INTERVAL,
-              timeInterval: WATCH_TIME_INTERVAL,
-            },
-            (next) => {
-              if (mounted && next) {
-                setLocation(next);
-                hasLocationRef.current = true;
-              }
-            }
-          );
-          watchRef.current = sub;
-        } catch {
-          // Non-fatal; last-known fix / retry loop still run below.
-        }
-
-        // Initial fix , best-effort, never blocks live updates.
-        // 1. Last-known fix (up to 24 h old) for an instant map center.
-        // 2. Provider status check so the chip can say "GPS is off" vs "waiting".
-        // 3. Retry loop: keep trying a fresh fix every 20 s (10 s timeout per
-        //    attempt) until we get one or the screen unmounts. Self-heals when
-        //    the emulator's mock provider is stale or GPS needs a warm-up.
-
-        // Provider status (fires once; non-fatal if it fails).
-        try {
-          setProviderStatus(await Location.getProviderStatusAsync());
-        } catch {
-          // Non-fatal , chip falls back to generic wording.
-        }
-
-        try {
-          const last = await Location.getLastKnownPositionAsync({
-            maxAge: 24 * 60 * 60 * 1000,
-            requiredAccuracy: 100,
-          });
-          if (mounted && last) {
-            setLocation(last);
-          }
-        } catch {
-          // Ignore , retry loop below is the fallback.
-        }
-
-        if (!location && mounted) {
-          void retryInitialLocation();
-        }
+      // Foreground permission, the reminder banner, and the watcher all share
+      // one refresh path so they cannot disagree after init.
+      const permissionState = await refreshPermissionState().catch(() => null);
+      if (!mounted) return;
+      if (!permissionState) {
+        permissionDeniedRef.current = true;
+        setPermissionDenied(true);
+        setPermissionChecked(true);
       }
 
       // Flush offline queue (non-fatal so a sync failure never blocks boot).
@@ -702,9 +1073,8 @@ export default function MapScreen() {
 
     return () => {
       mounted = false;
-      watchRef.current?.remove();
     };
-  }, [setMember, setMembers]);
+  }, [setMember, setMembers, refreshPermissionState]);
 
   // --- Center camera on first GPS fix after map loads ---
   useEffect(() => {
@@ -717,30 +1087,30 @@ export default function MapScreen() {
   }, [mapReady, location]);
 
   // --- Fly camera to the selected member when selection changes ---
-  // Reads refs here (outside render), never during render. `membersArray` is
-  // read from the render that changed `selectedMember`, so it's current.
+  // Reads the live store and stable camera helper here (outside render), so
+  // the effect only re-runs when the selected member actually changes.
   useEffect(() => {
     if (!selectedMember || !cameraRef.current) return;
-    const m = membersArray.find((x: any) => x.userId === selectedMember);
+    const m = Object.values(useLocationStore.getState().members).find(
+      (x: any) => x?.userId === selectedMember
+    ) as { lat: number; lng: number } | undefined;
     if (!m) return;
-    cameraRef.current.flyTo({ center: [m.lng, m.lat], zoom: 15, duration: 700 });
-  }, [selectedMember]);
+    focusCamera(m.lat, m.lng);
+  }, [focusCamera, selectedMember]);
 
   // --- "Getting your location…" chip immediately, escalate after 20 s ---
   useEffect(() => {
     const update = () => {
-      if (permissionDenied) {
+      if (!permissionChecked || permissionDenied) {
         setLocatingStage(null);
+        return;
+      }
+      if (locationSettingsRequired || !hasLocationSettings(providerStatus)) {
+        setLocatingStage("gpsOff");
         return;
       }
       if (location) {
         setLocatingStage(null);
-        return;
-      }
-      // No location yet , decide message from provider status.
-      const gpsOn = providerStatus?.gpsAvailable ?? providerStatus?.locationServicesEnabled ?? true;
-      if (!gpsOn) {
-        setLocatingStage("gpsOff");
         return;
       }
       // Immediate feedback so the user knows we're trying to get a fix.
@@ -749,10 +1119,22 @@ export default function MapScreen() {
     update();
 
     const t = setTimeout(() => {
-      if (!location) setLocatingStage("stalled");
+      if (
+        !location &&
+        !permissionDeniedRef.current &&
+        !locationSettingsRequiredRef.current
+      ) {
+        setLocatingStage("stalled");
+      }
     }, 20000);
     return () => clearTimeout(t);
-  }, [location, permissionDenied, providerStatus]);
+  }, [
+    location,
+    locationSettingsRequired,
+    permissionChecked,
+    permissionDenied,
+    providerStatus,
+  ]);
 
   const reloadCircle = useCallback(async () => {
     if (!circleId || !myUserId) return;
@@ -815,46 +1197,8 @@ export default function MapScreen() {
     useCallback(() => {
       let cancelled = false;
       (async () => {
-        const store = usePermissionStore.getState();
-        await store.refresh();
-        const state = store.state;
-        if (cancelled || !state) return;
-
-        // If first-run setup hasn't been shown, let PermissionSetup handle it.
-        if (!store.setupDone) return;
-
-        // Build list of missing permission keys for the reminder.
-        const missing: string[] = [];
-        if (state.locationForeground !== "granted")
-          missing.push("locationForeground");
-        if (state.locationServicesEnabled === false)
-          missing.push("locationForeground");
-        if (
-          state.locationForeground === "granted" &&
-          state.locationBackground !== "granted"
-        )
-          missing.push("locationBackground");
-        if (state.notifications !== "granted") missing.push("notifications");
-        if (state.batteryOptimization === "not-exempt")
-          missing.push("batteryOptimization");
-
-        const uniqueMissing = [...new Set(missing)];
-        setMissingKeys(uniqueMissing);
-        setShowReminderBanner(uniqueMissing.length > 0);
-
-        // Post/cancel the sticky Android notification.
-        if (Platform.OS === "android") {
-          if (uniqueMissing.length > 0) {
-            await import("@/features/permissions/services/permissions").then(
-              (m) =>
-                m.postPermissionReminderNotification(uniqueMissing.length)
-            );
-          } else {
-            await import("@/features/permissions/services/permissions").then(
-              (m) => m.cancelPermissionReminderNotification()
-            );
-          }
-        }
+        await refreshPermissionState();
+        if (cancelled || !mountedRef.current) return;
         const activeId = await getCircleId().catch(() => null);
         if (!cancelled && activeId) {
           const latest = await apiGetCircle(activeId).catch(() => null);
@@ -867,7 +1211,7 @@ export default function MapScreen() {
       return () => {
         cancelled = true;
       };
-    }, [applyCircle])
+    }, [applyCircle, refreshPermissionState])
   );
 
   // --- Supabase Realtime while foregrounded ---
@@ -963,11 +1307,28 @@ export default function MapScreen() {
       )
       .subscribe();
 
+    // Place add/edit/delete by any circle member refreshes the circle snapshot.
+    // Non-fatal if the places table is not in the Realtime publication: focus
+    // and foreground resyncs still pick up changes.
+    const placesChannel = supabase.channel(`places:${circleId}:${myUserId}`);
+    placesChannel
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "places" },
+        (payload: any) => {
+          const row = payload?.new ?? payload?.old;
+          if (!row || row.circle_id !== circleId) return;
+          void reloadCircle();
+        }
+      )
+      .subscribe();
+
     return () => {
       cancelled = true;
       void supabase.removeChannel(liveChannel);
       void supabase.removeChannel(sosChannel);
       void supabase.removeChannel(eventsChannel);
+      void supabase.removeChannel(placesChannel);
       if (placeEventTimerRef.current) clearTimeout(placeEventTimerRef.current);
     };
   }, [
@@ -984,6 +1345,7 @@ export default function MapScreen() {
   const handleCircleChange = useCallback(
     async (id: string, name: string) => {
       setActivePanel(null);
+      setSelectedPlaceId(null);
       setCircleIdState(id);
       setCircleNameState(name);
       await setCircleId(id);
@@ -1072,23 +1434,20 @@ export default function MapScreen() {
   const handleViewSosOnMap = useCallback(
     (alert: { userId: string; lat: number; lng: number }) => {
       if (alert.lat != null && alert.lng != null) {
-        cameraRef.current?.flyTo({
-          center: [alert.lng, alert.lat],
-          zoom: 16,
-          duration: 800,
-        });
+        focusCamera(alert.lat, alert.lng, 16);
         // Only open the member sheet if we already know this member; the
         // matching Realtime update will populate the pin shortly.
         const m = Object.values(members)
           .filter(Boolean)
           .find((x) => x.userId === alert.userId);
         if (m) {
+          setSelectedPlaceId(null);
           setSelectedMember(alert.userId);
           setActivePanel("member");
         }
       }
     },
-    [members],
+    [focusCamera, members],
   );
 
   // Permission setup overlay: shown on first launch before the map is usable.
@@ -1099,27 +1458,9 @@ export default function MapScreen() {
         <PermissionSetup
           visible={true}
           onFinish={() => {
-            // After setup completes, refresh permissions and decide on reminder.
-            void (async () => {
-              const store = usePermissionStore.getState();
-              await store.refresh();
-              const state = store.state;
-              if (!state) return;
-              const missing: string[] = [];
-              if (state.locationForeground !== "granted")
-                missing.push("locationForeground");
-              if (
-                state.locationForeground === "granted" &&
-                state.locationBackground !== "granted"
-              )
-                missing.push("locationBackground");
-              if (state.notifications !== "granted")
-                missing.push("notifications");
-              if (state.batteryOptimization === "not-exempt")
-                missing.push("batteryOptimization");
-              setMissingKeys([...new Set(missing)]);
-              setShowReminderBanner(missing.length > 0);
-            })();
+            // Refresh through the same path used by the map so permission
+            // state, the reminder banner, and foreground tracking stay in sync.
+            void refreshPermissionState();
           }}
         />
       </View>
@@ -1135,7 +1476,7 @@ export default function MapScreen() {
         <Map
           ref={mapRef}
           style={styles.map}
-          mapStyle={satellite ? (MAP_STYLE_SATELLITE as unknown as StyleSpecification) : MAP_STYLE_STREETS}
+          mapStyle={activeMapStyle.style as unknown as StyleSpecification}
           logo={false}
           attribution
           androidView="texture"
@@ -1150,11 +1491,17 @@ export default function MapScreen() {
           }}
           onRegionIsChanging={() => setCameraKey((k) => k + 1)}
           onRegionDidChange={() => void recomputePinLayout()}
+          onPress={() => {
+            setSelectedPlaceId(null);
+            setStylePickerOpen(false);
+          }}
         >
           <Camera
             ref={cameraRef}
             initialViewState={{ center: [0, 0], zoom: 1 }}
           />
+          {placeCircles}
+          {placeMarkers}
           {myMarker}
           {memberMarkers}
           {clusterMarkers}
@@ -1255,18 +1602,79 @@ export default function MapScreen() {
         <View style={[styles.rightStack, { top: insets.top + 64 + bannerOffset }]}>
           <GlassIconButton
             icon="locate-outline"
-            accessibilityLabel="Recenter map"
-            onPress={recenter}
+            accessibilityLabel={
+              permissionDenied
+                ? "Location permission required. Open permission settings"
+                : "Recenter map"
+            }
+            onPress={handleRecenterPress}
             tint={GLASS_INK_ON_PURPLE}
             wash="purple"
           />
           <GlassIconButton
             icon="layers-outline"
-            accessibilityLabel={satellite ? "Show streets" : "Show satellite"}
-            accessibilityState={{ selected: satellite }}
-            onPress={() => setSatellite(!satellite)}
+            accessibilityLabel="Map style"
+            accessibilityState={{ expanded: stylePickerOpen }}
+            onPress={() => setStylePickerOpen((open) => !open)}
             tint={GLASS_INK}
           />
+          {stylePickerOpen && (
+            <GlassSurface style={[styles.styleMenu, glassSurface()]} tint="default">
+              <ScrollView
+                style={{ maxHeight: Math.min(460, windowHeight * 0.6) }}
+                showsVerticalScrollIndicator={false}
+              >
+                {MAP_STYLE_GROUPS.map((group) => (
+                  <View key={group.id}>
+                    <Text style={styles.styleGroupTitle}>{group.title}</Text>
+                    {MAP_STYLES.filter((option) => option.group === group.id).map(
+                      (option) => {
+                        const active = option.id === mapStyleId;
+                        return (
+                          <Pressable
+                            key={option.id}
+                            accessibilityRole="button"
+                            accessibilityLabel={option.label}
+                            accessibilityState={{ selected: active }}
+                            style={[
+                              styles.styleMenuItem,
+                              active && styles.styleMenuItemActive,
+                            ]}
+                            onPress={() => {
+                              setMapStyleId(option.id);
+                              setStylePickerOpen(false);
+                            }}
+                          >
+                            <Ionicons
+                              name={option.icon}
+                              size={16}
+                              color={active ? GLASS_PURPLE : GLASS_INK_MUTED}
+                              style={styles.styleMenuIcon}
+                            />
+                            <Text
+                              style={[
+                                styles.styleMenuText,
+                                active && styles.styleMenuTextActive,
+                              ]}
+                            >
+                              {option.label}
+                            </Text>
+                            {active && (
+                              <Ionicons
+                                name="checkmark"
+                                size={16}
+                                color={GLASS_PURPLE}
+                              />
+                            )}
+                          </Pressable>
+                        );
+                      }
+                    )}
+                  </View>
+                ))}
+              </ScrollView>
+            </GlassSurface>
+          )}
           <GlassIconButton
             icon="add-outline"
             accessibilityLabel="Add place"
@@ -1277,7 +1685,7 @@ export default function MapScreen() {
         </View>
 
         {/* Bottom-left: locating feedback */}
-        {!location && !permissionDenied && (
+        {permissionChecked && !location && !permissionDenied && (
           <GlassPill
             onPress={handleLocatingPress}
             style={[styles.locatingPill, { bottom: insets.bottom + 85 }]}
@@ -1287,21 +1695,21 @@ export default function MapScreen() {
             )}
             <Text style={styles.locatingText}>
               {locatingStage === "gpsOff"
-                ? "GPS is off , tap to open settings."
+                ? "Location is off , tap to turn it on."
                 : locatingStage === "stalled"
-                  ? "Still locating… check that GPS is on. Tap to retry."
+                  ? "Still locating… check that location is on. Tap to retry."
                   : "Getting your location…"}
             </Text>
           </GlassPill>
         )}
         {/* Bottom-left: location-permission-off prompt */}
-        {!location && permissionDenied && (
+        {permissionDenied && (
           <GlassPill
-            onPress={handleEnableLocation}
+            onPress={openPermissionChecklist}
             style={[styles.locatingPill, { bottom: insets.bottom + 85 }]}
           >
             <Text style={styles.locatingText}>
-              Location permission off · Enable
+              Location permission off · Allow
             </Text>
           </GlassPill>
         )}
@@ -1318,7 +1726,7 @@ export default function MapScreen() {
         {/* Background permission off chip , tap to re-open the permission checklist */}
         {bgPermissionMissing && !sharingPaused && (
           <GlassPill
-            onPress={() => setShowChecklistSheet(true)}
+            onPress={openPermissionChecklist}
             style={[styles.sharingChip, { bottom: insets.bottom + 95 }]}
           >
             <Text style={styles.locatingText}>Background sharing off</Text>
@@ -1356,13 +1764,14 @@ export default function MapScreen() {
         <GlassSheet
           visible={activePanel === "member"}
           onClose={() => setActivePanel(null)}
+          surface="solid"
         >
           <MemberSheet
             member={selectedMemberData ?? null}
             presence={presence ?? null}
             address={address}
             onClose={() => setActivePanel(null)}
-            onMemberFocus={handleMemberFocus}
+            onDirections={handleMemberDirections}
             onHistory={() => {
               if (selectedMember) router.push(`/member/${selectedMember}`);
             }}
@@ -1449,9 +1858,7 @@ export default function MapScreen() {
           <PermissionReminderBanner
             missingCount={missingKeys.length}
             reasons={buildReasons(missingKeys)}
-            onPress={() => {
-              setShowChecklistSheet(true);
-            }}
+            onPress={openPermissionChecklist}
             onDismiss={() => setShowReminderBanner(false)}
           />
         )}
@@ -1459,12 +1866,17 @@ export default function MapScreen() {
         {/* Checklist sheet: individual Allow / Open settings per permission. */}
         <PermissionChecklistSheet
           visible={showChecklistSheet}
-          onClose={() => setShowChecklistSheet(false)}
+          onClose={closePermissionChecklist}
           missingKeys={missingKeys}
-          onAllGranted={() => {
-            setShowChecklistSheet(false);
-            setShowReminderBanner(false);
-          }}
+          onPermissionsChanged={handlePermissionsChanged}
+          onAllGranted={handleAllPermissionsGranted}
+        />
+
+        {/* Android Location Accuracy declined: blocks the map until enabled. */}
+        <LocationSettingsModal
+          visible={locationSettingsRequired}
+          onTurnOn={handleTurnOnLocationSettings}
+          onOpenSettings={handleOpenLocationSettings}
         />
       </GlassBlurTarget>
 
@@ -1500,6 +1912,49 @@ const styles = StyleSheet.create({
     position: "absolute",
     right: 16,
     gap: 10,
+  },
+  styleMenu: {
+    position: "absolute",
+    right: 54,
+    top: 54,
+    width: 190,
+    paddingVertical: 4,
+    overflow: "hidden",
+    zIndex: 30,
+    elevation: 8,
+  },
+  styleGroupTitle: {
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.6,
+    textTransform: "uppercase",
+    color: GLASS_INK_MUTED,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 2,
+  },
+  styleMenuItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+  },
+  styleMenuItemActive: {
+    backgroundColor: "rgba(124, 58, 237, 0.10)",
+  },
+  styleMenuIcon: {
+    width: 18,
+  },
+  styleMenuText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: "500",
+    color: GLASS_INK,
+  },
+  styleMenuTextActive: {
+    color: GLASS_PURPLE,
+    fontWeight: "600",
   },
   placeEventWrap: {
     position: "absolute",

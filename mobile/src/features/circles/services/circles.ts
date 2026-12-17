@@ -1,4 +1,12 @@
-import { getCurrentUserId, requireUserId, supabase, throwIfError } from "@/lib/supabase";
+import { getCurrentUserId, requireUserId, supabase } from "@/lib/supabase";
+import {
+  isCircleIcon,
+  normalizeCircleIcon,
+  type CircleIcon,
+} from "../constants/circleIcons";
+
+export const CIRCLE_NAME_MIN_LENGTH = 1;
+export const CIRCLE_NAME_MAX_LENGTH = 50;
 
 export interface CircleMemberDto {
   userId: string;
@@ -28,6 +36,7 @@ export interface CircleDto {
   id: string;
   name: string;
   inviteCode: string;
+  icon: CircleIcon;
   createdBy?: string;
   createdAt?: string;
   members: CircleMemberDto[];
@@ -35,62 +44,159 @@ export interface CircleDto {
   callerRole?: "admin" | "member" | null;
 }
 
-export async function getMyCircles(): Promise<{ id: string; name: string; inviteCode: string }[]> {
+export interface CircleSummaryDto {
+  id: string;
+  name: string;
+  inviteCode: string;
+  icon: CircleIcon;
+  role: "admin" | "member";
+  memberCount: number;
+}
+
+export interface UpdatedCircleDto {
+  id: string;
+  name: string;
+  inviteCode: string;
+  icon: CircleIcon;
+}
+
+export interface UpdateCircleSettingsInput {
+  name?: string;
+  icon?: CircleIcon;
+}
+
+function toCircleError(error: { code?: string; message: string }): Error {
+  const message = error.message?.trim() || "Circle request failed.";
+  switch (error.code) {
+    case "42501":
+      return new Error(message || "You do not have permission for this action.");
+    case "P0002":
+      return new Error(message || "Circle or member was not found.");
+    case "22023":
+      return new Error(message || "Invalid circle input.");
+    default:
+      return new Error(message);
+  }
+}
+
+function requireNonEmptyId(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw new Error(`${label} is required.`);
+  }
+  return trimmed;
+}
+
+/** Validates and trims a circle name before hitting the network. */
+export function validateCircleName(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (trimmed.length < CIRCLE_NAME_MIN_LENGTH) {
+    throw new Error("Circle name cannot be empty.");
+  }
+  if (trimmed.length > CIRCLE_NAME_MAX_LENGTH) {
+    throw new Error(`Circle name cannot exceed ${CIRCLE_NAME_MAX_LENGTH} characters.`);
+  }
+  return trimmed;
+}
+
+/** Validates a preset circle icon key before hitting the network. */
+export function validateCircleIcon(rawIcon: string): CircleIcon {
+  const normalized = rawIcon.trim().toLowerCase();
+  if (!isCircleIcon(normalized)) {
+    throw new Error("Please select a valid circle icon.");
+  }
+  return normalized;
+}
+
+async function callCircleRpc<T>(
+  fnName: string,
+  params?: Record<string, unknown>
+): Promise<T> {
+  const { data, error } = await supabase.rpc(fnName, params);
+  if (error) {
+    throw toCircleError(error);
+  }
+  return data as T;
+}
+
+function mapUpdatedCircle(row: any): UpdatedCircleDto {
+  const record = Array.isArray(row) ? row[0] : row;
+  if (!record?.id) {
+    throw new Error("Circle update did not return a record.");
+  }
+  return {
+    id: record.id,
+    name: record.name,
+    inviteCode: record.invite_code ?? "",
+    icon: normalizeCircleIcon(record.icon),
+  };
+}
+
+/**
+ * Fetches all circles the current user belongs to in a single SQL round-trip,
+ * ordered by when they joined.
+ */
+export async function getMyCircles(): Promise<CircleSummaryDto[]> {
   const userId = await getCurrentUserId();
   if (!userId) return [];
 
-  const { data: memberships, error: membershipError } = await supabase
-    .from("circle_members")
-    .select("circle_id, joined_at")
-    .eq("user_id", userId)
-    .order("joined_at", { ascending: true });
-  throwIfError(membershipError);
-
-  const circleIds = (memberships ?? []).map((m: any) => m.circle_id as string);
-  if (circleIds.length === 0) return [];
-
-  const { data: circles, error } = await supabase
-    .from("circles")
-    .select("id, name, invite_code")
-    .in("id", circleIds);
-  throwIfError(error);
-
-  const byId = new Map((circles ?? []).map((c: any) => [c.id, c]));
-  return circleIds
-    .filter((id) => byId.has(id))
-    .map((id) => {
-      const c: any = byId.get(id);
-      return { id: c.id, name: c.name, inviteCode: c.invite_code };
-    });
+  const rows = await callCircleRpc<any[] | null>("get_my_circles");
+  return (rows ?? []).map((row) => ({
+    id: row.id,
+    name: row.name,
+    inviteCode: row.invite_code ?? "",
+    icon: normalizeCircleIcon(row.icon),
+    role: row.role === "admin" ? "admin" : "member",
+    memberCount: Number(row.member_count ?? 0),
+  }));
 }
 
+/** Fetches full circle details (metadata, members, places) in two parallel batches. */
 export async function getCircle(circleId: string): Promise<CircleDto> {
+  const id = requireNonEmptyId(circleId, "Circle ID");
   const userId = await getCurrentUserId();
 
-  const [{ data: circle, error: circleError }, { data: memberships, error: memberError }, { data: places, error: placeError }] =
-    await Promise.all([
-      supabase.from("circles").select("*").eq("id", circleId).maybeSingle(),
-      supabase
-        .from("circle_members")
-        .select("circle_id, user_id, role, joined_at")
-        .eq("circle_id", circleId)
-        .order("joined_at", { ascending: true }),
-      supabase.from("places").select("*").eq("circle_id", circleId).order("created_at", { ascending: true }),
-    ]);
+  const [
+    { data: circle, error: circleError },
+    { data: memberships, error: memberError },
+    { data: places, error: placeError },
+  ] = await Promise.all([
+    supabase
+      .from("circles")
+      .select("id, name, invite_code, icon, created_by, created_at")
+      .eq("id", id)
+      .maybeSingle(),
+    supabase
+      .from("circle_members")
+      .select("circle_id, user_id, role, joined_at")
+      .eq("circle_id", id)
+      .order("joined_at", { ascending: true }),
+    supabase
+      .from("places")
+      .select("id, circle_id, name, lat, lng, radius_meters, created_by, created_at")
+      .eq("circle_id", id)
+      .order("created_at", { ascending: true }),
+  ]);
 
-  throwIfError(circleError);
-  throwIfError(memberError);
-  throwIfError(placeError);
-  if (!circle) throw new Error("Circle not found");
+  if (circleError) throw toCircleError(circleError);
+  if (memberError) throw toCircleError(memberError);
+  if (placeError) throw toCircleError(placeError);
+  if (!circle) throw new Error("Circle not found.");
 
   const userIds = (memberships ?? []).map((m: any) => m.user_id as string);
-  const [{ data: profiles }, { data: liveRows }] =
+  const [{ data: profiles, error: profilesError }, { data: liveRows, error: liveError }] =
     userIds.length > 0
       ? await Promise.all([
           supabase.from("profiles").select("id, display_name, avatar_url").in("id", userIds),
           supabase.from("live_locations").select("*").in("user_id", userIds),
         ])
-      : [{ data: [] }, { data: [] }];
+      : [
+          { data: [], error: null },
+          { data: [], error: null },
+        ];
+
+  if (profilesError) throw toCircleError(profilesError);
+  if (liveError) throw toCircleError(liveError);
 
   const profileById = new Map((profiles ?? []).map((p: any) => [p.id, p]));
   const liveByUserId = new Map((liveRows ?? []).map((l: any) => [l.user_id, l]));
@@ -115,11 +221,12 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
   const caller = userId ? members.find((m) => m.userId === userId) : undefined;
 
   return {
-    id: (circle as any).id,
-    name: (circle as any).name,
-    inviteCode: (circle as any).invite_code,
-    createdBy: (circle as any).created_by,
-    createdAt: (circle as any).created_at,
+    id: circle.id,
+    name: circle.name,
+    inviteCode: circle.invite_code,
+    icon: normalizeCircleIcon((circle as any).icon),
+    createdBy: circle.created_by,
+    createdAt: circle.created_at,
     members,
     places: (places ?? []).map((p: any) => ({
       id: p.id,
@@ -127,7 +234,7 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
       name: p.name,
       lat: Number(p.lat),
       lng: Number(p.lng),
-      radiusMeters: p.radius_meters,
+      radiusMeters: Number(p.radius_meters),
       createdBy: p.created_by ?? null,
       createdAt: p.created_at,
     })),
@@ -135,37 +242,100 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
   };
 }
 
-export async function renameCircle(circleId: string, name: string) {
+/** Admin only: updates circle name and/or preset icon in a single round-trip. */
+export async function updateCircleSettings(
+  circleId: string,
+  input: UpdateCircleSettingsInput
+): Promise<UpdatedCircleDto> {
   await requireUserId();
-  const { error } = await supabase
-    .from("circles")
-    .update({ name: name.trim() })
-    .eq("id", circleId);
-  throwIfError(error);
+  const id = requireNonEmptyId(circleId, "Circle ID");
+  const nextName = input.name !== undefined ? validateCircleName(input.name) : null;
+  const nextIcon = input.icon !== undefined ? validateCircleIcon(input.icon) : null;
+
+  if (nextName === null && nextIcon === null) {
+    throw new Error("Provide a circle name or icon to update.");
+  }
+
+  const row = await callCircleRpc<any>("update_circle_settings", {
+    p_circle_id: id,
+    p_name: nextName,
+    p_icon: nextIcon,
+  });
+  return mapUpdatedCircle(row);
 }
 
+/** Admin only: renames the circle and returns the updated circle record. */
+export async function renameCircle(
+  circleId: string,
+  name: string
+): Promise<UpdatedCircleDto> {
+  return updateCircleSettings(circleId, { name });
+}
+
+/** Admin only: updates the circle's preset icon and returns the updated record. */
+export async function updateCircleIcon(
+  circleId: string,
+  icon: CircleIcon
+): Promise<UpdatedCircleDto> {
+  return updateCircleSettings(circleId, { icon });
+}
+
+/** Admin only: promotes or demotes a circle member (blocks demoting the last admin). */
 export async function setMemberRole(
   circleId: string,
   targetUserId: string,
   role: "admin" | "member"
-) {
-  const { error } = await supabase.rpc("set_circle_member_role", {
-    p_circle_id: circleId,
-    p_user_id: targetUserId,
+): Promise<void> {
+  await requireUserId();
+  const id = requireNonEmptyId(circleId, "Circle ID");
+  const targetId = requireNonEmptyId(targetUserId, "Member ID");
+  if (role !== "admin" && role !== "member") {
+    throw new Error("Role must be 'admin' or 'member'.");
+  }
+
+  await callCircleRpc<void>("set_circle_member_role", {
+    p_circle_id: id,
+    p_user_id: targetId,
     p_role: role,
   });
-  throwIfError(error);
 }
 
-export async function removeMember(circleId: string, targetUserId: string) {
-  const { error } = await supabase.rpc("remove_circle_member", {
-    p_circle_id: circleId,
-    p_user_id: targetUserId,
+/** Admin only: removes another member from the circle (does not remove self or last admin). */
+export async function removeMember(
+  circleId: string,
+  targetUserId: string
+): Promise<void> {
+  await requireUserId();
+  const id = requireNonEmptyId(circleId, "Circle ID");
+  const targetId = requireNonEmptyId(targetUserId, "Member ID");
+
+  await callCircleRpc<void>("remove_circle_member", {
+    p_circle_id: id,
+    p_user_id: targetId,
   });
-  throwIfError(error);
 }
 
-export async function leaveCircle(circleId: string) {
-  const { error } = await supabase.rpc("leave_circle", { p_circle_id: circleId });
-  throwIfError(error);
+/** Removes the signed-in caller from the circle (auto-promotes next admin or deletes empty circle). */
+export async function leaveCircle(circleId: string): Promise<void> {
+  await requireUserId();
+  const id = requireNonEmptyId(circleId, "Circle ID");
+
+  await callCircleRpc<void>("leave_circle", { p_circle_id: id });
+}
+
+/** Admin only: permanently deletes the circle and cascades its child records. */
+export async function deleteCircle(circleId: string): Promise<boolean> {
+  await requireUserId();
+  const id = requireNonEmptyId(circleId, "Circle ID");
+
+  return Boolean(await callCircleRpc<boolean>("delete_circle", { p_circle_id: id }));
+}
+
+/** Returns the next remaining circle ID for smooth switching after leaving or deleting a circle. */
+export async function getFallbackCircleId(
+  excludeCircleId?: string | null
+): Promise<string | null> {
+  const circles = await getMyCircles();
+  const next = circles.find((c) => c.id !== excludeCircleId);
+  return next?.id ?? null;
 }

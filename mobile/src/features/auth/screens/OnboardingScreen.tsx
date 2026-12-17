@@ -23,6 +23,12 @@ import {
 } from "../services/auth";
 import { useAuthStore } from "../store/authStore";
 import { useInviteStore } from "@/features/circles/store/inviteStore";
+import { CircleIconPicker } from "@/features/circles/components/CircleIconPicker";
+import {
+  DEFAULT_CIRCLE_ICON,
+  type CircleIcon,
+} from "@/features/circles/constants/circleIcons";
+import { updateCircleIcon } from "@/features/circles/services/circles";
 
 import { GlassButton, GlassTextField } from "@/shared/components";
 import {
@@ -52,6 +58,7 @@ export default function OnboardingScreen() {
   const [step, setStep] = useState<Step>(userId ? "name" : "login");
   const [displayName, setDisplayNameText] = useState("");
   const [circleName, setCircleName] = useState("");
+  const [circleIcon, setCircleIcon] = useState<CircleIcon>(DEFAULT_CIRCLE_ICON);
   const [inviteCode, setInviteCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -166,6 +173,9 @@ export default function OnboardingScreen() {
       if (!circle?.id) {
         setError("Failed to create circle.");
         return;
+      }
+      if (circleIcon !== DEFAULT_CIRCLE_ICON) {
+        await updateCircleIcon(circle.id, circleIcon).catch(() => undefined);
       }
       await setCircleId(circle.id);
       setActiveCircleId(circle.id);
@@ -405,7 +415,7 @@ export default function OnboardingScreen() {
                   <>
                     <GlassTextField
                       label="Circle name"
-                      icon="people-outline"
+                      icon={circleIcon}
                       placeholder="Circle name"
                       value={circleName}
                       onChangeText={setCircleName}
@@ -415,6 +425,14 @@ export default function OnboardingScreen() {
                       onSubmitEditing={handleCreateCircle}
                       helper="This is the name your family sees on the map."
                     />
+                    <View style={styles.iconSection}>
+                      <Text style={styles.iconLabel}>Circle icon</Text>
+                      <CircleIconPicker
+                        value={circleIcon}
+                        onSelect={setCircleIcon}
+                        disabled={loading}
+                      />
+                    </View>
                     <GlassButton
                       variant="primary"
                       loading={loading}
@@ -655,5 +673,14 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: GLASS_INK_MUTED,
     fontWeight: "500",
+  },
+  iconSection: {
+    width: "100%",
+    gap: 8,
+  },
+  iconLabel: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
   },
 });

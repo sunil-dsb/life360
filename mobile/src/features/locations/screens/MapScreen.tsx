@@ -36,6 +36,11 @@ import { MAP_STYLE_SATELLITE, MAP_STYLE_STREETS } from "@/lib/mapStyles";
 import { APP_CONFIG } from "@/lib/config";
 import { syncPushToken } from "@/features/auth/services/auth";
 import { getCircle as apiGetCircle, getMyCircles } from "@/features/circles/services/circles";
+import {
+  DEFAULT_CIRCLE_ICON,
+  normalizeCircleIcon,
+  type CircleIcon,
+} from "@/features/circles/constants/circleIcons";
 import { sendLocationsBatch } from "@/features/locations/services/locations";
 import { getCurrentUserId, supabase } from "@/lib/supabase";
 import { useLocationStore } from "@/features/locations/store/locationStore";
@@ -132,6 +137,7 @@ export default function MapScreen() {
   const centeredOnce = useRef(false);
   const [circleId, setCircleIdState] = useState<string | null>(null);
   const [circleName, setCircleNameState] = useState<string | null>(null);
+  const [circleIcon, setCircleIcon] = useState<CircleIcon>(DEFAULT_CIRCLE_ICON);
   const [circleInviteCode, setCircleInviteCodeState] = useState<string | null>(null);
   const [location, setLocation] = useState<Location.LocationObject | null>(null);
   const [appState, setAppState] = useState<AppStateStatus>("active");
@@ -186,6 +192,7 @@ export default function MapScreen() {
   const applyCircle = useCallback(
     (circle: any) => {
       setCircleNameState(circle.name);
+      setCircleIcon(normalizeCircleIcon(circle.icon));
       setCircleInviteCodeState(circle.inviteCode ?? null);
       if (circle.callerRole) {
         setMyRole((circle.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
@@ -624,11 +631,19 @@ export default function MapScreen() {
           setBgPermissionMissing(bg.status !== "granted");
           setBgCanAskAgain(bg.canAskAgain);
         }
+        const activeId = await getCircleId().catch(() => null);
+        if (!cancelled && activeId) {
+          const latest = await apiGetCircle(activeId).catch(() => null);
+          if (!cancelled && latest) {
+            setCircleIdState(latest.id);
+            applyCircle(latest);
+          }
+        }
       })();
       return () => {
         cancelled = true;
       };
-    }, [])
+    }, [applyCircle])
   );
 
   // --- Supabase Realtime while foregrounded ---
@@ -940,6 +955,7 @@ export default function MapScreen() {
             onOpenChange={(open) => setActivePanel(open ? "circle-menu" : null)}
             circleId={circleId}
             circleName={circleName}
+            circleIcon={circleIcon}
             inviteCode={circleInviteCode}
             memberCount={membersArray.length}
             onCircleChange={handleCircleChange}

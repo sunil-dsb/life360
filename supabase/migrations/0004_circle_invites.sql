@@ -74,7 +74,7 @@ create or replace function public.create_invite_for_new_circle()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 begin
   if new.invite_code is not null then
@@ -102,7 +102,7 @@ create trigger circles_create_invite
 create or replace function public._gen_invite_code()
 returns text
 language plpgsql
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_alpha text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; -- 32 chars, no I/O/0/1
@@ -176,7 +176,7 @@ create or replace function public.create_circle_invite(p_circle_id uuid)
 returns setof public.circle_invites
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_uid uuid := auth.uid();
@@ -385,3 +385,11 @@ grant execute on function public.revoke_circle_invite(uuid) to authenticated;
 grant execute on function public.preview_circle_invite(text) to anon, authenticated;
 grant execute on function public.join_circle_by_invite_token(text) to authenticated;
 grant execute on function public.join_circle_by_invite_code(text) to authenticated;
+
+-- Ensure create_circle also sees pgcrypto in Supabase's extensions schema.
+do $$
+begin
+  if to_regprocedure('public.create_circle(text)') is not null then
+    execute 'alter function public.create_circle(text) set search_path = public, extensions';
+  end if;
+end $$;

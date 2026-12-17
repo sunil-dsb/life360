@@ -127,6 +127,7 @@ export function GlassButton({
         style={[
           { transform: [{ scale: scaleAnimValue }] },
           styles.inner,
+          !fullWidth && styles.innerAutoWidth,
           {
             backgroundColor: isDisabled
               ? "rgba(124, 58, 237, 0.10)"
@@ -186,6 +187,9 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
+  },
+  innerAutoWidth: {
+    paddingHorizontal: 16,
   },
   row: {
     flexDirection: "row",

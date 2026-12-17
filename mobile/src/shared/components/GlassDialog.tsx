@@ -7,15 +7,10 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { BlurView } from "expo-blur";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useMemo } from "react";
 
-import { useGlassBlurTarget } from "./GlassBlurTarget";
 import {
-  GLASS_BUTTON_WASH,
-  GLASS_BUTTON_WASH_PURPLE,
-  GLASS_CARD_WASH,
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_INK_ON_PURPLE,
@@ -28,9 +23,9 @@ import {
   glassShadow,
 } from "@/shared/theme/glass";
 
-type GlassDialogTone = "default" | "danger" | "success";
+export type GlassDialogTone = "default" | "danger" | "success";
 
-type GlassDialogProps = {
+export type GlassDialogProps = {
   visible: boolean;
   icon?: keyof typeof Ionicons.glyphMap;
   tone?: GlassDialogTone;
@@ -86,127 +81,6 @@ export function GlassDialog({
     }
   }, [tone]);
 
-  const blurTarget = useGlassBlurTarget();
-
-  const renderCard = () => {
-    const cardChildren = (
-      <>
-        {/* White wash to make the tint visible above the blur */}
-        <View style={styles.cardWash} />
-
-        {/* Icon chip */}
-        {icon && (
-          <View style={[styles.iconChip, iconWash]}>
-            <Ionicons name={icon} size={24} color={accent} />
-          </View>
-        )}
-
-        {/* Title */}
-        <Text style={[styles.title, icon ? styles.titleWithIcon : undefined]}>
-          {title}
-        </Text>
-
-        {/* Message */}
-        {message ? <Text style={styles.message}>{message}</Text> : null}
-
-        {/* Custom children (invite-code chip, etc.) */}
-        {children}
-
-        {/* Inline error */}
-        {error ? (
-          <View style={styles.errorBox}>
-            <Ionicons
-              name="alert-circle-outline"
-              size={16}
-              color={GLASS_RED}
-              style={styles.errorIcon}
-            />
-            <Text style={styles.errorText}>{error}</Text>
-          </View>
-        ) : null}
-
-        {/* Buttons */}
-        <View style={styles.buttonRow}>
-          {cancelLabel && onCancel ? (
-            <TouchableOpacity
-              style={[
-                styles.button,
-                styles.cancelButton,
-                isSingleButton && styles.buttonFull,
-                loading && styles.buttonDisabled,
-              ]}
-              onPress={onCancel}
-              disabled={loading}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.cancelText}>{cancelLabel}</Text>
-            </TouchableOpacity>
-          ) : null}
-          {confirmLabel && onConfirm ? (
-            <TouchableOpacity
-              style={[
-                styles.button,
-                {
-                  backgroundColor:
-                    accent === GLASS_RED
-                      ? "rgba(239, 68, 68, 0.15)"
-                      : GLASS_BUTTON_WASH_PURPLE,
-                },
-                isSingleButton && styles.buttonFull,
-                loading && styles.buttonDisabled,
-              ]}
-              onPress={onConfirm}
-              disabled={loading}
-              activeOpacity={0.7}
-            >
-              {loading ? (
-                <ActivityIndicator
-                  size="small"
-                  color={accent === GLASS_RED ? GLASS_RED : GLASS_INK_ON_PURPLE}
-                />
-              ) : (
-                <Text
-                  style={[
-                    styles.confirmText,
-                    {
-                      color:
-                        accent === GLASS_RED ? GLASS_RED : GLASS_INK_ON_PURPLE,
-                    },
-                  ]}
-                >
-                  {confirmLabel}
-                </Text>
-              )}
-            </TouchableOpacity>
-          ) : null}
-        </View>
-      </>
-    );
-
-    if (blurTarget.current) {
-      return (
-        <BlurView
-          intensity={60}
-          tint="default"
-          blurMethod="dimezisBlurViewSdk31Plus"
-          blurTarget={blurTarget}
-          style={styles.card}
-          accessibilityRole="alert"
-        >
-          {cardChildren}
-        </BlurView>
-      );
-    }
-
-    // No blur target available (e.g. outside a GlassBlurTarget provider):
-    // fall back to a plain wash card instead of warning.
-    return (
-      <View style={[styles.card, { backgroundColor: GLASS_CARD_WASH }]}>
-        {cardChildren}
-      </View>
-    );
-  };
-
   return (
     <Modal
       visible={visible}
@@ -223,11 +97,88 @@ export function GlassDialog({
       >
         <Pressable
           // The outer pressable absorbs backdrop tap propagation
+          style={styles.cardPressable}
           onPress={() => {
             /* absorb taps on the card so they don't dismiss */
           }}
         >
-          {renderCard()}
+          <View style={styles.card} accessibilityRole="alert">
+            {/* Icon chip */}
+            {icon && (
+              <View style={[styles.iconChip, iconWash]}>
+                <Ionicons name={icon} size={24} color={accent} />
+              </View>
+            )}
+
+            {/* Title */}
+            <Text style={[styles.title, icon ? styles.titleWithIcon : undefined]}>
+              {title}
+            </Text>
+
+            {/* Message */}
+            {message ? <Text style={styles.message}>{message}</Text> : null}
+
+            {/* Custom children (invite-code chip, etc.) */}
+            {children}
+
+            {/* Inline error */}
+            {error ? (
+              <View style={styles.errorBox}>
+                <Ionicons
+                  name="alert-circle-outline"
+                  size={16}
+                  color={GLASS_RED}
+                  style={styles.errorIcon}
+                />
+                <Text style={styles.errorText}>{error}</Text>
+              </View>
+            ) : null}
+
+            {/* Buttons */}
+            <View style={styles.buttonRow}>
+              {cancelLabel && onCancel ? (
+                <TouchableOpacity
+                  style={[
+                    styles.button,
+                    styles.cancelButton,
+                    isSingleButton && styles.buttonFull,
+                    loading && styles.buttonDisabled,
+                  ]}
+                  onPress={onCancel}
+                  disabled={loading}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.cancelText}>{cancelLabel}</Text>
+                </TouchableOpacity>
+              ) : null}
+              {confirmLabel && onConfirm ? (
+                <TouchableOpacity
+                  style={[
+                    styles.button,
+                    { backgroundColor: accent },
+                    isSingleButton && styles.buttonFull,
+                    loading && styles.buttonDisabled,
+                  ]}
+                  onPress={onConfirm}
+                  disabled={loading}
+                  activeOpacity={0.7}
+                >
+                  {loading ? (
+                    <ActivityIndicator size="small" color={GLASS_INK_ON_PURPLE} />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.confirmText,
+                        { color: GLASS_INK_ON_PURPLE },
+                      ]}
+                    >
+                      {confirmLabel}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          </View>
         </Pressable>
       </Pressable>
     </Modal>
@@ -237,23 +188,23 @@ export function GlassDialog({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(10, 8, 24, 0.38)",
+    backgroundColor: "rgba(10, 8, 24, 0.50)",
     justifyContent: "center",
     alignItems: "center",
     padding: 24,
   },
-  card: {
+  cardPressable: {
     width: "100%",
     maxWidth: 340,
+  },
+  card: {
+    width: "100%",
+    backgroundColor: "#FFFFFF",
     borderRadius: GLASS_RADIUS_LG,
     padding: 24,
     alignItems: "center",
     overflow: "hidden",
-    ...glassShadow(12),
-  },
-  cardWash: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: GLASS_CARD_WASH,
+    ...glassShadow(16),
   },
   iconChip: {
     width: 44,
@@ -322,8 +273,9 @@ const styles = StyleSheet.create({
     opacity: 0.55,
   },
   cancelButton: {
-    backgroundColor: GLASS_BUTTON_WASH,
-    ...glassShadow(4),
+    backgroundColor: "#F3F4F6",
+    borderWidth: 1,
+    borderColor: "rgba(26, 26, 30, 0.08)",
   },
   cancelText: {
     fontSize: 15,

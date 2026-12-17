@@ -6,6 +6,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import * as Notifications from "expo-notifications";
 
 import BootSplash from "@/features/auth/components/BootSplash";
+import { GlobalDialog } from "@/shared/components";
 import { ConnectionBanner } from "@/shared/components/ConnectionBanner";
 import { useConnectionMonitor } from "@/shared/hooks/useConnectionMonitor";
 import { useAuthStore } from "@/features/auth/store/authStore";
@@ -111,6 +112,7 @@ export default function RootLayout() {
       <View style={{ flex: 1 }}>
         <StatusBar style="dark" />
         <ConnectionBanner />
+        <GlobalDialog />
         <Stack>
           <Stack.Screen name="index" options={{ headerShown: false }} />
           <Stack.Screen name="map" options={{ headerShown: false }} />

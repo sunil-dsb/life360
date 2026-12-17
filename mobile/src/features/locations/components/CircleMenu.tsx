@@ -7,6 +7,10 @@ import { GlassSurface } from "@/shared/components/GlassSurface";
 import { glassSurface, GLASS_PURPLE, GLASS_INK_MUTED } from "@/shared/theme/glass";
 import { getMyCircles } from "@/features/circles/services/circles";
 import {
+  normalizeCircleIcon,
+  type CircleIcon,
+} from "@/features/circles/constants/circleIcons";
+import {
   buildInviteUrl,
   getCircleInvite,
   inviteStatus,
@@ -17,6 +21,7 @@ type CircleMenuProps = ViewProps & {
   onOpenChange: (open: boolean) => void;
   circleId: string | null;
   circleName: string | null;
+  circleIcon?: CircleIcon | null;
   inviteCode?: string | null;
   memberCount?: number;
   onCircleChange: (circleId: string, circleName: string) => void;
@@ -29,6 +34,7 @@ export function CircleMenu({
   onOpenChange,
   circleId,
   circleName,
+  circleIcon,
   inviteCode,
   memberCount,
   onCircleChange,
@@ -36,7 +42,7 @@ export function CircleMenu({
   onJoinCircle,
   ...props
 }: CircleMenuProps) {
-  const [circles, setCircles] = useState<{ id: string; name: string; inviteCode: string }[]>([]);
+  const [circles, setCircles] = useState<{ id: string; name: string; inviteCode: string; icon?: CircleIcon }[]>([]);
   const [anchorY, setAnchorY] = useState(0);
 
   useEffect(() => {
@@ -97,6 +103,12 @@ export function CircleMenu({
           disabled={!circleId}
           style={styles.pill}
         >
+          <Ionicons
+            name={normalizeCircleIcon(circleIcon)}
+            size={16}
+            color={GLASS_PURPLE}
+            style={styles.pillIcon}
+          />
           <Text style={styles.pillText}>{circleName || "No Circle"}</Text>
           {memberCount != null ? (
             <Text style={styles.pillSub}>{memberCount} members</Text>
@@ -137,7 +149,12 @@ export function CircleMenu({
                 activeOpacity={0.7}
                 onPress={() => handleSwitch(c.id, c.name)}
               >
-                <Ionicons name="people-outline" size={16} color={GLASS_INK_MUTED} style={styles.menuIcon} />
+                <Ionicons
+                  name={normalizeCircleIcon(c.icon)}
+                  size={16}
+                  color={GLASS_INK_MUTED}
+                  style={styles.menuIcon}
+                />
                 <Text style={styles.menuItemText}>{c.name}</Text>
                 <Text style={styles.menuItemSub}>{c.inviteCode}</Text>
               </TouchableOpacity>
@@ -171,6 +188,9 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: "row",
     alignItems: "center",
+  },
+  pillIcon: {
+    marginRight: 6,
   },
   pillText: {
     fontSize: 15,

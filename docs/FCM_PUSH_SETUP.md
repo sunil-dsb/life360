@@ -76,8 +76,10 @@ from private.push_delivery_config;
 
 ## 5. Rebuild the Android app
 
-`mobile/app.json` now points at `mobile/google-services.json`. Regenerate the
-native project and rebuild:
+`mobile/app.json` now points at `mobile/google-services.json` and bundles the
+SOS alarm sound (`mobile/assets/sounds/sos_alarm.wav`) through the
+`expo-notifications` plugin's `sounds` array. Regenerate the native project and
+rebuild:
 
 ```bash
 cd mobile
@@ -87,6 +89,8 @@ npx expo run:android
 
 The Google Services Gradle plugin must be applied by prebuild; without a fresh
 native build, `getDevicePushTokenAsync()` fails and `push_tokens` stays empty.
+The fresh prebuild also copies `sos_alarm.wav` into Android `res/raw`; without
+it, the SOS alarm channel falls back to the default notification sound.
 
 ## 6. Verify
 
@@ -123,6 +127,11 @@ limit 10;
 
 ## Behaviour notes
 
+- SOS notifications use a dedicated Android `sos_ring` channel configured with
+  the bundled alarm sound, `USAGE_ALARM` audio attributes, maximum importance,
+  vibration, and public lockscreen visibility. Place alerts keep the normal
+  `places` channel. The channel id is new because Android does not allow
+  changing sound/importance of an existing channel.
 - `place_events` and `sos_events` are marked `notified_at` only after every
   deliverable token succeeds or is permanently invalid. Transient failures keep
   the event pending; the cron retries and `push_deliveries` skips tokens that

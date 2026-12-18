@@ -90,6 +90,7 @@
           "photosPermission": "Allow SafeCordon to choose a profile photo from your library."
         }
       ],
+      "./plugins/withAndroidLongPathFix",
       "@react-native-google-signin/google-signin"
     ]
   }

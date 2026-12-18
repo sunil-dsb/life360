@@ -7,6 +7,12 @@ export type {
   MemberPresence,
 } from "./types";
 export {
+  applySharingPaused,
+  syncPendingSharingState,
+  syncServerSharingEnabled,
+  syncSharingPausedToServer,
+} from "./services/sharing";
+export {
   sendLocationsBatch,
   sendSOS,
   getUserHistory,

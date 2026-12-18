@@ -1,5 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import Feather from "@expo/vector-icons/Feather";
+import Constants from "expo-constants";
 import { useFocusEffect, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import React, { useCallback, useState } from "react";
@@ -16,8 +17,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { signOutUser } from "@/features/auth/services/auth";
 import { useAuthStore } from "@/features/auth/store/authStore";
-import { applySharingPaused } from "@/features/locations/services/sharing";
-import { getSharingPaused } from "@/lib/db";
+import {
+  applySharingPaused,
+  syncPendingSharingState,
+} from "@/features/locations/services/sharing";
+import { getSharingPaused, getSharingSyncPending } from "@/lib/db";
 import {
   GlassButton,
   SolidSurface,
@@ -30,12 +34,16 @@ import {
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_PURPLE,
+  GLASS_RED,
   SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
 import { ProfileAvatar } from "../components/ProfileAvatar";
 import { getMyDevices } from "../services/devices";
+import { getEmergencyContacts } from "../services/emergencyContacts";
 import { getMyProfile } from "../services/profile";
 import type { ProfileDto } from "../types";
+
+const APP_VERSION = Constants.expoConfig?.version ?? "1.0.0";
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -47,22 +55,29 @@ export default function SettingsScreen() {
 
   const [profile, setProfile] = useState<ProfileDto | null>(null);
   const [deviceCount, setDeviceCount] = useState<number | null>(null);
+  const [emergencyContactCount, setEmergencyContactCount] = useState<number | null>(null);
   const [sharingPaused, setSharingPaused] = useState(false);
+  const [sharingSyncPending, setSharingSyncPending] = useState(false);
   const [sharingBusy, setSharingBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadSettings = useCallback(async (isCancelled?: () => boolean) => {
     try {
-      const [prof, paused, devices] = await Promise.all([
+      await syncPendingSharingState().catch(() => false);
+      const [prof, paused, devices, contacts, syncPending] = await Promise.all([
         getMyProfile(),
         getSharingPaused().catch(() => false),
         getMyDevices().catch(() => []),
+        getEmergencyContacts().catch(() => []),
+        getSharingSyncPending().catch(() => false),
       ]);
       if (isCancelled?.()) return;
       setProfile(prof);
       setSharingPaused(paused);
+      setSharingSyncPending(syncPending);
       setDeviceCount(devices.length);
+      setEmergencyContactCount(contacts.length);
       setError(null);
     } catch (e) {
       if (!isCancelled?.()) {
@@ -87,10 +102,13 @@ export default function SettingsScreen() {
     const paused = !share;
     setSharingBusy(true);
     setSharingPaused(paused);
+    setSharingSyncPending(false);
     try {
-      await applySharingPaused(paused, userId);
+      const synced = await applySharingPaused(paused, userId);
+      setSharingSyncPending(!synced);
     } catch (e) {
       setSharingPaused(!paused);
+      setSharingSyncPending(false);
       showDialog({
         icon: "alert-circle-outline",
         title: "Sharing update failed",
@@ -199,9 +217,14 @@ export default function SettingsScreen() {
             <View style={styles.rowTextWrap}>
               <Text style={styles.rowTitle}>Share my location</Text>
               <Text style={styles.rowDesc}>
-                When off, this device stops sending your location and your circle will
-                see you as offline.
+                When off, this device stops sending your location. Your circle will
+                see that you paused sharing.
               </Text>
+              {sharingSyncPending && (
+                <Text style={styles.syncHint}>
+                  Saved on this device. Will update your circle when you&apos;re back online.
+                </Text>
+              )}
             </View>
             <Switch
               value={!sharingPaused}
@@ -214,11 +237,63 @@ export default function SettingsScreen() {
           </View>
         </SolidSurface>
 
+        {/* Notifications */}
+        <View style={styles.sectionLabel}>
+          <Text style={styles.sectionTitle}>Notifications</Text>
+        </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => router.push("/notification-settings")}
+            accessibilityRole="button"
+            accessibilityLabel="Notification settings"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="notifications-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Alerts &amp; quiet hours</Text>
+              <Text style={styles.navSub}>
+                Place alerts, low battery, SOS &amp; quiet hours
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
+        </SolidSurface>
+
         {/* Security & Devices (T-011 / T-059) */}
         <View style={styles.sectionLabel}>
           <Text style={styles.sectionTitle}>Security &amp; circles</Text>
         </View>
         <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => router.push("/emergency-contacts")}
+            accessibilityRole="button"
+            accessibilityLabel="Emergency contacts"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="heart-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Emergency contacts</Text>
+              <Text style={styles.navSub}>
+                {emergencyContactCount == null
+                  ? "Add people to reach in an emergency"
+                  : emergencyContactCount === 0
+                    ? "No contacts added yet"
+                    : emergencyContactCount === 1
+                      ? "1 emergency contact"
+                      : `${emergencyContactCount} emergency contacts`}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
+
+          <View style={styles.divider} />
+
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.75}
@@ -262,10 +337,127 @@ export default function SettingsScreen() {
           </TouchableOpacity>
         </SolidSurface>
 
-        {/* Account actions */}
+        {/* Account, legal & app actions */}
         <View style={styles.sectionLabel}>
           <Text style={styles.sectionTitle}>Account</Text>
         </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => router.push("/data-export")}
+            accessibilityRole="button"
+            accessibilityLabel="Export my data"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="cloud-download-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Export my data</Text>
+              <Text style={styles.navSub}>
+                Get a copy of your account &amp; location data
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
+
+          <View style={styles.divider} />
+
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => router.push("/legal?section=privacy")}
+            accessibilityRole="button"
+            accessibilityLabel="Privacy Policy"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="shield-checkmark-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Privacy Policy</Text>
+              <Text style={styles.navSub}>How your data is handled</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
+
+          <View style={styles.divider} />
+
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => router.push("/legal?section=terms")}
+            accessibilityRole="button"
+            accessibilityLabel="Terms of Service"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="document-text-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Terms of Service</Text>
+              <Text style={styles.navSub}>Rules for using SafeCordon</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
+
+          <View style={styles.divider} />
+
+          <View style={styles.navRow} accessible accessibilityLabel={`App version ${APP_VERSION}`}>
+            <View style={styles.navIconTile}>
+              <Ionicons name="information-circle-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>App version</Text>
+            </View>
+            <Text style={styles.navValue}>{`v${APP_VERSION}`}</Text>
+          </View>
+
+          <View style={styles.divider} />
+
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => router.push("/delete-account")}
+            accessibilityRole="button"
+            accessibilityLabel="Delete account"
+          >
+            <View style={styles.navIconTileDanger}>
+              <Ionicons name="trash-outline" size={20} color={GLASS_RED} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitleDanger}>Delete account</Text>
+              <Text style={styles.navSub}>
+                Permanently erase your account &amp; data
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
+        </SolidSurface>
+
+        {/* Help & support */}
+        <View style={styles.sectionLabel}>
+          <Text style={styles.sectionTitle}>Help</Text>
+        </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => router.push("/support")}
+            accessibilityRole="button"
+            accessibilityLabel="Help and support"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="help-circle-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Help &amp; support</Text>
+              <Text style={styles.navSub}>
+                FAQs, troubleshooting &amp; contact us
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
+        </SolidSurface>
+
         <View style={styles.signOutWrap}>
           <GlassButton
             variant="rose"
@@ -378,11 +570,30 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: GLASS_INK,
   },
+  rowTitleDanger: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: GLASS_RED,
+  },
+  navIconTileDanger: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: "rgba(239, 68, 68, 0.10)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   rowDesc: {
     fontSize: 13,
     lineHeight: 18,
     color: GLASS_INK_MUTED,
     marginTop: 2,
+  },
+  syncHint: {
+    fontSize: 12,
+    lineHeight: 16,
+    color: GLASS_PURPLE,
+    marginTop: 4,
   },
   navRow: {
     flexDirection: "row",
@@ -405,6 +616,11 @@ const styles = StyleSheet.create({
   },
   navSub: {
     fontSize: 13,
+    color: GLASS_INK_MUTED,
+  },
+  navValue: {
+    fontSize: 13,
+    fontWeight: "600",
     color: GLASS_INK_MUTED,
   },
   divider: {

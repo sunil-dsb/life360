@@ -211,6 +211,34 @@ export default function RootLayout() {
             options={{ headerTitle: "Signed-in Devices" }}
           />
           <Stack.Screen
+            name="emergency-contacts"
+            options={{ headerTitle: "Emergency Contacts" }}
+          />
+          <Stack.Screen
+            name="emergency-contact"
+            options={{ headerTitle: "Emergency Contact" }}
+          />
+          <Stack.Screen
+            name="notification-settings"
+            options={{ headerTitle: "Notifications" }}
+          />
+          <Stack.Screen
+            name="data-export"
+            options={{ headerTitle: "Data Export" }}
+          />
+          <Stack.Screen
+            name="legal"
+            options={{ headerTitle: "Legal" }}
+          />
+          <Stack.Screen
+            name="delete-account"
+            options={{ headerTitle: "Delete Account" }}
+          />
+          <Stack.Screen
+            name="support"
+            options={{ headerTitle: "Help & Support" }}
+          />
+          <Stack.Screen
             name="join-circle"
             options={{ headerTitle: "Join a Circle" }}
           />

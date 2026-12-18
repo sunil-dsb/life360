@@ -16,6 +16,9 @@ export const APP_CONFIG = {
   supabasePublishableKey: SUPABASE_PUBLISHABLE_KEY,
   inviteBaseUrl: INVITE_BASE_URL,
   googleAuthWebClientId: process.env.EXPO_PUBLIC_GOOGLE_AUTH_WEB_CLIENT_ID || "",
+  supportEmail: process.env.EXPO_PUBLIC_SUPPORT_EMAIL || "support@safecordon.app",
+  privacyPolicyUrl: process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || "",
+  termsOfServiceUrl: process.env.EXPO_PUBLIC_TERMS_URL || "",
   maxOfflineQueueSize: 200,
   // Background cadence is deliberately battery-friendly: 30s while moving,
   // 60s while stationary (see adaptiveSampling profiles). The foreground map

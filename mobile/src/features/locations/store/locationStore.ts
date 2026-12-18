@@ -5,15 +5,24 @@ const DEV_DUMMY_ID_PREFIX = "dev-dummy-";
 
 interface LocationState {
   members: Record<string, MemberLocation>;
+  /** Client clock (ms) of the latest sharing-state observation per member. */
+  sharingStateObservedAt: Record<string, number>;
   setMember: (member: MemberLocation) => void;
   setMembers: (members: MemberLocation[]) => void;
   removeMember: (userId: string) => void;
+  /** Ignores observations older than the latest known state to prevent stale poll overwrites. */
+  setMemberSharingPaused: (
+    userId: string,
+    sharingPaused: boolean,
+    observedAt?: number
+  ) => void;
   removeDevDummyMembers: () => void;
   clear: () => void;
 }
 
 export const useLocationStore = create<LocationState>((set) => ({
   members: {},
+  sharingStateObservedAt: {},
   setMember: (member) =>
     set((state) => {
       const existing = state.members[member.userId];
@@ -45,12 +54,39 @@ export const useLocationStore = create<LocationState>((set) => ({
             m.avatarUrl !== undefined ? m.avatarUrl : state.members[m.userId]?.avatarUrl ?? null,
         };
       }
-      return { members: next };
+      return { members: next, sharingStateObservedAt: {} };
     }),
   removeMember: (userId) =>
     set((state) => {
       const { [userId]: _, ...rest } = state.members;
-      return { members: rest };
+      const { [userId]: __, ...restObserved } = state.sharingStateObservedAt;
+      return { members: rest, sharingStateObservedAt: restObserved };
+    }),
+  setMemberSharingPaused: (userId, sharingPaused, observedAt = Date.now()) =>
+    set((state) => {
+      const existing = state.members[userId];
+      if (!existing) return state;
+      const lastObservedAt = state.sharingStateObservedAt[userId] ?? 0;
+      if (observedAt < lastObservedAt) return state;
+      if (existing.sharingPaused === sharingPaused) {
+        if (observedAt === lastObservedAt) return state;
+        return {
+          sharingStateObservedAt: {
+            ...state.sharingStateObservedAt,
+            [userId]: observedAt,
+          },
+        };
+      }
+      return {
+        members: {
+          ...state.members,
+          [userId]: { ...existing, sharingPaused },
+        },
+        sharingStateObservedAt: {
+          ...state.sharingStateObservedAt,
+          [userId]: observedAt,
+        },
+      };
     }),
   removeDevDummyMembers: () =>
     set((state) => {
@@ -62,5 +98,5 @@ export const useLocationStore = create<LocationState>((set) => ({
       }
       return { members: rest };
     }),
-  clear: () => set({ members: {} }),
+  clear: () => set({ members: {}, sharingStateObservedAt: {} }),
 }));

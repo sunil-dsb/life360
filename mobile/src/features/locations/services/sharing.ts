@@ -4,10 +4,14 @@ import { AppState } from "react-native";
 import {
   clearOfflineQueueForUser,
   getLocationConfigVersion,
+  getSharingPaused,
+  getSharingSyncPending,
   setLocationConfigVersion,
   setSharingPaused,
+  setSharingSyncPending,
 } from "@/lib/db";
-import { syncServerSharingEnabled } from "@/features/settings/services/profileSync";
+import { getCurrentUserId, supabase } from "@/lib/supabase";
+import { getMyCircles } from "@/features/circles/services/circles";
 import {
   BACKGROUND_LOCATION_TASK,
   samplingProfile,
@@ -24,6 +28,7 @@ export { BACKGROUND_LOCATION_TASK };
 
 // Keep the background task re-registering after cadence/profile changes.
 const LOCATION_CONFIG_VERSION = 3;
+const BROADCAST_TIMEOUT_MS = 2500;
 
 function isBackgroundStartError(error: unknown): boolean {
   const message =
@@ -77,8 +82,91 @@ export async function applySamplingProfile(mode: SamplingMode): Promise<boolean>
 let startSharingInFlight: Promise<void> | null = null;
 
 /**
+ * Persists the authoritative sharing state on the user's profile. Reads the
+ * row back so RLS/no-op updates are detected instead of silently succeeding.
+ */
+async function writeServerSharingState(enabled: boolean): Promise<void> {
+  const userId = await getCurrentUserId();
+  if (!userId) throw new Error("Not authenticated");
+
+  const { data, error } = await supabase
+    .from("profiles")
+    .update({ sharing_enabled: enabled, updated_at: new Date().toISOString() })
+    .eq("id", userId)
+    .select("id, sharing_enabled")
+    .single();
+
+  if (error) throw new Error(error.message);
+  if (!data || data.sharing_enabled !== enabled) {
+    throw new Error("Could not update sharing state.");
+  }
+}
+
+async function sendSharingStateBroadcast(
+  circleId: string,
+  userId: string,
+  sharingPaused: boolean
+): Promise<void> {
+  const channel = supabase.channel(`circle:${circleId}`);
+  try {
+    const subscribed = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(ok);
+      };
+      timer = setTimeout(() => finish(false), BROADCAST_TIMEOUT_MS);
+      channel.subscribe((status) => {
+        if (status === "SUBSCRIBED") finish(true);
+        else if (
+          status === "CHANNEL_ERROR" ||
+          status === "TIMED_OUT" ||
+          status === "CLOSED"
+        ) {
+          finish(false);
+        }
+      });
+    });
+
+    if (!subscribed) return;
+
+    await channel.send({
+      type: "broadcast",
+      event: "sharing_state",
+      payload: {
+        userId,
+        sharingPaused,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  } catch {
+    // Best-effort: polling and foreground resync remain the fallback.
+  } finally {
+    await supabase.removeChannel(channel).catch(() => undefined);
+  }
+}
+
+async function broadcastSharingState(sharingPaused: boolean): Promise<void> {
+  try {
+    const userId = await getCurrentUserId();
+    if (!userId) return;
+    const circles = await getMyCircles().catch(() => []);
+    await Promise.allSettled(
+      circles.map((circle) =>
+        sendSharingStateBroadcast(circle.id, userId, sharingPaused)
+      )
+    );
+  } catch {
+    // Best-effort only.
+  }
+}
+
+/**
  * Start the background location task if background permission is granted.
- * Safe to call repeatedly — no-ops when already running with current config.
+ * Safe to call repeatedly , no-ops when already running with current config.
  */
 export function startBackgroundSharing(): Promise<void> {
   if (startSharingInFlight) return startSharingInFlight;
@@ -117,17 +205,61 @@ export async function stopBackgroundSharing(): Promise<void> {
   await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK).catch(() => {});
 }
 
+async function syncOnce(): Promise<boolean> {
+  // Loop if the local choice changes while the request is in flight so the
+  // last chosen state always wins.
+  for (;;) {
+    const paused = await getSharingPaused().catch(() => false);
+    try {
+      await writeServerSharingState(!paused);
+    } catch {
+      await setSharingSyncPending(true).catch(() => undefined);
+      return false;
+    }
+
+    const latestPaused = await getSharingPaused().catch(() => paused);
+    if (latestPaused !== paused) continue;
+
+    await setSharingSyncPending(false).catch(() => undefined);
+    void broadcastSharingState(paused);
+    return true;
+  }
+}
+
+let syncQueue: Promise<boolean> = Promise.resolve(true);
+
+/**
+ * Syncs the latest local pause choice to the server. Requests are serialized
+ * so rapid pause/resume toggles cannot apply out of order.
+ */
+export function syncSharingPausedToServer(): Promise<boolean> {
+  const run = syncQueue.catch(() => false).then(syncOnce);
+  syncQueue = run;
+  return run;
+}
+
+/** Retries a previously failed server sync (call on launch/focus/reconnect). */
+export async function syncPendingSharingState(): Promise<boolean> {
+  const pending = await getSharingSyncPending().catch(() => false);
+  if (!pending) return true;
+  return syncSharingPausedToServer();
+}
+
 /**
  * Apply the user's pause-sharing choice:
  * - paused: drop this user's queued points, stop the background task
  * - resumed: restart the background task (if permission granted)
+ *
+ * Local state is persisted immediately; server sync is retried later if the
+ * device is offline. Returns whether the server confirmed the new state.
  */
 export async function applySharingPaused(
   paused: boolean,
   userId?: string | null
-): Promise<void> {
+): Promise<boolean> {
   await setSharingPaused(paused);
-  void syncServerSharingEnabled(!paused).catch(() => undefined);
+  await setSharingSyncPending(true).catch(() => undefined);
+
   if (paused) {
     if (userId) {
       await clearOfflineQueueForUser(userId).catch(() => undefined);
@@ -142,4 +274,13 @@ export async function applySharingPaused(
     await startBackgroundSharing();
     await reportDeviceHealth({ appState: "active" }).catch(() => undefined);
   }
+
+  return syncSharingPausedToServer();
+}
+
+/** Backwards-compatible helper: persists and syncs the enabled flag. */
+export async function syncServerSharingEnabled(enabled: boolean): Promise<boolean> {
+  await setSharingPaused(!enabled);
+  await setSharingSyncPending(true).catch(() => undefined);
+  return syncSharingPausedToServer();
 }

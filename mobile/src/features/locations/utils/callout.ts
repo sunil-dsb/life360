@@ -5,6 +5,7 @@
  * stale , the map is never a blank bubble.
  */
 import { formatDuration, sinceLabel, placeKindFromName } from "./geo";
+import { isSharingPaused } from "./sharing";
 import type { MemberLocation, MemberPresence } from "../types";
 
 export interface CalloutContent {
@@ -55,6 +56,18 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
       iconName: "wifi-outline",
       label: "Offline",
       value: since ? `Last seen ${sinceLabel(since)}` : "Last seen",
+      sub: batterySub(member),
+      live: false,
+    };
+  }
+
+  if (isSharingPaused(member, presence)) {
+    const time = sinceLabel(presence?.lastSeenAt ?? member.lastSeenAt);
+    return {
+      iconBg: "#7C3AED",
+      iconName: "pause-circle",
+      label: "Sharing paused",
+      value: time ? `Last seen ${time}` : "Location hidden",
       sub: batterySub(member),
       live: false,
     };

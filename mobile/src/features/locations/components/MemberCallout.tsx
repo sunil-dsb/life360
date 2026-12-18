@@ -161,6 +161,8 @@ export function MemberCallout({
         onPress={onPress}
         onLayout={handlePillLayout}
         style={[styles.pill, { maxWidth: screenWidth - SCREEN_MARGIN * 2 }]}
+        accessibilityRole="button"
+        accessibilityLabel={`${content.label}, ${content.value}`}
       >
         <PlaceIcon iconName={content.iconName} iconColor={content.iconBg} />
         <View style={styles.textBlock}>

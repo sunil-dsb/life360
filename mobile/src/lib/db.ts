@@ -461,6 +461,24 @@ export async function setSharingPaused(paused: boolean) {
   );
 }
 
+/** True when this device has a local pause choice not yet confirmed by the server. */
+export async function getSharingSyncPending(): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["sharingSyncPending"]
+  );
+  return result.length > 0 && result[0].value === "1";
+}
+
+export async function setSharingSyncPending(pending: boolean) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["sharingSyncPending", pending ? "1" : "0"]
+  );
+}
+
 export async function getBgRationaleShown(): Promise<boolean> {
   const database = await getDatabase();
   const result = await database.getAllAsync<{ value: string }>(
@@ -618,4 +636,16 @@ export async function getOrCreateDeviceKey(): Promise<string> {
   });
 
   return deviceKeyInFlight;
+}
+
+/** Wipes all local SQLite tables/state after permanent account deletion. */
+export async function clearAllLocalData(): Promise<void> {
+  const database = await getDatabase();
+  await database.execAsync(
+    `DELETE FROM local_identity;
+     DELETE FROM offline_queue;
+     DELETE FROM geocode_cache;`
+  );
+  cachedDeviceKey = null;
+  deviceKeyInFlight = null;
 }

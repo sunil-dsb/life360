@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { APP_CONFIG } from "@/lib/config";
 import { getCirclePresence } from "@/features/locations/services/locations";
+import { useLocationStore } from "@/features/locations/store/locationStore";
 import type { MemberPresence } from "@/features/locations/types";
 
 /**
@@ -23,7 +24,12 @@ export function useCirclePresence(circleId: string | null, enabled: boolean) {
     setLoading(true);
     setError(null);
     try {
+      const observedAt = Date.now();
       const data = await getCirclePresence(circleId);
+      const setSharingPaused = useLocationStore.getState().setMemberSharingPaused;
+      for (const p of data) {
+        setSharingPaused(p.userId, p.sharingPaused === true, observedAt);
+      }
       if (mountedRef.current) {
         setPresenceMap(Object.fromEntries(data.map((p) => [p.userId, p])));
       }

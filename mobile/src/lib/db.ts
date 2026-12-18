@@ -1,31 +1,58 @@
 import * as SQLite from "expo-sqlite";
 
 const DB_NAME = "safecordon_v1.db";
+const MAX_OFFLINE_QUEUE_ROWS = 100;
+const MAX_OFFLINE_ROW_BYTES = 65_536;
 
 let db: SQLite.SQLiteDatabase | null = null;
+let dbInitPromise: Promise<SQLite.SQLiteDatabase> | null = null;
+
+async function pruneOfflineQueueRows(
+  database: SQLite.SQLiteDatabase,
+  maxRows: number = MAX_OFFLINE_QUEUE_ROWS,
+) {
+  await database.runAsync(
+    "DELETE FROM offline_queue WHERE LENGTH(points) > ?",
+    [MAX_OFFLINE_ROW_BYTES],
+  );
+  await database.runAsync(
+    "DELETE FROM offline_queue WHERE id NOT IN (SELECT id FROM offline_queue ORDER BY created_at DESC, id DESC LIMIT ?)",
+    [maxRows],
+  );
+}
 
 export async function getDatabase() {
-  if (!db) {
-    db = await SQLite.openDatabaseAsync(DB_NAME);
-    await db.execAsync(`
-      CREATE TABLE IF NOT EXISTS local_identity (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS offline_queue (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        points TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS geocode_cache (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-    `);
+  if (db) return db;
+  if (!dbInitPromise) {
+    dbInitPromise = (async () => {
+      const opened = await SQLite.openDatabaseAsync(DB_NAME);
+      await opened.execAsync(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE IF NOT EXISTS local_identity (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS offline_queue (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id TEXT NOT NULL,
+          points TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS geocode_cache (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+      `);
+      // Heal any bloated backlog already on disk before reading into JS/JVM heap.
+      await pruneOfflineQueueRows(opened).catch(() => undefined);
+      db = opened;
+      return opened;
+    })().finally(() => {
+      dbInitPromise = null;
+    });
   }
-  return db;
+  return dbInitPromise;
 }
 
 export async function enqueueOfflinePoints(userId: string, points: string) {
@@ -34,21 +61,35 @@ export async function enqueueOfflinePoints(userId: string, points: string) {
     "INSERT INTO offline_queue (user_id, points, created_at) VALUES (?, ?, ?)",
     [userId, points, Date.now()]
   );
+  await pruneOfflineQueueRows(database).catch(() => undefined);
 }
 
-export async function getOfflineQueue() {
+export async function getOfflineQueue(limit = 20) {
   const database = await getDatabase();
   return database.getAllAsync<{
     id: number;
     user_id: string;
     points: string;
     created_at: number;
-  }>("SELECT * FROM offline_queue ORDER BY created_at ASC");
+  }>(
+    "SELECT id, user_id, points, created_at FROM offline_queue ORDER BY created_at ASC, id ASC LIMIT ?",
+    [limit]
+  );
 }
 
 export async function removeOfflineQueueItem(id: number) {
   const database = await getDatabase();
   await database.runAsync("DELETE FROM offline_queue WHERE id = ?", [id]);
+}
+
+export async function removeOfflineQueueItems(ids: number[]) {
+  if (ids.length === 0) return;
+  const database = await getDatabase();
+  const placeholders = ids.map(() => "?").join(", ");
+  await database.runAsync(
+    `DELETE FROM offline_queue WHERE id IN (${placeholders})`,
+    ids
+  );
 }
 
 export async function getOfflineQueueCount(): Promise<number> {

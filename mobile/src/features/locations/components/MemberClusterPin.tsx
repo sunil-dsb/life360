@@ -2,7 +2,8 @@ import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { Marker } from "@maplibre/maplibre-react-native";
 
-import { GLASS_INK_ON_PURPLE } from "@/shared/theme/glass";
+import { GLASS_INK_ON_PURPLE, GLASS_PURPLE } from "@/shared/theme/glass";
+import { MAX_CLUSTER_AVATARS } from "@/features/locations/utils/pinGrouping";
 import {
   formatPinName,
   PIN_DROP_SHADOW,
@@ -11,7 +12,6 @@ import {
   PIN_LABEL_HEIGHT,
   PIN_LABEL_INK,
   PIN_LABEL_OFFSET,
-  PIN_PURPLE,
   PIN_TAIL_HEIGHT,
   PinAvatarFace,
 } from "./MemberPin";
@@ -23,7 +23,7 @@ export type ClusterPinMember = {
 };
 
 type MemberClusterPinProps = {
-  /** Unique marker id (cluster id from the pin layout). */
+  /** Unique marker id (cluster id from the pin grouping engine). */
   id: string;
   lat: number;
   lng: number;
@@ -33,17 +33,19 @@ type MemberClusterPinProps = {
   onPress?: () => void;
 };
 
-const GROUP_AVATAR_INNER = 44;
-const GROUP_AVATAR_SLOT = GROUP_AVATAR_INNER + 4; // 48dp (2dp white ring cutout per slot)
-const GROUP_AVATAR_RADIUS = 16;
-const GROUP_SLOT_RADIUS = 18;
-const GROUP_OVERLAP = 14;
+const GROUP_AVATAR_INNER = 38;
+const GROUP_AVATAR_SLOT = GROUP_AVATAR_INNER + 4; // 42dp (2dp white ring cutout per slot)
+const GROUP_AVATAR_RADIUS = 14;
+const GROUP_SLOT_RADIUS = 16;
+const GROUP_OVERLAP = 13;
 const GROUP_RING_PAD = 2;
-const GROUP_RING_HEIGHT = GROUP_AVATAR_SLOT + GROUP_RING_PAD * 2; // 52dp
-const GROUP_PIN_HEIGHT = GROUP_RING_HEIGHT - 3 + PIN_TAIL_HEIGHT; // 59dp
-const GROUP_MARKER_WIDTH = 148;
-const GROUP_PILL_MAX_WIDTH = 138;
-const GROUP_TOTAL_HEIGHT = GROUP_PIN_HEIGHT + PIN_LABEL_OFFSET;
+const GROUP_RING_HEIGHT = GROUP_AVATAR_SLOT + GROUP_RING_PAD * 2; // 46dp
+const GROUP_PIN_HEIGHT = GROUP_RING_HEIGHT - 3 + PIN_TAIL_HEIGHT; // 53dp
+const GROUP_TOP_PAD = 10; // Extra headroom so the count badge + shadow never clip
+const GROUP_MARKER_WIDTH = 132;
+const GROUP_PILL_MAX_WIDTH = 124;
+const GROUP_TOTAL_HEIGHT = GROUP_TOP_PAD + GROUP_PIN_HEIGHT + PIN_LABEL_OFFSET;
+const BADGE_SIZE = 22;
 
 function formatGroupLabel(members: ClusterPinMember[], totalCount: number): string {
   const firstNames = members
@@ -60,10 +62,9 @@ function formatGroupLabel(members: ClusterPinMember[], totalCount: number): stri
 }
 
 /**
- * Stacked-avatar group pin rendered when 2+ members overlap on the map.
- * Displays overlapping member avatars (plus a +N badge for 3+) framed in one
- * white squircle capsule pointing cleanly to their shared location, with a
- * compact label pill below — no leader lines or dots.
+ * Stacked-avatar group marker rendered when 2+ members sit closer than ~44dp.
+ * Displays up to 3 overlapping member avatars, a purple count badge, and a
+ * compact label pill below.
  */
 export function MemberClusterPin({
   id,
@@ -74,8 +75,9 @@ export function MemberClusterPin({
   onPress,
 }: MemberClusterPinProps) {
   const totalCount = Math.max(members.length, count ?? 0);
-  const shownMembers = members.slice(0, 2);
+  const shownMembers = members.slice(0, MAX_CLUSTER_AVATARS);
   const extraCount = Math.max(0, totalCount - shownMembers.length);
+  const badgeLabel = extraCount > 0 ? `+${extraCount}` : `${totalCount}`;
   const label = formatGroupLabel(members, totalCount);
 
   return (
@@ -84,7 +86,11 @@ export function MemberClusterPin({
       lngLat={[lng, lat]}
       anchor="bottom"
       offset={[0, PIN_LABEL_OFFSET]}
-      onPress={() => onPress?.()}
+      style={{ zIndex: 5 }}
+      onPress={(event) => {
+        event.stopPropagation?.();
+        onPress?.();
+      }}
     >
       <View
         style={styles.marker}
@@ -93,43 +99,34 @@ export function MemberClusterPin({
         accessibilityLabel={`${label}, ${totalCount} members here`}
       >
         <View style={styles.pinBody}>
-          <View style={styles.ring}>
-            {shownMembers.map((member, index) => (
-              <View
-                key={member.userId}
-                style={[
-                  styles.avatarSlot,
-                  index > 0 && styles.overlapSlot,
-                  { zIndex: index + 1 },
-                ]}
-              >
-                <PinAvatarFace
-                  uri={member.avatarUrl}
-                  initial={(member.displayName || member.userId || "?")
-                    .charAt(0)
-                    .toUpperCase()}
-                  size={GROUP_AVATAR_INNER}
-                  borderRadius={GROUP_AVATAR_RADIUS}
-                  fontSize={18}
-                />
-              </View>
-            ))}
-
-            {extraCount > 0 && (
-              <View
-                style={[
-                  styles.avatarSlot,
-                  shownMembers.length > 0 && styles.overlapSlot,
-                  { zIndex: shownMembers.length + 1 },
-                ]}
-              >
-                <View style={styles.countBadge}>
-                  <Text style={styles.countText} allowFontScaling={false}>
-                    +{extraCount}
-                  </Text>
+          <View style={styles.capsuleWrap}>
+            <View style={styles.ring}>
+              {shownMembers.map((member, index) => (
+                <View
+                  key={member.userId}
+                  style={[
+                    styles.avatarSlot,
+                    index > 0 && styles.overlapSlot,
+                    { zIndex: index + 1 },
+                  ]}
+                >
+                  <PinAvatarFace
+                    uri={member.avatarUrl}
+                    initial={(member.displayName || member.userId || "?")
+                      .charAt(0)
+                      .toUpperCase()}
+                    size={GROUP_AVATAR_INNER}
+                    borderRadius={GROUP_AVATAR_RADIUS}
+                    fontSize={16}
+                  />
                 </View>
-              </View>
-            )}
+              ))}
+            </View>
+            <View style={styles.countBadge}>
+              <Text style={styles.countText} allowFontScaling={false}>
+                {badgeLabel}
+              </Text>
+            </View>
           </View>
           <View style={styles.tail} />
         </View>
@@ -154,6 +151,7 @@ const styles = StyleSheet.create({
     width: GROUP_MARKER_WIDTH,
     height: GROUP_TOTAL_HEIGHT,
     alignItems: "center",
+    paddingTop: GROUP_TOP_PAD,
     paddingBottom: PIN_LABEL_BOTTOM_PAD,
     filter: PIN_DROP_SHADOW,
   },
@@ -161,9 +159,14 @@ const styles = StyleSheet.create({
     height: GROUP_PIN_HEIGHT,
     alignItems: "center",
   },
+  capsuleWrap: {
+    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   ring: {
     height: GROUP_RING_HEIGHT,
-    borderRadius: 21,
+    borderRadius: 19,
     padding: GROUP_RING_PAD,
     backgroundColor: "#FFFFFF",
     flexDirection: "row",
@@ -181,18 +184,25 @@ const styles = StyleSheet.create({
     marginLeft: -GROUP_OVERLAP,
   },
   countBadge: {
-    width: GROUP_AVATAR_INNER,
-    height: GROUP_AVATAR_INNER,
-    borderRadius: GROUP_AVATAR_RADIUS,
-    backgroundColor: PIN_PURPLE,
+    position: "absolute",
+    top: -6,
+    right: -7,
+    minWidth: BADGE_SIZE,
+    height: BADGE_SIZE,
+    paddingHorizontal: 5,
+    borderRadius: BADGE_SIZE / 2,
+    backgroundColor: GLASS_PURPLE,
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
+    zIndex: 10,
   },
   countText: {
     color: GLASS_INK_ON_PURPLE,
-    fontSize: 16,
+    fontSize: 11,
     fontWeight: "800",
-    lineHeight: 19,
+    lineHeight: 13,
     textAlign: "center",
     includeFontPadding: false,
   },

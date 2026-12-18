@@ -8,13 +8,14 @@ import {
   getOfflineQueueCount,
   getLastSentLocation,
   getSharingPaused,
-  removeOfflineQueueItem,
+  removeOfflineQueueItems,
   setLastSentLocation,
 } from "@/lib/db";
 import { getCurrentUserId } from "@/lib/supabase";
 
 const BACKGROUND_LOCATION_TASK = "BACKGROUND_LOCATION_TASK";
 const MAX_QUEUE_SIZE = 200;
+let isTaskRunning = false;
 
 // Dedupe thresholds: don't re-post a point if it's essentially the same
 // (< 3 m) as the last one we sent AND less than 60 seconds have passed.
@@ -53,32 +54,47 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
 
   const { locations } = data as any;
   if (!Array.isArray(locations) || locations.length === 0) return;
+  if (isTaskRunning) return;
 
-  const userId = await getCurrentUserId();
-  if (!userId) return;
-
-  // User paused sharing , record nothing while paused.
-  const paused = await getSharingPaused().catch(() => false);
-  if (paused) return;
-
+  isTaskRunning = true;
   try {
-    const batteryLevel = await Battery.getBatteryLevelAsync();
-    const batteryState = await Battery.getBatteryStateAsync();
-    const isCharging =
-      batteryState === Battery.BatteryState.CHARGING ||
-      batteryState === Battery.BatteryState.FULL;
+    const userId = await getCurrentUserId();
+    if (!userId) return;
+
+    // User paused sharing , record nothing while paused.
+    const paused = await getSharingPaused().catch(() => false);
+    if (paused) return;
+
+    let batteryLevel: number | null = null;
+    let isCharging = false;
+    try {
+      const level = await Battery.getBatteryLevelAsync();
+      const batteryState = await Battery.getBatteryStateAsync();
+      batteryLevel = level >= 0 ? Math.round(level * 100) : null;
+      isCharging =
+        batteryState === Battery.BatteryState.CHARGING ||
+        batteryState === Battery.BatteryState.FULL;
+    } catch {
+      // Battery is optional; keep tracking location.
+    }
 
     const lastSent = await getLastSentLocation();
 
-    const batch: LocationPoint[] = [];
+    const freshBatch: LocationPoint[] = [];
     let newestPoint: LocationPoint | null = null;
 
     for (const loc of locations) {
       if (!loc?.coords) continue;
+      if (
+        !Number.isFinite(loc.coords.latitude) ||
+        !Number.isFinite(loc.coords.longitude)
+      ) {
+        continue;
+      }
       const point: LocationPoint = {
         lat: loc.coords.latitude,
         lng: loc.coords.longitude,
-        batteryLevel: Math.round(batteryLevel * 100),
+        batteryLevel,
         isCharging,
         accuracy: loc.coords.accuracy ?? null,
         speed: loc.coords.speed ?? null,
@@ -87,47 +103,60 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
 
       if (isDuplicatePoint(point, lastSent)) continue;
 
-      batch.push(point);
+      freshBatch.push(point);
       newestPoint = point;
     }
 
-    if (batch.length === 0) return;
+    if (freshBatch.length === 0) return;
 
     const queueCount = await getOfflineQueueCount();
+    const queuedPoints: LocationPoint[] = [];
     const consumedIds: number[] = [];
+    const malformedIds: number[] = [];
 
     if (queueCount > 0) {
-      const queued = await getOfflineQueue();
-      const remainingSlots = MAX_QUEUE_SIZE - batch.length;
-      const queuedToSend = queued.slice(0, remainingSlots > 0 ? remainingSlots : 0);
-      for (const q of queuedToSend) {
+      const queued = await getOfflineQueue(20);
+      const remainingSlots = Math.max(0, MAX_QUEUE_SIZE - freshBatch.length);
+      for (const q of queued) {
         if (q.user_id !== userId) continue;
+        if (queuedPoints.length >= remainingSlots) break;
         try {
           const parsed = JSON.parse(q.points) as LocationPoint[];
-          batch.unshift(...parsed);
+          if (!Array.isArray(parsed) || parsed.length === 0) {
+            malformedIds.push(q.id);
+            continue;
+          }
+          if (
+            queuedPoints.length > 0 &&
+            queuedPoints.length + parsed.length > remainingSlots
+          ) {
+            break;
+          }
+          queuedPoints.push(...parsed.slice(0, remainingSlots - queuedPoints.length));
           consumedIds.push(q.id);
         } catch {
-          await removeOfflineQueueItem(q.id);
+          malformedIds.push(q.id);
         }
       }
     }
 
-    if (batch.length > MAX_QUEUE_SIZE) {
-      batch.length = MAX_QUEUE_SIZE;
+    if (malformedIds.length > 0) {
+      await removeOfflineQueueItems(malformedIds).catch(() => undefined);
     }
 
+    const sendBatch = [...queuedPoints, ...freshBatch].slice(0, MAX_QUEUE_SIZE);
+
     try {
-      await sendLocationsBatch(batch);
-      for (const id of consumedIds) {
-        await removeOfflineQueueItem(id);
-      }
+      await sendLocationsBatch(sendBatch);
+      await removeOfflineQueueItems(consumedIds);
       if (newestPoint) {
         await setLastSentLocation(newestPoint.lat, newestPoint.lng, Date.now());
       }
     } catch (err) {
-      const pointsToSave = batch.slice(0, MAX_QUEUE_SIZE);
-      if (pointsToSave.length > 0) {
-        await enqueueOfflinePoints(userId, JSON.stringify(pointsToSave));
+      // Only store the fresh points from this tick — old queued rows remain in
+      // offline_queue until uploaded, preventing quadratic duplicate growth.
+      if (freshBatch.length > 0) {
+        await enqueueOfflinePoints(userId, JSON.stringify(freshBatch));
       }
       console.warn(
         "Background location send failed, points retained in offline queue:",
@@ -136,5 +165,7 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
     }
   } catch (err) {
     console.error("Background location task failed:", err);
+  } finally {
+    isTaskRunning = false;
   }
 });

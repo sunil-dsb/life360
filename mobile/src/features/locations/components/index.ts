@@ -5,6 +5,8 @@ export { SosSheet } from "./SosSheet";
 export { SosAlertDialog } from "./SosAlertDialog";
 export { MemberPin } from "./MemberPin";
 export { PinThreadsLayer } from "./PinThreadsLayer";
+export { PinFanOverlay } from "./PinFanOverlay";
+export { DevPinSimulator } from "./DevPinSimulator";
 export { MemberClusterPin } from "./MemberClusterPin";
 export { ClusterMembersSheet } from "./ClusterMembersSheet";
 export { MemberCallout } from "./MemberCallout";

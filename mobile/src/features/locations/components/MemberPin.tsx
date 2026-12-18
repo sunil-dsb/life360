@@ -17,6 +17,8 @@ type MemberPinProps = ViewProps & {
   lastSeenAt: string;
   status?: "at_place" | "moving" | "idle" | "offline";
   isSelected?: boolean;
+  /** Highlight priority members (e.g. active SOS alerts) visually above normal pins and clusters. */
+  isUrgent?: boolean;
   /** Render as a compact tail-free pill anchored at the bottom of the name pill for threaded pins. */
   isThreaded?: boolean;
   /** Render the compact name pill under the tail tip (defaults to true). */
@@ -161,6 +163,7 @@ export function MemberPin({
   avatarUrl,
   status,
   isSelected = false,
+  isUrgent = false,
   isThreaded = false,
   showLabel = true,
   offsetDp,
@@ -194,7 +197,11 @@ export function MemberPin({
       lngLat={[lng, lat]}
       anchor="bottom"
       offset={nativeOffset}
-      onPress={() => onPress?.()}
+      style={{ zIndex: isSelected ? 30 : isUrgent ? 20 : 2 }}
+      onPress={(event) => {
+        event.stopPropagation?.();
+        onPress?.();
+      }}
     >
       <View
         style={markerStyle}

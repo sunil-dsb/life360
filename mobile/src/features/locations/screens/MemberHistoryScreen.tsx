@@ -24,6 +24,10 @@ import {
   GLASS_PURPLE,
 } from "@/shared/theme/glass";
 import { getUserDayHistory } from "../services/locations";
+import {
+  getDevDummyHistory,
+  isDevDummyUserId,
+} from "../dev/devSimulatorStore";
 import { HistoryPinsLayer } from "../components/HistoryPinsLayer";
 import type { HistoryPoint } from "../types";
 import { buildHistoryPins, type HistoryPinProps } from "../utils/historyPins";
@@ -81,6 +85,10 @@ export default function MemberHistoryScreen() {
         return;
       }
       try {
+        if (isDevDummyUserId(userId)) {
+          if (!cancelled) setHistory(getDevDummyHistory(userId));
+          return;
+        }
         const { start, end } = getLocalDayRange(dayOffset);
         const result = await getUserDayHistory(userId, start, end);
         if (!cancelled) setHistory(result);

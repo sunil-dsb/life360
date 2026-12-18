@@ -7,7 +7,16 @@ import {
   setLocationConfigVersion,
   setSharingPaused,
 } from "@/lib/db";
-import { syncServerSharingEnabled } from "@/features/settings/services/profile";
+import { getCurrentUserId, supabase } from "@/lib/supabase";
+
+async function syncServerSharingState(enabled: boolean): Promise<void> {
+  const userId = await getCurrentUserId();
+  if (!userId) return;
+  await supabase
+    .from("profiles")
+    .update({ sharing_enabled: enabled, updated_at: new Date().toISOString() })
+    .eq("id", userId);
+}
 
 export const BACKGROUND_LOCATION_TASK = "BACKGROUND_LOCATION_TASK";
 const LOCATION_CONFIG_VERSION = 2; // bumped so the running task re-registers
@@ -61,7 +70,7 @@ export async function applySharingPaused(
   userId?: string | null
 ): Promise<void> {
   await setSharingPaused(paused);
-  void syncServerSharingEnabled(!paused).catch(() => undefined);
+  void syncServerSharingState(!paused).catch(() => undefined);
   if (paused) {
     if (userId) {
       await clearOfflineQueueForUser(userId).catch(() => undefined);

@@ -36,7 +36,7 @@ import { createPlace, deletePlace, updatePlace, type PlaceDto } from "../service
 import { getCircle } from "@/features/circles/services/circles";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import { useAuthStore } from "@/features/auth/store/authStore";
-import { usePinThreadsLayout } from "@/features/locations/hooks/usePinThreadsLayout";
+import { useClusterFanController } from "@/features/locations/hooks/useClusterFanController";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import {
   circlePolygon,
@@ -45,7 +45,11 @@ import {
   isWithinRadius,
   placeKindFromName,
 } from "@/features/locations/utils/geo";
-import { MemberPin, PinThreadsLayer } from "@/features/locations/components";
+import {
+  MemberClusterPin,
+  MemberPin,
+  PinFanOverlay,
+} from "@/features/locations/components";
 import { PlaceCircles, PlaceMarkers } from "../components/PlaceLayers";
 import { getCircleId } from "@/lib/db";
 import {
@@ -473,30 +477,59 @@ export default function PlacesScreen() {
     [members]
   );
 
-  const {
-    pinOffsets,
-    threadedUserIds,
-    threadGeoJson,
-    onRegionIsChanging: onThreadsRegionIsChanging,
-    onRegionDidChange: onThreadsRegionDidChange,
-  } = usePinThreadsLayout({
-    mapRef,
-    mapReady,
-    members: renderableMembers,
-    selectedMemberId,
-    windowWidth,
-    topMargin: insets.top + 68,
-    enabled: mode !== "wizard",
-  });
-
-  const renderableMembersRef = useRef(renderableMembers);
-  useEffect(() => {
-    renderableMembersRef.current = renderableMembers;
-  }, [renderableMembers]);
-
   const handleSelectMember = useCallback((userId: string) => {
     setSelectedMemberFocus((prev) => ({ userId, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
+
+  const excludeFromGrouping = useMemo(
+    () => (selectedMemberId ? new Set([selectedMemberId]) : undefined),
+    [selectedMemberId],
+  );
+
+  const fanSafeInsets = useMemo(
+    () => ({
+      top: insets.top + 68,
+      right: 16,
+      bottom: panelHeight + 24,
+      left: 16,
+    }),
+    [insets.top, panelHeight],
+  );
+
+  const {
+    singles: groupedSingles,
+    clusters: memberClusters,
+    activeFan,
+    reduceMotion: fanReduceMotion,
+    handleClusterPress,
+    handleSelectFromFan,
+    dismissFan,
+    handleCloseAnimationEnd,
+    onRegionWillChange: onFanRegionWillChange,
+    onRegionIsChanging: onFanRegionIsChanging,
+    onRegionDidChange: onFanRegionDidChange,
+  } = useClusterFanController({
+    mapRef,
+    cameraRef,
+    mapReady,
+    members: renderableMembers,
+    excludeUserIds: excludeFromGrouping,
+    windowWidth,
+    windowHeight,
+    safeInsets: fanSafeInsets,
+    enabled: mode !== "wizard",
+    zoomPaddingBottom: panelHeight,
+    onSelectMember: handleSelectMember,
+  });
+
+  const renderableMembersRef = useRef(renderableMembers);
+  const panelHeightRef = useRef(panelHeight);
+  useEffect(() => {
+    renderableMembersRef.current = renderableMembers;
+  }, [renderableMembers]);
+  useEffect(() => {
+    panelHeightRef.current = panelHeight;
+  }, [panelHeight]);
 
   useEffect(() => {
     if (!selectedMemberFocus) return;
@@ -516,6 +549,7 @@ export default function PlacesScreen() {
         center: [target.lng, target.lat],
         zoom: targetZoom,
         duration: 550,
+        padding: { bottom: panelHeightRef.current },
       });
     })();
     return () => {
@@ -957,15 +991,28 @@ export default function PlacesScreen() {
       <AnimatedDraftCircle lat={draftCoords.lat} lng={draftCoords.lng} targetRadius={draftRadius} />
     ) : null;
 
-  const orderedMembers = [
-    ...renderableMembers.filter((m: any) => m.userId !== selectedMemberId),
-    ...renderableMembers.filter((m: any) => m.userId === selectedMemberId),
-  ];
+  const clusterMarkers =
+    mode === "wizard"
+      ? null
+      : memberClusters.map((cluster) => (
+          <MemberClusterPin
+            key={cluster.id}
+            id={cluster.id}
+            lat={cluster.centerLngLat[1]}
+            lng={cluster.centerLngLat[0]}
+            members={cluster.members.map((m) => ({
+              userId: m.userId,
+              displayName: m.member.displayName ?? "",
+              avatarUrl: m.member.avatarUrl ?? null,
+            }))}
+            onPress={() => handleClusterPress(cluster)}
+          />
+        ));
 
   const memberMarkers =
     mode === "wizard"
       ? null
-      : orderedMembers.map((member: any) => (
+      : groupedSingles.map((member: any) => (
           <MemberPin
             key={member.userId}
             userId={member.userId}
@@ -978,9 +1025,14 @@ export default function PlacesScreen() {
             isCharging={member.isCharging ?? false}
             lastSeenAt={member.lastSeenAt ?? ""}
             isSelected={selectedMemberId === member.userId}
-            isThreaded={threadedUserIds.has(member.userId)}
-            offsetDp={pinOffsets[member.userId]}
-            onPress={() => handleSelectMember(member.userId)}
+            onPress={() => {
+              dismissFan();
+              if (selectedMemberId === member.userId) {
+                setSelectedMemberFocus(null);
+                return;
+              }
+              handleSelectMember(member.userId);
+            }}
           />
         ));
 
@@ -1453,8 +1505,11 @@ export default function PlacesScreen() {
         compass={false}
         attribution
         onDidFinishLoadingMap={() => setMapReady(true)}
+        onRegionWillChange={(event) => {
+          onFanRegionWillChange(event.nativeEvent.userInteraction);
+        }}
         onRegionIsChanging={(event) => {
-          onThreadsRegionIsChanging(event.nativeEvent.zoom);
+          onFanRegionIsChanging(event.nativeEvent.userInteraction);
           if (mode !== "wizard" || wizardStep !== 1) return;
           const [lng, lat] = event.nativeEvent.center;
           if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
@@ -1463,24 +1518,27 @@ export default function PlacesScreen() {
             return { lat, lng };
           });
         }}
-        onRegionDidChange={(event) => {
-          onThreadsRegionDidChange(event.nativeEvent.zoom);
+        onRegionDidChange={() => {
+          onFanRegionDidChange();
+        }}
+        onPress={() => {
+          if (!dismissFan()) {
+            setSelectedMemberFocus(null);
+          }
         }}
       >
-        <Camera ref={cameraRef} initialViewState={{ center: defaultCenter, zoom: 14 }} />
+        <Camera
+          ref={cameraRef}
+          minZoom={APP_CONFIG.minMapZoom}
+          maxZoom={APP_CONFIG.maxMapZoom}
+          initialViewState={{ center: defaultCenter, zoom: 14 }}
+        />
         <PlaceCircles
           places={visiblePlacesForCircles}
           selectedPlaceId={selectedPlaceMapId}
         />
         {draftCircle}
-        {mode !== "wizard" && (
-          <PinThreadsLayer
-            idPrefix="places"
-            lines={threadGeoJson.lines}
-            dots={threadGeoJson.dots}
-            onDotPress={handleSelectMember}
-          />
-        )}
+        {clusterMarkers}
         {memberMarkers}
         {mode === "wizard" ? null : (
           <PlaceMarkers
@@ -1491,6 +1549,21 @@ export default function PlacesScreen() {
         )}
         {draftMarker}
       </Map>
+
+      {activeFan && mode !== "wizard" && (
+        <PinFanOverlay
+          key={activeFan.openId}
+          spotPoint={activeFan.spotPoint}
+          ringRadius={activeFan.ringRadius}
+          items={activeFan.items}
+          closing={activeFan.closing}
+          reduceMotion={fanReduceMotion}
+          selectedUserId={selectedMemberId}
+          onSelectMember={handleSelectFromFan}
+          onDismiss={dismissFan}
+          onCloseAnimationEnd={handleCloseAnimationEnd}
+        />
+      )}
 
       {/* Floating header. The only header on this screen. */}
       <View

@@ -19,6 +19,7 @@ import type { LocationPoint } from "../types";
 // Moving → posts every ~30s. Standing still → one upload heartbeat per 3 min.
 const COORD_TOLERANCE = 0.000027; // ~3 meters
 const HEARTBEAT_MS = 3 * 60 * 1000;
+let isTaskRunning = false;
 
 function isDuplicatePoint(
   point: LocationPoint,
@@ -41,28 +42,37 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
 
   const { locations } = data as any;
   if (!Array.isArray(locations) || locations.length === 0) return;
-
-  const userId = await getCurrentUserId();
-  if (!userId) return;
-
-  // User paused sharing , record nothing while paused.
-  const paused = await getSharingPaused().catch(() => false);
-  if (paused) {
-    await reportDeviceHealth({ appState: "background" });
-    return;
-  }
-
-  let newestPoint: LocationPoint | null = null;
+  if (isTaskRunning) return;
+  isTaskRunning = true;
   let lastError: string | null = null;
-  let sent = 0;
-  let dropped = 0;
 
   try {
-    const batteryLevel = await Battery.getBatteryLevelAsync();
-    const batteryState = await Battery.getBatteryStateAsync();
-    const isCharging =
-      batteryState === Battery.BatteryState.CHARGING ||
-      batteryState === Battery.BatteryState.FULL;
+    const userId = await getCurrentUserId();
+    if (!userId) return;
+
+    // User paused sharing , record nothing while paused.
+    const paused = await getSharingPaused().catch(() => false);
+    if (paused) {
+      await reportDeviceHealth({ appState: "background" });
+      return;
+    }
+
+    let newestPoint: LocationPoint | null = null;
+    let sent = 0;
+    let dropped = 0;
+
+    let batteryLevel: number | null = null;
+    let isCharging = false;
+    try {
+      const level = await Battery.getBatteryLevelAsync();
+      const batteryState = await Battery.getBatteryStateAsync();
+      batteryLevel = level >= 0 ? Math.round(level * 100) : null;
+      isCharging =
+        batteryState === Battery.BatteryState.CHARGING ||
+        batteryState === Battery.BatteryState.FULL;
+    } catch {
+      // Battery is optional; keep tracking location.
+    }
 
     const lastCaptured = await getLastCapturedLocation();
 
@@ -70,11 +80,17 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
     const batch: (LocationPoint & { pointId: string })[] = [];
     for (const loc of locations) {
       if (!loc?.coords) continue;
+      if (
+        !Number.isFinite(loc.coords.latitude) ||
+        !Number.isFinite(loc.coords.longitude)
+      ) {
+        continue;
+      }
       const point = {
         pointId: newPointId(),
         lat: loc.coords.latitude,
         lng: loc.coords.longitude,
-        batteryLevel: Number.isFinite(batteryLevel) ? Math.round(batteryLevel * 100) : null,
+        batteryLevel,
         isCharging,
         accuracy: loc.coords.accuracy ?? null,
         speed: loc.coords.speed ?? null,
@@ -141,5 +157,7 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       appState: "background",
       lastError,
     }).catch(() => undefined);
+  } finally {
+    isTaskRunning = false;
   }
 });

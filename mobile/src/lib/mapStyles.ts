@@ -40,9 +40,18 @@ function esriTiles(service: string): string[] {
   return [`${ESRI_SERVICES}${service}/MapServer/tile/{z}/{y}/{x}`];
 }
 
-function buildRasterStyle(specs: RasterLayerSpec[]): StyleSpecification {
+function buildRasterStyle(
+  specs: RasterLayerSpec[],
+  backgroundColor = "#F2EFE9",
+): StyleSpecification {
   const sources: Record<string, any> = {};
-  const layers: any[] = [];
+  const layers: any[] = [
+    {
+      id: "raster-background",
+      type: "background",
+      paint: { "background-color": backgroundColor },
+    },
+  ];
   for (const spec of specs) {
     const maxzoom = spec.maxzoom ?? 19;
     const tiles = spec.tiles ?? esriTiles(spec.service ?? "");
@@ -53,42 +62,49 @@ function buildRasterStyle(specs: RasterLayerSpec[]): StyleSpecification {
       attribution: spec.attribution,
       maxzoom,
     };
+    // Omit layer.maxzoom so MapLibre scales/overzooms the zoom-19 tiles
+    // cleanly at or slightly past maxzoom instead of hiding the layer.
     layers.push({
       id: `${spec.id}-layer`,
       type: "raster",
       source: spec.id,
       minzoom: 0,
-      maxzoom,
     });
   }
   return { version: 8, sources, layers };
 }
 
-export const MAP_STYLE_OSM_STANDARD = buildRasterStyle([
-  {
-    id: "osm-standard",
-    tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
-    attribution: "© OpenStreetMap contributors",
-  },
-]);
+export const MAP_STYLE_OSM_STANDARD = buildRasterStyle(
+  [
+    {
+      id: "osm-standard",
+      tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+      attribution: "© OpenStreetMap contributors",
+    },
+  ],
+  "#F2EFE9",
+);
 
-export const MAP_STYLE_HYBRID = buildRasterStyle([
-  {
-    id: "esri-imagery",
-    service: "World_Imagery",
-    attribution: ESRI_IMAGERY_ATTRIBUTION,
-  },
-  {
-    id: "esri-boundaries-places",
-    service: "Reference/World_Boundaries_and_Places",
-    attribution: "© Esri",
-  },
-  {
-    id: "esri-transportation",
-    service: "Reference/World_Transportation",
-    attribution: "© Esri",
-  },
-]);
+export const MAP_STYLE_HYBRID = buildRasterStyle(
+  [
+    {
+      id: "esri-imagery",
+      service: "World_Imagery",
+      attribution: ESRI_IMAGERY_ATTRIBUTION,
+    },
+    {
+      id: "esri-boundaries-places",
+      service: "Reference/World_Boundaries_and_Places",
+      attribution: "© Esri",
+    },
+    {
+      id: "esri-transportation",
+      service: "Reference/World_Transportation",
+      attribution: "© Esri",
+    },
+  ],
+  "#111827",
+);
 
 export type MapStyleId = "streets" | "osm-standard" | "hybrid" | "fiord";
 

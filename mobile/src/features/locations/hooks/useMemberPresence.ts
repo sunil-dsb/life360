@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { APP_CONFIG } from "@/lib/config";
+import {
+  getDevDummyPresence,
+  isDevDummyUserId,
+} from "@/features/locations/dev/devSimulatorStore";
 import { getUserPresence } from "@/features/locations/services/locations";
 import type { MemberPresence } from "@/features/locations/types";
 
@@ -19,6 +23,10 @@ export function useMemberPresence(userId: string | null) {
 
   const load = useCallback(async () => {
     if (!userId || inFlightRef.current) return;
+    if (isDevDummyUserId(userId)) {
+      if (mountedRef.current) setPresence(getDevDummyPresence(userId));
+      return;
+    }
     inFlightRef.current = true;
     setLoading(true);
     setError(null);

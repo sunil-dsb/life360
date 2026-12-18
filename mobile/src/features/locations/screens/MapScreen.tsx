@@ -82,7 +82,9 @@ import {
   SosSheet,
   SosAlertDialog,
   MemberPin,
-  PinThreadsLayer,
+  MemberClusterPin,
+  PinFanOverlay,
+  DevPinSimulator,
   MemberCallout,
   MemberSheet,
 } from "@/features/locations/components";
@@ -90,12 +92,12 @@ import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { useAppBootStore } from "@/shared/store/appBootStore";
 import { useConnectionStore } from "@/shared/store/connectionStore";
+import { isDevDummyUserId } from "@/features/locations/dev/devSimulatorStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
-import { usePinThreadsLayout } from "@/features/locations/hooks/usePinThreadsLayout";
+import { useClusterFanController } from "@/features/locations/hooks/useClusterFanController";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import { circlePolygon, haversineMeters } from "@/features/locations/utils/geo";
 import { openGoogleMapsDirections } from "@/features/locations/utils/directions";
-import { type PinOffset } from "@/features/locations/utils/pinLayout";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
 import {
   cancelPermissionReminderNotification,
@@ -154,18 +156,29 @@ export default function MapScreen() {
   const centeredOnce = useRef(false);
 
   // Shared animated camera focus for member selection, SOS and recentering,
-  // matching the original member-selection fly-to feel.
+  // matching the original member-selection fly-to feel while preserving
+  // deeper zoom levels (>= zoom) so zooming in to inspect pins never snaps back out.
   const focusCamera = useCallback(
     (
       lat: number,
       lng: number,
-      zoom: number = APP_CONFIG.defaultMapZoom
+      zoom: number = APP_CONFIG.defaultMapZoom,
+      preserveHigherZoom = true,
     ) => {
-      cameraRef.current?.flyTo({
-        center: [lng, lat],
-        zoom,
-        duration: CAMERA_FOCUS_DURATION_MS,
-      });
+      void (async () => {
+        let targetZoom = zoom;
+        if (preserveHigherZoom && mapRef.current) {
+          const currentZoom = await mapRef.current.getZoom().catch(() => null);
+          if (currentZoom != null && Number.isFinite(currentZoom)) {
+            targetZoom = Math.max(currentZoom, zoom);
+          }
+        }
+        cameraRef.current?.flyTo({
+          center: [lng, lat],
+          zoom: Math.min(APP_CONFIG.maxMapZoom, targetZoom),
+          duration: CAMERA_FOCUS_DURATION_MS,
+        });
+      })();
     },
     []
   );
@@ -424,7 +437,8 @@ export default function MapScreen() {
     </Marker>
   ) : null;
 
-  // --- Member markers (rich pins with avatar + name pill + curved threads) ---
+  // --- Member markers (<44dp grouping + animated ring fan-out) ---
+  // Selected member and active SOS alerts are never merged into groups and draw on top.
   const renderableMembers = useMemo(
     () =>
       Object.values(members).filter(
@@ -432,25 +446,85 @@ export default function MapScreen() {
       ),
     [members]
   );
+
+  const sosAlertUserId = sosAlert?.userId ?? null;
+  const excludeFromGrouping = useMemo(() => {
+    const ids = new Set<string>();
+    if (selectedMember) ids.add(selectedMember);
+    if (sosAlertUserId) ids.add(sosAlertUserId);
+    return ids;
+  }, [selectedMember, sosAlertUserId]);
+
+  const memberDeselectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelPendingMemberDeselect = useCallback(() => {
+    if (memberDeselectTimerRef.current) {
+      clearTimeout(memberDeselectTimerRef.current);
+      memberDeselectTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelPendingMemberDeselect, [cancelPendingMemberDeselect]);
+
+  const clearSelectedMember = useCallback(() => {
+    cancelPendingMemberDeselect();
+    setSelectedMember(null);
+    setActivePanel((prev) => (prev === "member" ? null : prev));
+  }, [cancelPendingMemberDeselect]);
+
+  const closeMemberSheet = useCallback(() => {
+    cancelPendingMemberDeselect();
+    const closingId = selectedMember;
+    setActivePanel(null);
+    if (!closingId) return;
+    // Let GlassSheet finish its 220ms exit slide before clearing member selection.
+    memberDeselectTimerRef.current = setTimeout(() => {
+      memberDeselectTimerRef.current = null;
+      setSelectedMember((curr) => (curr === closingId ? null : curr));
+    }, 240);
+  }, [cancelPendingMemberDeselect, selectedMember]);
+
+  const handleSelectMemberFromFan = useCallback((userId: string) => {
+    cancelPendingMemberDeselect();
+    setSelectedPlaceId(null);
+    setSelectedMember(userId);
+    setActivePanel("member");
+  }, [cancelPendingMemberDeselect]);
+
+  const mapSafeInsets = useMemo(
+    () => ({
+      top: 76,
+      right: 16,
+      bottom: insets.bottom + 88,
+      left: 16,
+    }),
+    [insets.bottom],
+  );
+
   const {
-    pinOffsets,
-    threadedUserIds,
-    threadGeoJson,
-    onRegionIsChanging: onThreadsRegionIsChanging,
-    onRegionDidChange: onThreadsRegionDidChange,
-  } = usePinThreadsLayout({
+    singles: groupedSingles,
+    clusters: memberClusters,
+    activeFan,
+    reduceMotion: fanReduceMotion,
+    handleClusterPress,
+    handleSelectFromFan,
+    dismissFan,
+    handleCloseAnimationEnd,
+    onRegionWillChange: onFanRegionWillChange,
+    onRegionIsChanging: onFanRegionIsChanging,
+    onRegionDidChange: onFanRegionDidChange,
+  } = useClusterFanController({
     mapRef,
+    cameraRef,
     mapReady,
     members: renderableMembers,
-    selectedMemberId: selectedMember,
+    excludeUserIds: excludeFromGrouping,
     windowWidth,
-    topMargin: insets.top + 68 + bannerOffset,
+    windowHeight: Math.max(0, windowHeight - insets.top),
+    safeInsets: mapSafeInsets,
+    onSelectMember: handleSelectMemberFromFan,
   });
 
-  const orderedVisibleMembers = [
-    ...renderableMembers.filter((m: any) => m.userId !== selectedMember),
-    ...renderableMembers.filter((m: any) => m.userId === selectedMember),
-  ];
   const resolveMemberProfile = useCallback(
     (member: any) => {
       const isMe = member.userId === authUserId && authStatus === "ready";
@@ -463,8 +537,27 @@ export default function MapScreen() {
     [authUserId, authStatus, myAvatarUrl, myDisplayName]
   );
 
-  const memberMarkers = orderedVisibleMembers.map((member: any) => {
+  const clusterMarkers = memberClusters.map((cluster) => (
+    <MemberClusterPin
+      key={cluster.id}
+      id={cluster.id}
+      lat={cluster.centerLngLat[1]}
+      lng={cluster.centerLngLat[0]}
+      members={cluster.members.map((m) => {
+        const resolved = resolveMemberProfile(m.member);
+        return {
+          userId: m.userId,
+          displayName: resolved.displayName,
+          avatarUrl: resolved.avatarUrl,
+        };
+      })}
+      onPress={() => handleClusterPress(cluster)}
+    />
+  ));
+
+  const memberMarkers = groupedSingles.map((member: any) => {
     const isSelected = selectedMember === member.userId;
+    const isUrgent = sosAlertUserId === member.userId;
     const resolved = resolveMemberProfile(member);
     return (
       <MemberPin
@@ -480,10 +573,15 @@ export default function MapScreen() {
         lastSeenAt={member.lastSeenAt}
         status={member.status}
         isSelected={isSelected}
-        isThreaded={threadedUserIds.has(member.userId)}
-        offsetDp={pinOffsets[member.userId]}
+        isUrgent={isUrgent}
         onPress={() => {
+          dismissFan();
           setSelectedPlaceId(null);
+          if (selectedMember === member.userId) {
+            clearSelectedMember();
+            return;
+          }
+          cancelPendingMemberDeselect();
           setSelectedMember(member.userId);
           setActivePanel("member");
         }}
@@ -499,8 +597,7 @@ export default function MapScreen() {
   const calloutLngLat: [number, number] | null = selectedMemberData
     ? [selectedMemberData.lng, selectedMemberData.lat]
     : null;
-  const calloutPinOffset: PinOffset =
-    (selectedMember ? pinOffsets[selectedMember] : undefined) ?? { x: 0, y: 0 };
+  const calloutPinOffset = { x: 0, y: 0 };
 
   // --- Presence + address for the selected member (drives the callout and the
   //     place-radius circle shown on the map). ---
@@ -627,11 +724,12 @@ export default function MapScreen() {
 
   const recenter = useCallback(() => {
     if (!location) return;
+    dismissFan();
     setSelectedPlaceId(null);
-    setSelectedMember(null);
+    clearSelectedMember();
     setActivePanel(null);
-    focusCamera(location.coords.latitude, location.coords.longitude);
-  }, [focusCamera, location]);
+    focusCamera(location.coords.latitude, location.coords.longitude, APP_CONFIG.defaultMapZoom, false);
+  }, [clearSelectedMember, dismissFan, focusCamera, location]);
 
   const openPermissionChecklist = useCallback(() => {
     setShowChecklistSheet(true);
@@ -676,10 +774,15 @@ export default function MapScreen() {
   const handleMemberFocus = (userId: string) => {
     const m = membersArray.find((x) => x.userId === userId);
     if (!m) return;
+    dismissFan();
+    cancelPendingMemberDeselect();
     setActivePanel(null);
     setSelectedPlaceId(null);
+    if (selectedMember === userId) {
+      focusCamera(m.lat, m.lng);
+      return;
+    }
     setSelectedMember(userId);
-    focusCamera(m.lat, m.lng);
   };
 
   // --- Retry loop: keep trying a fresh GPS fix every 20 s (10 s timeout per
@@ -1364,6 +1467,7 @@ export default function MapScreen() {
   const handleViewSosOnMap = useCallback(
     (alert: { userId: string; lat: number; lng: number }) => {
       if (alert.lat != null && alert.lng != null) {
+        dismissFan();
         focusCamera(alert.lat, alert.lng, 16);
         // Only open the member sheet if we already know this member; the
         // matching Realtime update will populate the pin shortly.
@@ -1377,7 +1481,7 @@ export default function MapScreen() {
         }
       }
     },
-    [focusCamera, members],
+    [dismissFan, focusCamera, members],
   );
 
   // Permission setup overlay: shown on first launch before the map is usable.
@@ -1423,39 +1527,42 @@ export default function MapScreen() {
             console.warn("Map style failed:", e.nativeEvent);
             markMapReady();
           }}
+          onRegionWillChange={(e) => {
+            onFanRegionWillChange(e.nativeEvent.userInteraction);
+          }}
           onRegionIsChanging={(e) => {
             if (selectedMember) {
               setCameraKey((k) => k + 1);
             }
             syncMapOrientation(e.nativeEvent);
-            onThreadsRegionIsChanging(e.nativeEvent.zoom);
+            onFanRegionIsChanging(e.nativeEvent.userInteraction);
           }}
           onRegionDidChange={(e) => {
+            if (selectedMember) {
+              setCameraKey((k) => k + 1);
+            }
             syncMapOrientation(e.nativeEvent);
-            onThreadsRegionDidChange(e.nativeEvent.zoom);
+            onFanRegionDidChange();
           }}
           onPress={() => {
+            const hadFan = dismissFan();
             setSelectedPlaceId(null);
             setStylePickerOpen(false);
+            if (!hadFan) {
+              clearSelectedMember();
+            }
           }}
         >
           <Camera
             ref={cameraRef}
+            minZoom={APP_CONFIG.minMapZoom}
+            maxZoom={APP_CONFIG.maxMapZoom}
             initialViewState={{ center: [0, 0], zoom: 2, pitch: mapPitch }}
           />
           {placeCircles}
           {placeMarkers}
           {myMarker}
-          <PinThreadsLayer
-            idPrefix="map"
-            lines={threadGeoJson.lines}
-            dots={threadGeoJson.dots}
-            onDotPress={(userId) => {
-              setSelectedPlaceId(null);
-              setSelectedMember(userId);
-              setActivePanel("member");
-            }}
-          />
+          {clusterMarkers}
           {memberMarkers}
           {selectedMemberData && selectedMember && (
             <GeoJSONSource
@@ -1485,6 +1592,30 @@ export default function MapScreen() {
           )}
         </Map>
       }>
+
+        {activeFan && (
+          <PinFanOverlay
+            key={activeFan.openId}
+            spotPoint={activeFan.spotPoint}
+            ringRadius={activeFan.ringRadius}
+            items={activeFan.items.map((item) => {
+              const resolved = resolveMemberProfile(item.member);
+              return {
+                userId: item.userId,
+                displayName: resolved.displayName,
+                avatarUrl: resolved.avatarUrl,
+                dx: item.dx,
+                dy: item.dy,
+              };
+            })}
+            closing={activeFan.closing}
+            reduceMotion={fanReduceMotion}
+            selectedUserId={selectedMember}
+            onSelectMember={handleSelectFromFan}
+            onDismiss={dismissFan}
+            onCloseAnimationEnd={handleCloseAnimationEnd}
+          />
+        )}
 
         {/* Header: circle menu (left) + profile settings avatar (right) */}
         <View style={[styles.header, { top: insets.top + 8 + bannerOffset }]}>
@@ -1664,6 +1795,37 @@ export default function MapScreen() {
           )}
         </View>
 
+        {__DEV__ && (
+          <DevPinSimulator
+            topOffset={insets.top + 64 + bannerOffset}
+            resolveAnchor={async () => {
+              const center = await mapRef.current?.getCenter().catch(() => null);
+              if (center && (center[0] !== 0 || center[1] !== 0)) {
+                return { lat: center[1], lng: center[0] };
+              }
+              if (location) {
+                return {
+                  lat: location.coords.latitude,
+                  lng: location.coords.longitude,
+                };
+              }
+              const firstMember = renderableMembers.find(
+                (m: any) => !isDevDummyUserId(m.userId),
+              );
+              if (firstMember) {
+                return { lat: firstMember.lat, lng: firstMember.lng };
+              }
+              return null;
+            }}
+            onClearSelectedDummy={() => {
+              if (isDevDummyUserId(selectedMember)) {
+                setSelectedMember(null);
+                setActivePanel(null);
+              }
+            }}
+          />
+        )}
+
         {/* Bottom-left: locating feedback */}
         {permissionChecked && !location && !permissionDenied && (
           <GlassPill
@@ -1752,25 +1914,21 @@ export default function MapScreen() {
             presence={presence}
             member={selectedMemberData}
             pinOffsetDp={calloutPinOffset}
-            isThreaded={threadedUserIds.has(selectedMember)}
-            onPress={() => {
-              setSelectedMember(null);
-              setActivePanel(null);
-            }}
+            onPress={clearSelectedMember}
           />
         )}
 
         {/* Member bottom sheet: name, place status, dwell/since, actions */}
         <GlassSheet
           visible={activePanel === "member"}
-          onClose={() => setActivePanel(null)}
+          onClose={closeMemberSheet}
           surface="solid"
         >
           <MemberSheet
             member={selectedMemberData ?? null}
             presence={presence ?? null}
             address={address}
-            onClose={() => setActivePanel(null)}
+            onClose={closeMemberSheet}
             onDirections={handleMemberDirections}
             onHistory={() => {
               if (selectedMember) router.push(`/member/${selectedMember}`);

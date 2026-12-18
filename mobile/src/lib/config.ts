@@ -36,6 +36,8 @@ export const APP_CONFIG = {
     process.env.EXPO_PUBLIC_MAP_STYLE_URL ||
     "https://tiles.openfreemap.org/styles/liberty",
   defaultMapZoom: 15,
+  minMapZoom: 1,
+  maxMapZoom: 19,
   presencePollMs: 60_000,
   presenceStaleSeconds: 600,
   healthCheckIntervalMs: 20_000,

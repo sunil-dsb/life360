@@ -13,6 +13,7 @@ import {
   GLASS_RED,
 } from "@/shared/theme/glass";
 import { useLocationStore } from "@/features/locations/store/locationStore";
+import { isDevDummyUserId } from "@/features/locations/dev/devSimulatorStore";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { leaveCircle, removeMember } from "@/features/circles/services/circles";
 import { formatDuration, sinceLabel } from "@/features/locations/utils/geo";
@@ -109,6 +110,11 @@ export function MembersSheet({
 
   const handleDialogConfirm = useCallback(async () => {
     if (!circleId || !myUserId || !dialogTarget) return;
+    if (isDevDummyUserId(dialogTarget.userId)) {
+      removeMemberStore(dialogTarget.userId);
+      setConfirmTarget(null);
+      return;
+    }
     setRemoving(true);
     setRemoveError(null);
     try {

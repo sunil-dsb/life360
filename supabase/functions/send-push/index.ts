@@ -437,8 +437,8 @@ function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unk
       priority: "high",
       ttl: isSos ? "1800s" : "3600s",
       notification: {
-        channel_id: isSos ? "sos" : "places",
-        sound: "default",
+        channel_id: isSos ? "sos_ring" : "places",
+        sound: isSos ? "sos_alarm" : "default",
         tag: `${event.kind}:${event.id}`,
         notification_priority: isSos ? "PRIORITY_MAX" : "PRIORITY_HIGH",
         visibility: "PUBLIC",

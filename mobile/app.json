@@ -44,7 +44,10 @@
           "icon": "./assets/android-icon-foreground.png",
           "color": "#240047",
           "defaultChannel": "default",
-          "enableRemoteNotifications": true
+          "enableRemoteNotifications": true,
+          "sounds": [
+            "./assets/sounds/sos_alarm.wav"
+          ]
         }
       ],
       "expo-task-manager",

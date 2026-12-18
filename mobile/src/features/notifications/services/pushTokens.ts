@@ -11,31 +11,54 @@ function providerForPlatform(): PushProvider {
 }
 
 /**
- * Android channels referenced by FCM HTTP v1 messages. `sos` and `places` must
- * exist before notifications arrive or Android ignores the channel metadata
- * (high priority, sound, vibration) and falls back to the default channel.
+ * Android channels referenced by FCM HTTP v1 messages. `sos_ring` and `places`
+ * must exist before notifications arrive or Android ignores the channel
+ * metadata (priority, sound, vibration) and falls back to the default channel.
+ * `sos` is kept as a fallback for devices that already created it.
  */
 export async function ensurePushNotificationChannels(): Promise<void> {
   if (Platform.OS !== "android") return;
   const AndroidImportance = (Notifications as any).AndroidImportance;
+  const AndroidAudioUsage = (Notifications as any).AndroidAudioUsage;
+  const AndroidAudioContentType = (Notifications as any).AndroidAudioContentType;
+  const AndroidNotificationVisibility = (Notifications as any).AndroidNotificationVisibility;
 
   await Promise.all([
     Notifications.setNotificationChannelAsync("default", {
       name: "SafeCordon",
-      importance: AndroidImportance?.HIGH ?? 4,
+      importance: AndroidImportance?.HIGH ?? 6,
     }).catch(() => undefined),
     Notifications.setNotificationChannelAsync("sos", {
       name: "SOS alerts",
       description: "Emergency alerts from circle members",
-      importance: AndroidImportance?.MAX ?? 5,
+      importance: AndroidImportance?.MAX ?? 7,
       enableVibrate: true,
       vibrationPattern: [0, 400, 200, 400],
       bypassDnd: false,
     }).catch(() => undefined),
+    // Dedicated alarm-stream channel for SOS. Mirrors how Traxl rings the
+    // receiver: loud alarm sound, alarm volume, vibration, public lockscreen.
+    // A new channel id is required because Android channel settings are
+    // immutable once created on a device.
+    Notifications.setNotificationChannelAsync("sos_ring", {
+      name: "SOS alarm",
+      description: "Loud emergency alarm from circle members",
+      importance: AndroidImportance?.MAX ?? 7,
+      sound: "sos_alarm.wav",
+      audioAttributes: {
+        usage: AndroidAudioUsage?.ALARM ?? 4,
+        contentType: AndroidAudioContentType?.SONIFICATION ?? 4,
+      },
+      enableVibrate: true,
+      vibrationPattern: [0, 400, 200, 400, 200, 400, 200, 400],
+      bypassDnd: false,
+      lockscreenVisibility: AndroidNotificationVisibility?.PUBLIC ?? 1,
+      showBadge: true,
+    }).catch(() => undefined),
     Notifications.setNotificationChannelAsync("places", {
       name: "Place alerts",
       description: "Arrivals and departures from saved places",
-      importance: AndroidImportance?.HIGH ?? 4,
+      importance: AndroidImportance?.HIGH ?? 6,
       enableVibrate: true,
     }).catch(() => undefined),
   ]);

@@ -5,6 +5,7 @@ import * as Battery from "expo-battery";
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   AppState,
   AppStateStatus,
   Linking,
@@ -30,15 +31,23 @@ import {
   GlassSurface,
 } from "@/shared/components";
 import {
+  BUTTON_INK_ROSE,
+  SCREEN_BACKGROUND,
+  buttonGlassOverlay,
+  buttonHalo,
+  glassButton,
   GLASS_PURPLE,
   GLASS_INK,
   GLASS_INK_ON_PURPLE,
   GLASS_INK_MUTED,
   glassSurface,
 } from "@/shared/theme/glass";
+import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { MAP_STYLES, MAP_STYLE_GROUPS, type MapStyleId } from "@/lib/mapStyles";
 import { APP_CONFIG } from "@/lib/config";
+import { signOutUser, syncPushToken } from "@/features/auth/services/auth";
 import { getCircle as apiGetCircle, getMyCircles } from "@/features/circles/services/circles";
+import { syncCurrentDevice } from "@/features/settings/services/devices";
 import {
   DEFAULT_CIRCLE_ICON,
   normalizeCircleIcon,
@@ -74,25 +83,19 @@ import {
   SosSheet,
   SosAlertDialog,
   MemberPin,
-  MemberClusterPin,
+  PinThreadsLayer,
   MemberCallout,
   MemberSheet,
-  ClusterMembersSheet,
 } from "@/features/locations/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { useConnectionStore } from "@/shared/store/connectionStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
+import { usePinThreadsLayout } from "@/features/locations/hooks/usePinThreadsLayout";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import { circlePolygon, haversineMeters } from "@/features/locations/utils/geo";
 import { openGoogleMapsDirections } from "@/features/locations/utils/directions";
-import {
-  buildLeaderLinesFeatureCollection,
-  computePinLayout,
-  type LeaderLine,
-  type PinCluster,
-  type PinOffset,
-} from "@/features/locations/utils/pinLayout";
+import { type PinOffset } from "@/features/locations/utils/pinLayout";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
 import {
   cancelPermissionReminderNotification,
@@ -238,17 +241,22 @@ export default function MapScreen() {
   const [providerStatus, setProviderStatus] = useState<Location.LocationProviderStatus | null>(null);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
 
-  // Screen-space pin layout: fanned offsets for colliding pins, cluster
-  // pins for dense groups, and leader stems back to true coordinates.
-  // Keeping the previous layout while recomputing avoids pin flicker.
-  const [pinLayout, setPinLayout] = useState<{
-    offsets: Record<string, PinOffset>;
-    clusters: (PinCluster & { lng: number; lat: number })[];
-    clusteredUserIds: Record<string, string>;
-  }>({ offsets: {}, clusters: [], clusteredUserIds: {} });
-  const [leaderLines, setLeaderLines] = useState<GeoJSON.FeatureCollection | null>(null);
-  const [clusterSelection, setClusterSelection] = useState<string | null>(null);
-  const layoutSeqRef = useRef(0);
+  const profileScale = useMemo(() => new Animated.Value(1), []);
+  const handleProfilePressIn = useCallback(() => {
+    Animated.timing(profileScale, {
+      toValue: 0.92,
+      duration: 80,
+      useNativeDriver: true,
+    }).start();
+  }, [profileScale]);
+  const handleProfilePressOut = useCallback(() => {
+    Animated.spring(profileScale, {
+      toValue: 1,
+      damping: 20,
+      stiffness: 150,
+      useNativeDriver: true,
+    }).start();
+  }, [profileScale]);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
 
   const mountedRef = useRef(false);
@@ -260,7 +268,7 @@ export default function MapScreen() {
   const [stylePickerOpen, setStylePickerOpen] = useState(false);
   const activeMapStyle =
     MAP_STYLES.find((option) => option.id === mapStyleId) ?? MAP_STYLES[0];
-  const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | "cluster-members" | null>(null);
+  const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | null>(null);
   const insets = useSafeAreaInsets();
   const [cameraKey, setCameraKey] = useState(0);
 
@@ -292,6 +300,10 @@ export default function MapScreen() {
 
   const { members, setMember, setMembers } = useLocationStore();
   const membersArray = Object.values(members).filter(Boolean);
+  const authUserId = useAuthStore((s) => s.userId);
+  const authStatus = useAuthStore((s) => s.status);
+  const myDisplayName = useAuthStore((s) => s.displayName);
+  const myAvatarUrl = useAuthStore((s) => s.avatarUrl);
   const markMapReady = useAuthStore((s) => s.markMapReady);
 
   // When first-run permission setup is blocking the map from mounting, the
@@ -323,6 +335,7 @@ export default function MapScreen() {
           .map((m: any) => ({
             userId: m.userId,
             displayName: m.displayName || m.userId || "Unknown",
+            avatarUrl: m.avatarUrl ?? null,
             lat: m.lastLat ?? 0,
             lng: m.lastLng ?? 0,
             batteryLevel: m.batteryLevel ?? null,
@@ -362,13 +375,10 @@ export default function MapScreen() {
     [setMembers, setMyRole, setRoles]
   );
 
-  // --- Map style (streets vs satellite) ---
-
   // --- Place geofence circles and pins ---
   const handlePlacePress = useCallback((place: MapPlace) => {
     setSelectedPlaceId(place.id);
     setSelectedMember(null);
-    setClusterSelection(null);
     setActivePanel(null);
 
     const deltaLat = place.radiusMeters / 111_320;
@@ -418,36 +428,64 @@ export default function MapScreen() {
     </Marker>
   ) : null;
 
-  // --- Member markers (rich pins with status dot) ---
-  // Members inside a 5+ cluster are rendered as one cluster pin instead.
-  // Colliding pins (2-4) carry a fan offset so each is visible and its
-  // own tap target; the selected pin renders last so it stays on top.
-  const renderableMembers = membersArray.filter(
-    (m: any) => m.lat != null && m.lat !== 0 && m.lng != null && m.lng !== 0
+  // --- Member markers (rich pins with avatar + name pill + curved threads) ---
+  const renderableMembers = useMemo(
+    () =>
+      Object.values(members).filter(
+        (m: any) => m && m.lat != null && m.lat !== 0 && m.lng != null && m.lng !== 0
+      ),
+    [members]
   );
-  const visibleMembers = renderableMembers.filter(
-    (m: any) => !pinLayout.clusteredUserIds[m.userId]
-  );
+  const {
+    pinOffsets,
+    threadedUserIds,
+    threadGeoJson,
+    onRegionIsChanging: onThreadsRegionIsChanging,
+    onRegionDidChange: onThreadsRegionDidChange,
+  } = usePinThreadsLayout({
+    mapRef,
+    mapReady,
+    members: renderableMembers,
+    selectedMemberId: selectedMember,
+    windowWidth,
+    topMargin: insets.top + 68 + bannerOffset,
+  });
+
   const orderedVisibleMembers = [
-    ...visibleMembers.filter((m: any) => m.userId !== selectedMember),
-    ...visibleMembers.filter((m: any) => m.userId === selectedMember),
+    ...renderableMembers.filter((m: any) => m.userId !== selectedMember),
+    ...renderableMembers.filter((m: any) => m.userId === selectedMember),
   ];
+  const resolveMemberProfile = useCallback(
+    (member: any) => {
+      const isMe = member.userId === authUserId && authStatus === "ready";
+      return {
+        ...member,
+        displayName: (isMe && myDisplayName) || member.displayName,
+        avatarUrl: isMe ? myAvatarUrl : (member.avatarUrl ?? null),
+      };
+    },
+    [authUserId, authStatus, myAvatarUrl, myDisplayName]
+  );
+
   const memberMarkers = orderedVisibleMembers.map((member: any) => {
     const isSelected = selectedMember === member.userId;
+    const resolved = resolveMemberProfile(member);
     return (
       <MemberPin
         key={member.userId}
         userId={member.userId}
         lat={member.lat}
         lng={member.lng}
-        initials={(member.displayName ?? member.userId ?? "?").charAt(0).toUpperCase()}
-        displayName={member.displayName}
+        initials={(resolved.displayName ?? member.userId ?? "?").charAt(0).toUpperCase()}
+        displayName={resolved.displayName}
+        avatarUrl={resolved.avatarUrl}
         batteryLevel={member.batteryLevel}
         isCharging={member.isCharging}
         lastSeenAt={member.lastSeenAt}
         status={member.status}
         isSelected={isSelected}
-        offsetDp={pinLayout.offsets[member.userId]}
+        isThreaded={threadedUserIds.has(member.userId)}
+        offsetDp={pinOffsets[member.userId]}
         onPress={() => {
           setSelectedPlaceId(null);
           setSelectedMember(member.userId);
@@ -456,39 +494,17 @@ export default function MapScreen() {
       />
     );
   });
-  const clusterMarkers = pinLayout.clusters.map((cluster) => (
-    <MemberClusterPin
-      key={`cluster-${cluster.id}`}
-      id={`cluster-${cluster.id}`}
-      lat={cluster.lat}
-      lng={cluster.lng}
-      count={cluster.memberIds.length}
-      onPress={() => {
-        setSelectedPlaceId(null);
-        setClusterSelection(cluster.id);
-        setActivePanel("cluster-members");
-      }}
-    />
-  ));
 
   // --- Selected member radius circle (GeoJSON layer) ---
   const selectedMemberData = membersArray.find(
     (m: any) => m.userId === selectedMember
   );
 
-  // Callout anchor: when the selected member sits inside a cluster, the
-  // pill attaches to the cluster pin; when fanned, it follows the offset.
-  const selectedCluster = selectedMember
-    ? pinLayout.clusters.find((c) => c.memberIds.includes(selectedMember))
-    : undefined;
-  const calloutLngLat: [number, number] | null = selectedCluster
-    ? [selectedCluster.lng, selectedCluster.lat]
-    : selectedMemberData
-      ? [selectedMemberData.lng, selectedMemberData.lat]
-      : null;
-  const calloutPinOffset: PinOffset = selectedCluster
-    ? { x: 0, y: 0 }
-    : (selectedMember ? pinLayout.offsets[selectedMember] : undefined) ?? { x: 0, y: 0 };
+  const calloutLngLat: [number, number] | null = selectedMemberData
+    ? [selectedMemberData.lng, selectedMemberData.lat]
+    : null;
+  const calloutPinOffset: PinOffset =
+    (selectedMember ? pinOffsets[selectedMember] : undefined) ?? { x: 0, y: 0 };
 
   // --- Presence + address for the selected member (drives the callout and the
   //     place-radius circle shown on the map). ---
@@ -500,131 +516,13 @@ export default function MapScreen() {
 
   const placeRadius = presence?.place?.radiusMeters ?? APP_CONFIG.defaultPlaceRadiusMeters;
 
-  // --- Pin layout: fan colliding pins apart, cluster dense groups ---
-  // Projects every member anchor, computes fan offsets / clusters, then
-  // unprojects the displayed tips so leader stems can be drawn as a
-  // GeoJSON layer. Runs when the camera settles, on resize, and (debounced)
-  // when member coordinates change. A sequence counter drops stale results
-  // so a slow projection can't overwrite a fresher layout. The previous
-  // layout stays on screen until the new one is ready (no flicker).
-  const recomputePinLayout = useCallback(async () => {
-    const map = mapRef.current;
-    if (!mapReady || !map) return;
-    const seq = ++layoutSeqRef.current;
-    try {
-      const currentMembers = Object.values(useLocationStore.getState().members)
-        .filter(Boolean)
-        .filter((m: any) => m.lat != null && m.lat !== 0 && m.lng != null && m.lng !== 0);
-      if (currentMembers.length < 2) {
-        if (seq === layoutSeqRef.current) {
-          setPinLayout({ offsets: {}, clusters: [], clusteredUserIds: {} });
-          setLeaderLines(null);
-        }
-        return;
-      }
-      const projected = await Promise.all(
-        currentMembers.map(async (m: any) => {
-          const p = await map.project([m.lng, m.lat]);
-          return { userId: m.userId, lng: m.lng, lat: m.lat, x: p[0], y: p[1] };
-        })
-      );
-      if (seq !== layoutSeqRef.current) return;
-      const layout = computePinLayout(projected, windowWidth);
-
-      // Plain record (not a Map): `Map` here is the MapLibre component.
-      const clusterByUserId: Record<string, PinCluster> = {};
-      for (const cluster of layout.clusters) {
-        for (const userId of cluster.memberIds) clusterByUserId[userId] = cluster;
-      }
-
-      const stemInputs: { userId: string; from: [number, number]; tip: [number, number] }[] = [];
-      for (const pin of projected) {
-        const offset = layout.offsets[pin.userId];
-        const cluster = clusterByUserId[pin.userId];
-        if (cluster) {
-          stemInputs.push({
-            userId: pin.userId,
-            from: [pin.lng, pin.lat],
-            tip: [cluster.x, cluster.y],
-          });
-        } else if (offset && (offset.x !== 0 || offset.y !== 0)) {
-          stemInputs.push({
-            userId: pin.userId,
-            from: [pin.lng, pin.lat],
-            tip: [pin.x + offset.x, pin.y + offset.y],
-          });
-        }
-      }
-
-      const [stems, clustersWithLngLat] = await Promise.all([
-        Promise.all(
-          stemInputs.map(async (stem) => {
-            const to = await map.unproject(stem.tip as [number, number]);
-            const line: LeaderLine = {
-              userId: stem.userId,
-              from: stem.from,
-              to: [to[0], to[1]],
-            };
-            return line;
-          })
-        ),
-        Promise.all(
-          layout.clusters.map(async (cluster) => {
-            const lngLat = await map.unproject([cluster.x, cluster.y] as [number, number]);
-            return { ...cluster, lng: lngLat[0], lat: lngLat[1] };
-          })
-        ),
-      ]);
-      if (seq !== layoutSeqRef.current) return;
-
-      setPinLayout({
-        offsets: layout.offsets,
-        clusters: clustersWithLngLat,
-        clusteredUserIds: layout.clusteredUserIds,
-      });
-      setLeaderLines(stems.length > 0 ? buildLeaderLinesFeatureCollection(stems) : null);
-    } catch {
-      // Projection not ready yet; the next camera-settle recompute retries.
-    }
-  }, [mapReady, windowWidth]);
-
+  // --- AppState lifecycle: background -> abort SSE, active -> reconnect ---
   useEffect(() => {
-    if (!mapReady) return;
-    // Defer so setState isn't called synchronously inside the effect body
-    // (matches the foreground-resync pattern below).
-    const t = setTimeout(() => void recomputePinLayout(), 0);
-    return () => clearTimeout(t);
-  }, [mapReady, windowWidth, recomputePinLayout]);
-
-  const memberPosKey = useMemo(
-    () =>
-      Object.values(members)
-        .filter(Boolean)
-        .map((m: any) => `${m.userId}:${m.lat},${m.lng}`)
-        .join("|"),
-    [members]
-  );
-  useEffect(() => {
-    if (!mapReady) return;
-    const t = setTimeout(() => void recomputePinLayout(), 350);
-    return () => clearTimeout(t);
-  }, [memberPosKey, mapReady, recomputePinLayout]);
-
-  const handleClusterMemberSelect = useCallback(
-    (userId: string) => {
-      setSelectedPlaceId(null);
-      setClusterSelection(null);
-      setSelectedMember(userId);
-      setActivePanel("member");
-      const m = Object.values(useLocationStore.getState().members).find(
-        (x: any) => x?.userId === userId
-      ) as any;
-      if (m) {
-        focusCamera(m.lat, m.lng);
-      }
-    },
-    [focusCamera]
-  );
+    const subscription = AppState.addEventListener("change", (nextAppState) => {
+      setAppState(nextAppState);
+    });
+    return () => subscription.remove();
+  }, []);
 
   // Keep a ref mirroring `location` so the retry loop (defined outside init)
   // can read a current value without stale closures.
@@ -735,7 +633,6 @@ export default function MapScreen() {
     if (!location) return;
     setSelectedPlaceId(null);
     setSelectedMember(null);
-    setClusterSelection(null);
     setActivePanel(null);
     focusCamera(location.coords.latitude, location.coords.longitude);
   }, [focusCamera, location]);
@@ -1207,11 +1104,17 @@ export default function MapScreen() {
             applyCircle(latest);
           }
         }
+        const dev = await syncCurrentDevice({ isLogin: false });
+        if (!cancelled && dev.revoked) {
+          await signOutUser();
+          useAuthStore.getState().clearAuth();
+          router.replace("/");
+        }
       })();
       return () => {
         cancelled = true;
       };
-    }, [applyCircle, refreshPermissionState])
+    }, [applyCircle, refreshPermissionState, router])
   );
 
   // --- Supabase Realtime while foregrounded ---
@@ -1236,6 +1139,7 @@ export default function MapScreen() {
           setMember({
             userId: row.user_id,
             displayName: existing?.displayName ?? row.display_name ?? row.user_id,
+            avatarUrl: existing?.avatarUrl ?? null,
             lat: Number(row.lat),
             lng: Number(row.lng),
             batteryLevel: row.battery_level ?? null,
@@ -1478,6 +1382,7 @@ export default function MapScreen() {
           style={styles.map}
           mapStyle={activeMapStyle.style as unknown as StyleSpecification}
           logo={false}
+          compass={false}
           attribution
           androidView="texture"
           onDidFinishLoadingMap={() => {
@@ -1489,8 +1394,15 @@ export default function MapScreen() {
             console.warn("Map style failed:", e.nativeEvent);
             markMapReady();
           }}
-          onRegionIsChanging={() => setCameraKey((k) => k + 1)}
-          onRegionDidChange={() => void recomputePinLayout()}
+          onRegionIsChanging={(e) => {
+            if (selectedMember) {
+              setCameraKey((k) => k + 1);
+            }
+            onThreadsRegionIsChanging(e.nativeEvent.zoom);
+          }}
+          onRegionDidChange={(e) => {
+            onThreadsRegionDidChange(e.nativeEvent.zoom);
+          }}
           onPress={() => {
             setSelectedPlaceId(null);
             setStylePickerOpen(false);
@@ -1503,33 +1415,17 @@ export default function MapScreen() {
           {placeCircles}
           {placeMarkers}
           {myMarker}
+          <PinThreadsLayer
+            idPrefix="map"
+            lines={threadGeoJson.lines}
+            dots={threadGeoJson.dots}
+            onDotPress={(userId) => {
+              setSelectedPlaceId(null);
+              setSelectedMember(userId);
+              setActivePanel("member");
+            }}
+          />
           {memberMarkers}
-          {clusterMarkers}
-          {leaderLines && (
-            <GeoJSONSource id="pin-leader-lines" data={leaderLines}>
-              <Layer
-                type="line"
-                id="pin-leader-lines-line"
-                source="pin-leader-lines"
-                paint={{
-                  "line-color": "#240047",
-                  "line-width": 2,
-                  "line-opacity": 0.55,
-                }}
-              />
-              <Layer
-                type="circle"
-                id="pin-leader-lines-dot"
-                source="pin-leader-lines"
-                paint={{
-                  "circle-radius": 3.5,
-                  "circle-color": "#240047",
-                  "circle-stroke-color": "#FFFFFF",
-                  "circle-stroke-width": 1.5,
-                }}
-              />
-            </GeoJSONSource>
-          )}
           {selectedMemberData && selectedMember && (
             <GeoJSONSource
               id="member-circle"
@@ -1559,7 +1455,7 @@ export default function MapScreen() {
         </Map>
       }>
 
-        {/* Header: circle menu (left) + mail / chat (right) */}
+        {/* Header: circle menu (left) + profile settings avatar (right) */}
         <View style={[styles.header, { top: insets.top + 8 + bannerOffset }]}>
           <CircleMenu
             open={activePanel === "circle-menu"}
@@ -1572,21 +1468,33 @@ export default function MapScreen() {
             onCircleChange={handleCircleChange}
             onSettings={() => router.push("/circle-settings")}
             onJoinCircle={() => router.push("/join-circle")}
+            onCreateCircle={() => router.push("/create-circle")}
           />
-          <View style={styles.headerRight}>
-            <GlassIconButton
-              icon="time-outline"
-              accessibilityLabel="Activity"
-              onPress={() => setActivePanel("activity")}
-              tint={GLASS_INK}
-            />
-            <GlassIconButton
-              icon="people-outline"
-              accessibilityLabel="Circle members"
-              onPress={() => setActivePanel("members")}
-              tint={GLASS_INK}
-            />
-          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Account settings"
+            hitSlop={8}
+            style={styles.profilePressable}
+            onPressIn={handleProfilePressIn}
+            onPressOut={handleProfilePressOut}
+            onPress={() => router.push("/settings")}
+          >
+            <Animated.View
+              style={[
+                styles.profileButtonHalo,
+                buttonHalo("secondary"),
+                { transform: [{ scale: profileScale }] },
+              ]}
+            >
+              <GlassSurface
+                style={[glassButton(22), styles.profileButtonSurface]}
+                tint="default"
+                washStyle={buttonGlassOverlay("light")}
+              >
+                <ProfileAvatar uri={myAvatarUrl} name={myDisplayName} size={36} />
+              </GlassSurface>
+            </Animated.View>
+          </Pressable>
         </View>
 
         {/* Place arrival/left banner (foreground only; background via FCM later) */}
@@ -1733,18 +1641,37 @@ export default function MapScreen() {
           </GlassPill>
         )}
 
-        <GlassPill
-          onPress={handleSOS}
-          disabled={!circleId || !location}
-          style={[styles.sosPill, { bottom: insets.bottom + 20 }]}
-        >
-          <Text style={styles.sosText}>
-            {!location ? "Locating…" : !circleId ? "Set Up SOS" : "SOS"}
-          </Text>
-        </GlassPill>
+        <View style={[styles.bottomBar, { bottom: insets.bottom + 20 }]}>
+          <GlassPill
+            onPress={handleSOS}
+            wash="rose"
+            disabled={!circleId || !location}
+          >
+            <Text style={styles.sosText}>
+              {!location ? "Locating…" : !circleId ? "Set Up SOS" : "SOS"}
+            </Text>
+          </GlassPill>
+          <GlassPill
+            onPress={() => setActivePanel("members")}
+            accessibilityLabel="Circle members"
+          >
+            <Ionicons name="people-outline" size={16} color={GLASS_PURPLE} />
+            <Text style={styles.bottomPillText}>Members</Text>
+          </GlassPill>
+          <GlassPill
+            onPress={() => setActivePanel("activity")}
+            accessibilityLabel="Activity"
+          >
+            <Ionicons name="time-outline" size={16} color={GLASS_INK} />
+            <Text style={styles.bottomPillText}>Activity</Text>
+          </GlassPill>
+        </View>
 
         {/* Member callout overlay: absolute positioned by pixel projection */}
-        {selectedMemberData && selectedMember && mapReady && calloutLngLat && (
+        {selectedMemberData &&
+          selectedMember &&
+          mapReady &&
+          calloutLngLat && (
           <MemberCallout
             mapRef={mapRef}
             lng={calloutLngLat[0]}
@@ -1753,6 +1680,7 @@ export default function MapScreen() {
             presence={presence}
             member={selectedMemberData}
             pinOffsetDp={calloutPinOffset}
+            isThreaded={threadedUserIds.has(selectedMember)}
             onPress={() => {
               setSelectedMember(null);
               setActivePanel(null);
@@ -1775,26 +1703,6 @@ export default function MapScreen() {
             onHistory={() => {
               if (selectedMember) router.push(`/member/${selectedMember}`);
             }}
-          />
-        </GlassSheet>
-
-        {/* Cluster picker: members collapsed into a tapped cluster pin */}
-        <GlassSheet
-          visible={activePanel === "cluster-members"}
-          onClose={() => {
-            setActivePanel(null);
-            setClusterSelection(null);
-          }}
-        >
-          <ClusterMembersSheet
-            members={(pinLayout.clusters.find((c) => c.id === clusterSelection)?.memberIds ?? []).map(
-              (userId) => members[userId]
-            ).filter(Boolean) as any}
-            onClose={() => {
-              setActivePanel(null);
-              setClusterSelection(null);
-            }}
-            onSelect={handleClusterMemberSelect}
           />
         </GlassSheet>
 
@@ -1888,7 +1796,7 @@ export default function MapScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#000",
+    backgroundColor: SCREEN_BACKGROUND,
   },
   mapFill: {
     ...StyleSheet.absoluteFill,
@@ -1903,10 +1811,22 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    gap: 10,
   },
-  headerRight: {
-    flexDirection: "row",
-    gap: 8,
+  profilePressable: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    flexShrink: 0,
+  },
+  profileButtonHalo: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+  },
+  profileButtonSurface: {
+    width: 44,
+    height: 44,
   },
   rightStack: {
     position: "absolute",
@@ -1971,14 +1891,23 @@ const styles = StyleSheet.create({
     position: "absolute",
     right: 16,
   },
-  sosPill: {
+  bottomBar: {
     position: "absolute",
     left: 16,
+    right: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  bottomPillText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_INK,
   },
   sosText: {
     fontSize: 14,
-    fontWeight: "600",
-    color: GLASS_INK,
+    fontWeight: "700",
+    color: BUTTON_INK_ROSE,
   },
   locatingPill: {
     position: "absolute",

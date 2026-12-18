@@ -2,16 +2,16 @@ import { Animated, Pressable, StyleSheet, ViewProps } from "react-native";
 import React, { useCallback, useMemo } from "react";
 
 import {
+  buttonGlassOverlay,
+  buttonHalo,
   glassButton,
-  GLASS_BUTTON_WASH,
-  GLASS_BUTTON_WASH_PURPLE,
 } from "@/shared/theme/glass";
 import { GlassSurface } from "./GlassSurface";
 
 type GlassPillProps = ViewProps & {
   children: React.ReactNode;
   onPress?: () => void;
-  wash?: "light" | "purple";
+  wash?: "light" | "purple" | "rose";
   disabled?: boolean;
 };
 
@@ -28,7 +28,7 @@ export function GlassPill({
   const pressIn = useCallback(() => {
     if (disabled) return;
     Animated.timing(scaleAnimValue, {
-      toValue: 0.94,
+      toValue: 0.955,
       duration: 80,
       useNativeDriver: true,
     }).start();
@@ -49,10 +49,14 @@ export function GlassPill({
     onPress?.();
   }, [disabled, onPress]);
 
-  const washColor = useMemo(
-    () => (wash === "purple" ? GLASS_BUTTON_WASH_PURPLE : GLASS_BUTTON_WASH),
-    [wash],
-  );
+  const haloStyle = useMemo(() => {
+    if (disabled) return buttonHalo("disabled");
+    if (wash === "purple") return buttonHalo("primary");
+    if (wash === "rose") return buttonHalo("rose");
+    return buttonHalo("secondary");
+  }, [disabled, wash]);
+
+  const overlayStyle = useMemo(() => buttonGlassOverlay(wash), [wash]);
 
   return (
     <Pressable
@@ -62,23 +66,26 @@ export function GlassPill({
       disabled={disabled}
       style={[
         styles.pill,
+        disabled && styles.disabled,
         ...(style ? [style] : []),
       ]}
       {...props}
     >
       <Animated.View
         style={[
+          styles.scaleWrap,
+          haloStyle,
           { transform: [{ scale: scaleAnimValue }] },
         ]}
       >
         <GlassSurface
           style={[
-            glassButton(),
+            glassButton(999),
             styles.glass,
             { paddingHorizontal: 16, paddingVertical: 10, gap: 6 },
           ]}
           tint="default"
-          washColor={washColor}
+          washStyle={overlayStyle}
         >
           {children}
         </GlassSurface>
@@ -95,6 +102,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 999,
+  },
+  disabled: {
+    opacity: 0.65,
   },
   scaleWrap: {
     borderRadius: 999,

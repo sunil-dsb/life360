@@ -11,12 +11,14 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useMemo } from "react";
 
 import {
+  BUTTON_INK_DARK,
+  BUTTON_RADIUS,
+  elevatedButtonStyle,
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_INK_ON_PURPLE,
   GLASS_PURPLE,
   GLASS_RADIUS_LG,
-  GLASS_RADIUS_MD,
   GLASS_RADIUS_SM,
   GLASS_RED,
   GLASS_GREEN,
@@ -155,7 +157,7 @@ export function GlassDialog({
                 <TouchableOpacity
                   style={[
                     styles.button,
-                    { backgroundColor: accent },
+                    elevatedButtonStyle(tone === "danger" ? "danger" : "primary", "compact"),
                     isSingleButton && styles.buttonFull,
                     loading && styles.buttonDisabled,
                   ]}
@@ -260,10 +262,10 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: GLASS_RADIUS_MD,
+    borderRadius: BUTTON_RADIUS,
     alignItems: "center",
     justifyContent: "center",
-    minHeight: 44,
+    minHeight: 46,
   },
   buttonFull: {
     flex: 0,
@@ -273,14 +275,12 @@ const styles = StyleSheet.create({
     opacity: 0.55,
   },
   cancelButton: {
-    backgroundColor: "#F3F4F6",
-    borderWidth: 1,
-    borderColor: "rgba(26, 26, 30, 0.08)",
+    ...elevatedButtonStyle("secondary", "compact"),
   },
   cancelText: {
     fontSize: 15,
     fontWeight: "600",
-    color: GLASS_INK,
+    color: BUTTON_INK_DARK,
   },
   confirmText: {
     fontSize: 15,

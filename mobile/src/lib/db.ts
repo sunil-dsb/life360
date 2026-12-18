@@ -289,3 +289,45 @@ export async function setCachedGeocode(key: string, value: string) {
     [key, value, Date.now()]
   );
 }
+
+let cachedDeviceKey: string | null = null;
+let deviceKeyInFlight: Promise<string> | null = null;
+
+function generateUuidV4(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (typeof c?.randomUUID === "function") return c.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    const v = ch === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+/** Returns a stable per-install device UUID stored in SQLite (`local_identity`). */
+export async function getOrCreateDeviceKey(): Promise<string> {
+  if (cachedDeviceKey) return cachedDeviceKey;
+  if (deviceKeyInFlight) return deviceKeyInFlight;
+
+  deviceKeyInFlight = (async () => {
+    const database = await getDatabase();
+    const existing = await database.getAllAsync<{ value: string }>(
+      "SELECT value FROM local_identity WHERE key = ?",
+      ["deviceKey"]
+    );
+    if (existing.length > 0 && existing[0].value) {
+      cachedDeviceKey = existing[0].value;
+      return cachedDeviceKey;
+    }
+    const created = generateUuidV4();
+    await database.runAsync(
+      "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+      ["deviceKey", created]
+    );
+    cachedDeviceKey = created;
+    return created;
+  })().finally(() => {
+    deviceKeyInFlight = null;
+  });
+
+  return deviceKeyInFlight;
+}

@@ -1,17 +1,24 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  type ScrollViewInstance,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
 
-import { GlassButton, GlassTextField, SolidSurface } from "@/shared/components";
+import {
+  GlassButton,
+  GlassTextField,
+  KeyboardSafeView,
+  SolidSurface,
+  useKeyboardFocusScroll,
+} from "@/shared/components";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
@@ -41,6 +48,8 @@ type JoinCircleScreenProps = {
 export default function JoinCircleScreen({ token, initialCode }: JoinCircleScreenProps) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scheduleScroll = useKeyboardFocusScroll(scrollRef);
 
   const status = useAuthStore((s) => s.status);
   const userId = useAuthStore((s) => s.userId);
@@ -302,15 +311,16 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
 
   // --- Manual mode ----------------------------------------------------------
   return (
-    <View style={styles.container}>
+    <KeyboardSafeView style={styles.container}>
       <StatusBar style="dark" />
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 },
+          { paddingTop: insets.top + 24, paddingBottom: Math.max(insets.bottom, 24) + 16 },
         ]}
         keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets
+        keyboardDismissMode="on-drag"
       >
         <Text style={styles.headline}>Join a circle</Text>
         <Text style={styles.subtitle}>
@@ -327,6 +337,7 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
               setCode(value.toUpperCase());
               setJoinError("");
             }}
+            onFocus={() => scheduleScroll(80)}
             autoCapitalize="characters"
             maxLength={8}
             returnKeyType="done"
@@ -371,7 +382,7 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
           )}
         </SolidSurface>
       </ScrollView>
-    </View>
+    </KeyboardSafeView>
   );
 }
 

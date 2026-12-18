@@ -9,12 +9,13 @@ import React, { useCallback } from "react";
 
 import { SheetHeader } from "@/shared/components/SheetHeader";
 import {
+  BUTTON_INK_MINT,
+  elevatedButtonStyle,
   GLASS_PURPLE,
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_RED,
   GLASS_GREEN,
-  GLASS_RADIUS_PILL,
 } from "@/shared/theme/glass";
 import { sendSOS } from "@/features/locations/services/locations";
 import { getCircleId } from "@/lib/db";
@@ -303,13 +304,13 @@ const styles: Record<string, any> = {
     marginTop: 4,
     paddingHorizontal: 24,
     paddingVertical: 10,
-    borderRadius: GLASS_RADIUS_PILL,
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    borderRadius: 999,
+    ...elevatedButtonStyle("mint", "compact"),
   },
   doneText: {
     fontSize: 14,
-    fontWeight: "700",
-    color: GLASS_GREEN,
+    fontWeight: "600",
+    color: BUTTON_INK_MINT,
   },
   staySafe: {
     fontSize: 12,
@@ -336,14 +337,14 @@ const styles: Record<string, any> = {
   retry: {
     flex: 1,
     paddingVertical: 10,
-    borderRadius: GLASS_RADIUS_PILL,
-    backgroundColor: GLASS_RED,
+    borderRadius: 999,
     alignItems: "center",
     justifyContent: "center",
+    ...elevatedButtonStyle("danger", "compact"),
   },
   retryText: {
     fontSize: 14,
-    fontWeight: "700",
+    fontWeight: "600",
     color: "#FFFFFF",
   },
 };

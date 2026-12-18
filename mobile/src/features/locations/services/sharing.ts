@@ -7,6 +7,7 @@ import {
   setLocationConfigVersion,
   setSharingPaused,
 } from "@/lib/db";
+import { syncServerSharingEnabled } from "@/features/settings/services/profile";
 
 export const BACKGROUND_LOCATION_TASK = "BACKGROUND_LOCATION_TASK";
 const LOCATION_CONFIG_VERSION = 2; // bumped so the running task re-registers
@@ -60,6 +61,7 @@ export async function applySharingPaused(
   userId?: string | null
 ): Promise<void> {
   await setSharingPaused(paused);
+  void syncServerSharingEnabled(!paused).catch(() => undefined);
   if (paused) {
     if (userId) {
       await clearOfflineQueueForUser(userId).catch(() => undefined);

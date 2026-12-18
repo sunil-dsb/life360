@@ -126,6 +126,22 @@ export default function RootLayout() {
             options={{ headerTitle: "Circle Settings" }}
           />
           <Stack.Screen
+            name="create-circle"
+            options={{ headerTitle: "Create a Circle" }}
+          />
+          <Stack.Screen
+            name="settings"
+            options={{ headerTitle: "Settings" }}
+          />
+          <Stack.Screen
+            name="edit-profile"
+            options={{ headerTitle: "Edit Profile" }}
+          />
+          <Stack.Screen
+            name="devices"
+            options={{ headerTitle: "Signed-in Devices" }}
+          />
+          <Stack.Screen
             name="join-circle"
             options={{ headerTitle: "Join a Circle" }}
           />

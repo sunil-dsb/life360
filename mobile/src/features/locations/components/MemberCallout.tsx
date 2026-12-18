@@ -19,6 +19,7 @@ import {
   PIN_DISC_CENTER_Y,
   PIN_HEIGHT,
   PIN_OUTER,
+  PIN_THREADED_DISC_CENTER_Y,
   PIN_WIDTH,
 } from "./MemberPin";
 
@@ -50,6 +51,7 @@ export function MemberCallout({
   presence,
   member,
   pinOffsetDp,
+  isThreaded = false,
   onPress,
 }: ViewProps & {
   mapRef: React.RefObject<MapRef | null> | null;
@@ -64,6 +66,7 @@ export function MemberCallout({
    * (overlapped) position. project() returns dp, so this adds directly.
    */
   pinOffsetDp?: { x: number; y: number };
+  isThreaded?: boolean;
   onPress?: () => void;
 }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
@@ -117,7 +120,8 @@ export function MemberCallout({
   const pillHeight = pillSize?.height ?? 0;
   const measured = pillSize != null;
 
-  const discCenterY = pixel.y - PIN_DISC_CENTER_Y;
+  const discCenterY =
+    pixel.y - (isThreaded ? PIN_THREADED_DISC_CENTER_Y : PIN_DISC_CENTER_Y);
 
   // Reference placement: the pill's bottom-left corner tucks inside the
   // disc's upper-right, cutting the crescent notch. Mirror it near the edge.

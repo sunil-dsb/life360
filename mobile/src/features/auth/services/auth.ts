@@ -13,6 +13,10 @@ import {
 } from "@/lib/db";
 import { stopBackgroundSharing } from "@/features/locations/services/sharing";
 import {
+  revokeCurrentDeviceOnSignOut,
+  syncCurrentDevice,
+} from "@/features/settings/services/devices";
+import {
   getCurrentUserId,
   requireUserId,
   supabase,
@@ -96,18 +100,20 @@ export async function signInWithGoogle() {
     token: idToken,
   });
   throwIfError(error);
+  await syncCurrentDevice({ isLogin: true }).catch(() => undefined);
   return data;
 }
 
 /**
- * Sign out completely: stop background sharing, end the Google native
- * session (best effort), end the Supabase session, and clear this user's
- * local state so nothing leaks to the next account on this device.
+ * Sign out completely: stop background sharing, revoke this device session,
+ * end the Google native session (best effort), end the Supabase session, and
+ * clear this user's local state so nothing leaks to the next account on this device.
  */
 export async function signOutUser(): Promise<void> {
   const userId = await getCurrentUserId();
 
   await stopBackgroundSharing();
+  await revokeCurrentDeviceOnSignOut().catch(() => undefined);
 
   try {
     configureGoogleSignIn();

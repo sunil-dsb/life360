@@ -38,6 +38,8 @@ export function GlassTextField({
   style,
   value,
   onChangeText,
+  onFocus,
+  onBlur,
   onSubmitEditing,
   returnKeyType,
   autoCapitalize,
@@ -71,8 +73,20 @@ export function GlassTextField({
     focused && { color: GLASS_INK },
   ], [focused]);
 
-  const handleFocusIn = useCallback(() => setFocused(true), []);
-  const handleFocusOut = useCallback(() => setFocused(false), []);
+  const handleFocusIn = useCallback<NonNullable<TextInputProps["onFocus"]>>(
+    (event) => {
+      setFocused(true);
+      onFocus?.(event);
+    },
+    [onFocus],
+  );
+  const handleFocusOut = useCallback<NonNullable<TextInputProps["onBlur"]>>(
+    (event) => {
+      setFocused(false);
+      onBlur?.(event);
+    },
+    [onBlur],
+  );
 
   return (
     <View style={containerStyle}>

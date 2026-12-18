@@ -1,7 +1,8 @@
-import { StyleSheet, Text, View, ViewProps } from "react-native";
+import React, { useState } from "react";
+import { Image, StyleSheet, Text, View, ViewProps } from "react-native";
 import { Marker } from "@maplibre/maplibre-react-native";
 
-import { GLASS_INK_ON_PURPLE } from "@/shared/theme/glass";
+import { GLASS_INK_ON_PURPLE, GLASS_PURPLE } from "@/shared/theme/glass";
 import { statusLabel } from "@/features/locations/utils/geo";
 
 type MemberPinProps = ViewProps & {
@@ -10,11 +11,16 @@ type MemberPinProps = ViewProps & {
   lng: number;
   initials: string;
   displayName: string;
+  avatarUrl?: string | null;
   batteryLevel: number | null;
   isCharging: boolean;
   lastSeenAt: string;
   status?: "at_place" | "moving" | "idle" | "offline";
   isSelected?: boolean;
+  /** Render as a compact tail-free pill anchored at the bottom of the name pill for threaded pins. */
+  isThreaded?: boolean;
+  /** Render the compact name pill under the tail tip (defaults to true). */
+  showLabel?: boolean;
   /**
    * Screen-space displacement (dp) from the member's true coordinate,
    * applied when colliding pins fan apart. Passed straight to the native
@@ -26,12 +32,13 @@ type MemberPinProps = ViewProps & {
   onPress?: () => void;
 };
 
-/** Deep purple used for the member pin disc, sampled from the reference. */
-const PIN_PURPLE = "#240047";
+export const PIN_PURPLE = "#240047";
+export const PIN_LABEL_INK = "#1B112B";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Pin geometry in dp. Exported so the callout can attach itself to the exact
- * same disc without duplicating magic numbers.
+ * Pin geometry in dp. Exported so the callout and cluster pin attach to the
+ * exact same squircle silhouette without duplicating magic numbers.
  */
 export const PIN_OUTER = 68;
 export const PIN_RING = 3;
@@ -46,17 +53,104 @@ export const PIN_RING_RADIUS = PIN_OUTER * PIN_CORNER_RATIO;
 export const PIN_DISC_RADIUS = PIN_RING_RADIUS - PIN_RING;
 /** Tail triangle height; its base sits at the bottom of the purple disc. */
 export const PIN_TAIL_HEIGHT = 10;
-/** Bottom of the purple face , where the tail's wide base starts. */
+/** Bottom of the purple face, where the tail's wide base starts. */
 export const PIN_DISC_BOTTOM = PIN_OUTER - PIN_RING;
 export const PIN_HEIGHT = PIN_DISC_BOTTOM + PIN_TAIL_HEIGHT;
 export const PIN_WIDTH = PIN_OUTER;
 /** Distance from the pin tip (the anchor point) up to the disc centre. */
 export const PIN_DISC_CENTER_Y = PIN_HEIGHT - PIN_OUTER / 2;
 
+/** Outer Marker width and compact name pill dimensions below the tail tip. */
+export const PIN_MARKER_WIDTH = 104;
+export const PIN_NAME_PILL_MAX_WIDTH = 96;
+export const PIN_LABEL_GAP = 3;
+export const PIN_LABEL_HEIGHT = 20;
+export const PIN_LABEL_BOTTOM_PAD = 4;
+/** Extra Marker height below the tail tip; offsetY compensates to keep tip pinned on (lng, lat). */
+export const PIN_LABEL_OFFSET =
+  PIN_LABEL_GAP + PIN_LABEL_HEIGHT + PIN_LABEL_BOTTOM_PAD;
+export const PIN_TOTAL_HEIGHT = PIN_HEIGHT + PIN_LABEL_OFFSET;
+/** Threaded pill dimensions: tail hidden, name pill tucked along the squircle bottom edge. */
+export const PIN_THREADED_PILL_TUCK = 6;
+export const PIN_THREADED_BOTTOM_PAD = PIN_LABEL_BOTTOM_PAD;
+export const PIN_THREADED_HEIGHT =
+  PIN_OUTER - PIN_THREADED_PILL_TUCK + PIN_LABEL_HEIGHT + PIN_THREADED_BOTTOM_PAD;
+export const PIN_THREADED_UNLABELED_HEIGHT = PIN_OUTER + PIN_THREADED_BOTTOM_PAD;
+export const PIN_THREADED_DISC_CENTER_Y =
+  PIN_OUTER - PIN_THREADED_PILL_TUCK + PIN_LABEL_HEIGHT - PIN_OUTER / 2;
+/** Effective width used when fanning nearby pins so adjacent name pills stay legible. */
+export const PIN_FAN_WIDTH = 84;
+
+export function formatPinName(displayName?: string | null): string | null {
+  const trimmed = displayName?.trim();
+  if (!trimmed || UUID_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
 /**
- * SafeCordon member pin: deep purple disc, thick white ring, short white
- * tapered tail and a large white initial. Built from plain Views so it needs
- * no native SVG module (the current dev build does not include one).
+ * Shared avatar-or-initial face for map pins: keeps the deep purple initial
+ * visible while loading and swaps cleanly to the decoded photo on load.
+ */
+export function PinAvatarFace({
+  uri,
+  initial,
+  size,
+  borderRadius,
+  fontSize = 24,
+}: {
+  uri?: string | null;
+  initial: string;
+  size: number;
+  borderRadius: number;
+  fontSize?: number;
+}) {
+  const normalizedUri = uri?.trim() || null;
+  const [loadedUri, setLoadedUri] = useState<string | null>(null);
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+
+  const showImage = Boolean(normalizedUri && failedUri !== normalizedUri);
+  const isImageLoaded = Boolean(showImage && loadedUri === normalizedUri);
+
+  return (
+    <View
+      style={[
+        styles.faceBase,
+        { width: size, height: size, borderRadius },
+      ]}
+    >
+      {!isImageLoaded && (
+        <Text
+          style={[
+            styles.initials,
+            { fontSize, lineHeight: Math.round(fontSize * 1.12) },
+          ]}
+          allowFontScaling={false}
+        >
+          {initial}
+        </Text>
+      )}
+      {showImage && normalizedUri && (
+        <Image
+          source={{ uri: normalizedUri }}
+          style={[
+            styles.faceImage,
+            { width: size, height: size, borderRadius },
+          ]}
+          resizeMode="cover"
+          fadeDuration={0}
+          onLoad={() => setLoadedUri(normalizedUri)}
+          onError={() => setFailedUri(normalizedUri)}
+          accessibilityIgnoresInvertColors
+        />
+      )}
+    </View>
+  );
+}
+
+/**
+ * SafeCordon member pin: thick white squircle + tapered tail framing the
+ * member's profile photo (or deep purple initial fallback while loading / absent)
+ * and a compact name pill anchored cleanly below the tip.
  */
 export function MemberPin({
   userId,
@@ -64,13 +158,36 @@ export function MemberPin({
   lng,
   initials,
   displayName,
+  avatarUrl,
   status,
+  isSelected = false,
+  isThreaded = false,
+  showLabel = true,
   offsetDp,
   onPress,
 }: MemberPinProps) {
+  const label = showLabel ? formatPinName(displayName) : null;
+  const hasLabel = label !== null;
+
   // Always pass an explicit offset (even [0, 0]) so a pin returning to
   // its true spot reliably clears a previous fan offset on the native side.
-  const nativeOffset: [number, number] = [offsetDp?.x ?? 0, offsetDp?.y ?? 0];
+  // - Standard pin: shift down by PIN_LABEL_OFFSET so anchor="bottom" pins the tail tip.
+  // - Threaded pin: shift down by PIN_THREADED_BOTTOM_PAD so anchor="bottom" sits at
+  //   the exact bottom-center of the name pill where the Bezier thread attaches.
+  const nativeOffset: [number, number] = [
+    offsetDp?.x ?? 0,
+    (offsetDp?.y ?? 0) +
+      (isThreaded ? PIN_THREADED_BOTTOM_PAD : hasLabel ? PIN_LABEL_OFFSET : 0),
+  ];
+
+  const markerStyle = isThreaded
+    ? hasLabel
+      ? styles.markerThreadedWithLabel
+      : styles.markerThreaded
+    : hasLabel
+      ? styles.markerWithLabel
+      : styles.marker;
+
   return (
     <Marker
       id={userId}
@@ -80,43 +197,86 @@ export function MemberPin({
       onPress={() => onPress?.()}
     >
       <View
-        style={styles.marker}
+        style={markerStyle}
         accessible
         accessibilityRole="button"
-        accessibilityLabel={`${displayName ?? userId}${status ? `, ${statusLabel(status)}` : ""}`}
+        accessibilityLabel={`${label ?? displayName ?? userId}${status ? `, ${statusLabel(status)}` : ""}`}
       >
-        <View style={styles.ring}>
-          <View style={styles.disc}>
-            <Text style={styles.initials} allowFontScaling={false}>
-              {initials}
+        <View style={isThreaded ? styles.pinBodyThreaded : styles.pinBody}>
+          <View style={[styles.ring, isSelected && styles.ringSelected]}>
+            <PinAvatarFace
+              uri={avatarUrl}
+              initial={initials}
+              size={PIN_INNER}
+              borderRadius={PIN_DISC_RADIUS}
+            />
+          </View>
+          {/* Tail after the ring so it paints on top of it (hidden in threaded mode). */}
+          {!isThreaded && <View style={styles.tail} />}
+        </View>
+        {hasLabel && (
+          <View style={[styles.namePill, isThreaded && styles.namePillThreaded]}>
+            <Text
+              style={styles.nameText}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              allowFontScaling={false}
+            >
+              {label}
             </Text>
           </View>
-        </View>
-        {/* Tail after the ring so it paints on top of it. The marker's single
-            drop shadow is cast from the combined silhouette, not the ring. */}
-        <View style={styles.tail} />
+        )}
       </View>
     </Marker>
   );
 }
+
+export const PIN_DROP_SHADOW = [
+  {
+    dropShadow: {
+      offsetX: 0,
+      offsetY: 3,
+      standardDeviation: 4,
+      color: "rgba(0,0,0,0.28)",
+    },
+  },
+];
 
 const styles = StyleSheet.create({
   marker: {
     width: PIN_WIDTH,
     height: PIN_HEIGHT,
     alignItems: "center",
-    // One shadow for the whole silhouette (disc + tail), instead of an
-    // elevation shadow on the ring that gets painted over the tail.
-    filter: [
-      {
-        dropShadow: {
-          offsetX: 0,
-          offsetY: 3,
-          standardDeviation: 4,
-          color: "rgba(0,0,0,0.28)",
-        },
-      },
-    ],
+    filter: PIN_DROP_SHADOW,
+  },
+  markerWithLabel: {
+    width: PIN_MARKER_WIDTH,
+    height: PIN_TOTAL_HEIGHT,
+    alignItems: "center",
+    // Keep shadow inside Android's hardware layer bounds on the outer container.
+    filter: PIN_DROP_SHADOW,
+  },
+  markerThreaded: {
+    width: PIN_WIDTH,
+    height: PIN_THREADED_UNLABELED_HEIGHT,
+    alignItems: "center",
+    filter: PIN_DROP_SHADOW,
+  },
+  markerThreadedWithLabel: {
+    width: PIN_MARKER_WIDTH,
+    height: PIN_THREADED_HEIGHT,
+    alignItems: "center",
+    filter: PIN_DROP_SHADOW,
+  },
+  pinBody: {
+    width: PIN_WIDTH,
+    height: PIN_HEIGHT,
+    alignItems: "center",
+  },
+  pinBodyThreaded: {
+    width: PIN_WIDTH,
+    height: PIN_OUTER,
+    alignItems: "center",
   },
   tail: {
     position: "absolute",
@@ -139,19 +299,49 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  disc: {
-    width: PIN_INNER,
-    height: PIN_INNER,
-    borderRadius: PIN_DISC_RADIUS,
+  ringSelected: {
+    borderWidth: 2,
+    borderColor: GLASS_PURPLE,
+  },
+  faceBase: {
     backgroundColor: PIN_PURPLE,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
+  },
+  faceImage: {
+    position: "absolute",
+    top: 0,
+    left: 0,
   },
   initials: {
     color: GLASS_INK_ON_PURPLE,
     fontSize: 24,
     fontWeight: "800",
     lineHeight: 27,
+    textAlign: "center",
+    includeFontPadding: false,
+  },
+  namePill: {
+    marginTop: PIN_LABEL_GAP,
+    height: PIN_LABEL_HEIGHT,
+    maxWidth: PIN_NAME_PILL_MAX_WIDTH,
+    paddingHorizontal: 7,
+    borderRadius: 10,
+    backgroundColor: "rgba(255,255,255,0.96)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(36,0,71,0.14)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  namePillThreaded: {
+    marginTop: -PIN_THREADED_PILL_TUCK,
+  },
+  nameText: {
+    color: PIN_LABEL_INK,
+    fontSize: 11,
+    fontWeight: "700",
+    lineHeight: 13,
     textAlign: "center",
     includeFontPadding: false,
   },

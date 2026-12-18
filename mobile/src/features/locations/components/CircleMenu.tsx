@@ -27,6 +27,7 @@ type CircleMenuProps = ViewProps & {
   onCircleChange: (circleId: string, circleName: string) => void;
   onSettings: () => void;
   onJoinCircle?: () => void;
+  onCreateCircle?: () => void;
 };
 
 export function CircleMenu({
@@ -40,6 +41,7 @@ export function CircleMenu({
   onCircleChange,
   onSettings,
   onJoinCircle,
+  onCreateCircle,
   ...props
 }: CircleMenuProps) {
   const [circles, setCircles] = useState<{ id: string; name: string; inviteCode: string; icon?: CircleIcon }[]>([]);
@@ -109,7 +111,13 @@ export function CircleMenu({
             color={GLASS_PURPLE}
             style={styles.pillIcon}
           />
-          <Text style={styles.pillText}>{circleName || "No Circle"}</Text>
+          <Text
+            style={styles.pillText}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+          >
+            {circleName || "No Circle"}
+          </Text>
           {memberCount != null ? (
             <Text style={styles.pillSub}>{memberCount} members</Text>
           ) : (
@@ -129,6 +137,19 @@ export function CircleMenu({
               <Ionicons name="share-social-outline" size={16} color={GLASS_PURPLE} style={styles.menuIcon} />
               <Text style={styles.menuItemText}>Share Invite Link</Text>
             </TouchableOpacity>
+            {onCreateCircle && (
+              <TouchableOpacity
+                style={styles.menuItem}
+                activeOpacity={0.7}
+                onPress={() => {
+                  onOpenChange(false);
+                  onCreateCircle();
+                }}
+              >
+                <Ionicons name="add-circle-outline" size={16} color={GLASS_PURPLE} style={styles.menuIcon} />
+                <Text style={styles.menuItemText}>Create a Circle</Text>
+              </TouchableOpacity>
+            )}
             {onJoinCircle && (
               <TouchableOpacity
                 style={styles.menuItem}
@@ -181,13 +202,17 @@ const styles = StyleSheet.create({
   wrapper: {
     position: "relative",
     zIndex: 20,
+    flexShrink: 1,
+    minWidth: 0,
   },
   pillWrap: {
     // measure anchor for dropdown placement
+    minWidth: 0,
   },
   pill: {
     flexDirection: "row",
     alignItems: "center",
+    maxWidth: "100%",
   },
   pillIcon: {
     marginRight: 6,
@@ -196,11 +221,13 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "600",
     color: GLASS_PURPLE,
+    flexShrink: 1,
   },
   pillSub: {
     fontSize: 11,
     color: "#9CA3AF",
     marginLeft: 6,
+    flexShrink: 0,
   },
   menu: {
     position: "absolute",

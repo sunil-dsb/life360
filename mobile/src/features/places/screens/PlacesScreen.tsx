@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -17,7 +17,7 @@ import {
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Map, Camera, Marker, GeoJSONSource, Layer } from "@maplibre/maplibre-react-native";
+import { Map, Camera, Marker, GeoJSONSource, Layer, type MapRef } from "@maplibre/maplibre-react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Location from "expo-location";
 import Animated, {
@@ -36,6 +36,7 @@ import { createPlace, deletePlace, updatePlace, type PlaceDto } from "../service
 import { getCircle } from "@/features/circles/services/circles";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import { useAuthStore } from "@/features/auth/store/authStore";
+import { usePinThreadsLayout } from "@/features/locations/hooks/usePinThreadsLayout";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import {
   circlePolygon,
@@ -44,11 +45,20 @@ import {
   isWithinRadius,
   placeKindFromName,
 } from "@/features/locations/utils/geo";
-import { MemberPin } from "@/features/locations/components/MemberPin";
+import { MemberPin, PinThreadsLayer } from "@/features/locations/components";
 import { PlaceCircles, PlaceMarkers } from "../components/PlaceLayers";
 import { getCircleId } from "@/lib/db";
-import { GlassButton, GlassIconButton, GlassSurface, GlassTextField } from "@/shared/components";
 import {
+  GlassButton,
+  GlassIconButton,
+  GlassSurface,
+  GlassTextField,
+  useKeyboardOverlap,
+} from "@/shared/components";
+import {
+  BUTTON_ACCENT_PURPLE,
+  BUTTON_INK_DARK,
+  elevatedButtonStyle,
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_PURPLE,
@@ -189,7 +199,7 @@ function SecondaryPillButton(props: {
         <ActivityIndicator size="small" color={GLASS_INK} style={styles.secondaryPillIcon} />
       ) : (
         props.icon && (
-          <Ionicons name={props.icon} size={18} color={GLASS_INK} style={styles.secondaryPillIcon} />
+          <Ionicons name={props.icon} size={18} color={BUTTON_ACCENT_PURPLE} style={styles.secondaryPillIcon} />
         )
       )}
       <Text style={styles.secondaryPillText}>{props.label}</Text>
@@ -343,7 +353,7 @@ function StepSlideTransition(props: {
 export default function PlacesScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
 
   const { members } = useLocationStore();
   const currentUserId = useAuthStore((s) => s.userId);
@@ -379,7 +389,8 @@ export default function PlacesScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const [myCoords, setMyCoords] = useState<Coords | null>(null);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const containerRef = useRef<React.ComponentRef<typeof View>>(null);
+  const keyboardHeight = useKeyboardOverlap(containerRef);
 
   // Each wizard state gets a panel height that fits its content: Step 3
   // (three size cards) and Step 2 with the custom-name field are taller;
@@ -389,7 +400,7 @@ export default function PlacesScreen() {
   const step3PanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.6, 460), 580));
   const step2CustomPanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.56, 440), 560));
   const step2PresetPanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.4, 320), 400));
-  const panelHeight =
+  const rawPanelHeight =
     mode === "wizard" && wizardStep === 3
       ? step3PanelHeight
       : mode === "wizard" && wizardStep === 2
@@ -397,6 +408,11 @@ export default function PlacesScreen() {
           ? step2CustomPanelHeight
           : step2PresetPanelHeight
         : basePanelHeight;
+  const maxPanelHeightWithKeyboard =
+    keyboardHeight > 0
+      ? Math.max(240, windowHeight - keyboardHeight - insets.top - 72)
+      : rawPanelHeight;
+  const panelHeight = Math.min(rawPanelHeight, maxPanelHeightWithKeyboard);
 
   // Keep panel buttons clear of the gesture bar / home indicator with a
   // guaranteed empty strip: some Android devices report a ~0 inset for the
@@ -431,6 +447,13 @@ export default function PlacesScreen() {
   }, [panelHeight, panelBottom, reduceMotionPanel, panelHeightAnim, panelBottomAnim]);
 
   const cameraRef = useRef<React.ComponentRef<typeof Camera>>(null);
+  const mapRef = useRef<MapRef | null>(null);
+  const [mapReady, setMapReady] = useState(false);
+  const [selectedMemberFocus, setSelectedMemberFocus] = useState<{
+    userId: string;
+    seq: number;
+  } | null>(null);
+  const selectedMemberId = selectedMemberFocus?.userId ?? null;
   const [initialSnapshot, setInitialSnapshot] = useState<string>("");
   const didInitialFlyRef = useRef(false);
 
@@ -445,7 +468,60 @@ export default function PlacesScreen() {
   }, [mode, wizardStep]);
 
   const membersArray = Object.values(members).filter(Boolean);
-  const renderableMembers = membersArray.filter((m: any) => isValidCoords(m));
+  const renderableMembers = useMemo(
+    () => Object.values(members).filter((m: any) => m && isValidCoords(m)),
+    [members]
+  );
+
+  const {
+    pinOffsets,
+    threadedUserIds,
+    threadGeoJson,
+    onRegionIsChanging: onThreadsRegionIsChanging,
+    onRegionDidChange: onThreadsRegionDidChange,
+  } = usePinThreadsLayout({
+    mapRef,
+    mapReady,
+    members: renderableMembers,
+    selectedMemberId,
+    windowWidth,
+    topMargin: insets.top + 68,
+    enabled: mode !== "wizard",
+  });
+
+  const renderableMembersRef = useRef(renderableMembers);
+  useEffect(() => {
+    renderableMembersRef.current = renderableMembers;
+  }, [renderableMembers]);
+
+  const handleSelectMember = useCallback((userId: string) => {
+    setSelectedMemberFocus((prev) => ({ userId, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
+  useEffect(() => {
+    if (!selectedMemberFocus) return;
+    const target = renderableMembersRef.current.find(
+      (m: any) => m.userId === selectedMemberFocus.userId,
+    );
+    if (!target) return;
+    let cancelled = false;
+    void (async () => {
+      const currentZoom = await mapRef.current?.getZoom().catch(() => null);
+      if (cancelled) return;
+      const targetZoom =
+        currentZoom != null && Number.isFinite(currentZoom)
+          ? Math.max(currentZoom, 15)
+          : 15;
+      cameraRef.current?.flyTo({
+        center: [target.lng, target.lat],
+        zoom: targetZoom,
+        duration: 550,
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedMemberFocus]);
 
   const selectedPlace = places.find((p) => p.id === selectedPlaceId) ?? null;
   const editingPlace = editingPlaceId ? places.find((p) => p.id === editingPlaceId) ?? null : null;
@@ -530,18 +606,6 @@ export default function PlacesScreen() {
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [myCoords, members, places, currentUserId]);
-
-  // Keyboard lifts the wizard panel so the name field stays visible.
-  useEffect(() => {
-    const show = Keyboard.addListener("keyboardDidShow", (e) =>
-      setKeyboardHeight(e.endCoordinates.height)
-    );
-    const hide = Keyboard.addListener("keyboardDidHide", () => setKeyboardHeight(0));
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
 
   // ---- Addresses ---------------------------------------------------------
   const { address: detailAddress, loading: detailAddressLoading } = useReverseGeocode(
@@ -893,10 +957,15 @@ export default function PlacesScreen() {
       <AnimatedDraftCircle lat={draftCoords.lat} lng={draftCoords.lng} targetRadius={draftRadius} />
     ) : null;
 
+  const orderedMembers = [
+    ...renderableMembers.filter((m: any) => m.userId !== selectedMemberId),
+    ...renderableMembers.filter((m: any) => m.userId === selectedMemberId),
+  ];
+
   const memberMarkers =
     mode === "wizard"
       ? null
-      : renderableMembers.map((member: any) => (
+      : orderedMembers.map((member: any) => (
           <MemberPin
             key={member.userId}
             userId={member.userId}
@@ -904,9 +973,14 @@ export default function PlacesScreen() {
             lng={member.lng}
             initials={(member.displayName ?? member.userId ?? "?").charAt(0).toUpperCase()}
             displayName={member.displayName ?? ""}
+            avatarUrl={member.avatarUrl ?? null}
             batteryLevel={member.batteryLevel ?? null}
             isCharging={member.isCharging ?? false}
             lastSeenAt={member.lastSeenAt ?? ""}
+            isSelected={selectedMemberId === member.userId}
+            isThreaded={threadedUserIds.has(member.userId)}
+            offsetDp={pinOffsets[member.userId]}
+            onPress={() => handleSelectMember(member.userId)}
           />
         ));
 
@@ -1368,15 +1442,19 @@ export default function PlacesScreen() {
   };
 
   return (
-    <View style={styles.container}>
+    <View ref={containerRef} style={styles.container}>
       <StatusBar style="dark" />
 
       <Map
+        ref={mapRef}
         style={styles.mapFill}
         mapStyle={APP_CONFIG.mapStyleUrl}
         logo={false}
+        compass={false}
         attribution
+        onDidFinishLoadingMap={() => setMapReady(true)}
         onRegionIsChanging={(event) => {
+          onThreadsRegionIsChanging(event.nativeEvent.zoom);
           if (mode !== "wizard" || wizardStep !== 1) return;
           const [lng, lat] = event.nativeEvent.center;
           if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
@@ -1385,6 +1463,9 @@ export default function PlacesScreen() {
             return { lat, lng };
           });
         }}
+        onRegionDidChange={(event) => {
+          onThreadsRegionDidChange(event.nativeEvent.zoom);
+        }}
       >
         <Camera ref={cameraRef} initialViewState={{ center: defaultCenter, zoom: 14 }} />
         <PlaceCircles
@@ -1392,6 +1473,14 @@ export default function PlacesScreen() {
           selectedPlaceId={selectedPlaceMapId}
         />
         {draftCircle}
+        {mode !== "wizard" && (
+          <PinThreadsLayer
+            idPrefix="places"
+            lines={threadGeoJson.lines}
+            dots={threadGeoJson.dots}
+            onDotPress={handleSelectMember}
+          />
+        )}
         {memberMarkers}
         {mode === "wizard" ? null : (
           <PlaceMarkers
@@ -1635,18 +1724,18 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   secondaryPill: {
-    height: 54,
+    height: 52,
     borderRadius: 999,
-    backgroundColor: "#EDEDF2",
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 16,
+    ...elevatedButtonStyle("secondary"),
   },
   secondaryPillText: {
     fontSize: 15,
     fontWeight: "600",
-    color: GLASS_INK,
+    color: BUTTON_INK_DARK,
   },
   secondaryPillDisabled: {
     opacity: 0.55,

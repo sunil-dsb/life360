@@ -80,6 +80,12 @@
           "barcodeScannerEnabled": true
         }
       ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow SafeCordon to choose a profile photo from your library."
+        }
+      ],
       "@react-native-google-signin/google-signin"
     ]
   }

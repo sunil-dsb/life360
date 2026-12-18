@@ -1,6 +1,7 @@
 export interface MemberLocation {
   userId: string;
   displayName: string;
+  avatarUrl?: string | null;
   lat: number;
   lng: number;
   batteryLevel: number | null;

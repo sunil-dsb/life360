@@ -25,6 +25,8 @@ type GlassSurfaceProps = ViewProps & {
    * hidden behind the blur. A translucent value still lets the blur through.
    */
   washColor?: string;
+  /** Optional style (e.g. gradient + bevel) drawn above the blur layer. */
+  washStyle?: ViewProps["style"];
 };
 
 export function GlassSurface({
@@ -34,6 +36,7 @@ export function GlassSurface({
   tint = "default",
   blurTargetRef,
   washColor,
+  washStyle,
   ...props
 }: GlassSurfaceProps) {
   const contextTarget = useGlassBlurTarget();
@@ -43,6 +46,7 @@ export function GlassSurface({
   const wash = washColor
     ? { backgroundColor: washColor }
     : null;
+  const hasOverlay = Boolean(wash || washStyle);
 
   // No BlurTargetView above this surface (e.g. circle-settings screen).
   // Render the wash directly instead of letting expo-blur fall back to
@@ -50,7 +54,7 @@ export function GlassSurface({
   if (!target) {
     return (
       <View style={surfaceStyle} {...props}>
-        {wash ? <View style={[StyleSheet.absoluteFill, wash]} /> : null}
+        {hasOverlay ? <View style={[StyleSheet.absoluteFill, wash, washStyle]} /> : null}
         {children}
       </View>
     );
@@ -65,8 +69,8 @@ export function GlassSurface({
       style={surfaceStyle}
       {...props}
     >
-      {wash ? (
-        <View style={[StyleSheet.absoluteFill, wash]} />
+      {hasOverlay ? (
+        <View style={[StyleSheet.absoluteFill, wash, washStyle]} />
       ) : null}
       {children}
     </BlurView>

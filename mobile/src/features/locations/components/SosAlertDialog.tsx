@@ -14,11 +14,13 @@ import React, { useEffect, useMemo, useState } from "react";
 
 import { useGlassBlurTarget } from "@/shared/components/GlassBlurTarget";
 import {
+  BUTTON_INK_ROSE,
+  BUTTON_RADIUS,
+  elevatedButtonStyle,
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_RED,
   GLASS_RADIUS_LG,
-  GLASS_RADIUS_MD,
   GLASS_CARD_WASH,
   glassShadow,
 } from "@/shared/theme/glass";
@@ -324,29 +326,26 @@ const styles = StyleSheet.create({
   button: {
     flex: 1,
     paddingVertical: 14,
-    borderRadius: GLASS_RADIUS_MD,
+    borderRadius: BUTTON_RADIUS,
     alignItems: "center",
     justifyContent: "center",
     minHeight: 48,
   },
   primaryButton: {
-    backgroundColor: GLASS_RED,
-    ...glassShadow(6),
+    ...elevatedButtonStyle("danger", "compact"),
   },
   primaryText: {
     fontSize: 15,
-    fontWeight: "700",
+    fontWeight: "600",
     color: "#FFFFFF",
   },
   secondaryButton: {
-    backgroundColor: "rgba(239, 68, 68, 0.10)",
-    borderWidth: 1,
-    borderColor: "rgba(239, 68, 68, 0.30)",
+    ...elevatedButtonStyle("rose", "compact"),
   },
   secondaryText: {
     fontSize: 15,
-    fontWeight: "700",
-    color: GLASS_RED,
+    fontWeight: "600",
+    color: BUTTON_INK_ROSE,
   },
 });
 

@@ -4,6 +4,7 @@ export { ActivitySheet } from "./ActivitySheet";
 export { SosSheet } from "./SosSheet";
 export { SosAlertDialog } from "./SosAlertDialog";
 export { MemberPin } from "./MemberPin";
+export { PinThreadsLayer } from "./PinThreadsLayer";
 export { MemberClusterPin } from "./MemberClusterPin";
 export { ClusterMembersSheet } from "./ClusterMembersSheet";
 export { MemberCallout } from "./MemberCallout";

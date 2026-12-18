@@ -4,7 +4,6 @@ export {
   signInWithGoogle,
   signOutUser,
   updateDisplayName,
-  syncPushToken,
   createCircle,
   joinCircle,
 } from "./services/auth";

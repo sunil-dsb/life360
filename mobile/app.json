@@ -28,7 +28,8 @@
         "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "WAKE_LOCK"
       ],
-      "package": "com.safecordon.app"
+      "package": "com.safecordon.app",
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "favicon": "./assets/favicon.png"

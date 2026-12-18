@@ -90,7 +90,12 @@ export const MAP_STYLE_HYBRID = buildRasterStyle([
   },
 ]);
 
-export type MapStyleId = "streets" | "osm-standard" | "hybrid" | "fiord";
+export type MapStyleId =
+  | "streets"
+  | "streets-3d"
+  | "osm-standard"
+  | "hybrid"
+  | "fiord";
 
 export type MapStyleGroup = "streets" | "dark" | "satellite";
 
@@ -116,6 +121,13 @@ export const MAP_STYLES: readonly MapStyleOption[] = [
     group: "streets",
     label: "Streets",
     icon: "map-outline",
+    style: MAP_STYLE_STREETS,
+  },
+  {
+    id: "streets-3d",
+    group: "streets",
+    label: "3D",
+    icon: "cube-outline",
     style: MAP_STYLE_STREETS,
     // OpenFreeMap liberty includes a "building-3d" fill-extrusion layer from
     // zoom 14; tilting the camera reveals the extruded buildings.

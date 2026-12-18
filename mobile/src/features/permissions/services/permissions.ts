@@ -1,6 +1,10 @@
 import * as Battery from "expo-battery";
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
+import {
+  ensurePushNotificationChannels,
+  syncDevicePushToken,
+} from "@/features/notifications/services/pushTokens";
 import * as IntentLauncher from "expo-intent-launcher";
 import { Linking, Platform } from "react-native";
 
@@ -101,9 +105,12 @@ export async function getNotificationStatus() {
 
 export async function requestNotifications() {
   await ensureNotificationChannel();
-  return Notifications.requestPermissionsAsync({
+  await ensurePushNotificationChannels();
+  const result = await Notifications.requestPermissionsAsync({
     ios: { allowAlert: true, allowBadge: true, allowSound: true },
   });
+  if (result.granted) void syncDevicePushToken();
+  return result;
 }
 
 /**

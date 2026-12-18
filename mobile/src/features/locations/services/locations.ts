@@ -1,4 +1,4 @@
-import { requireUserId, supabase, throwIfError } from "@/lib/supabase";
+import { getCurrentUserId, requireUserId, supabase, throwIfError } from "@/lib/supabase";
 import { haversineMeters, iconForKind, placeKindFromName } from "@/features/locations/utils/geo";
 import type { HistoryPoint, LiveLocationRow, LocationPoint, MemberPresence, Place } from "../types";
 
@@ -29,44 +29,39 @@ function toHistoryPoint(row: any): HistoryPoint {
   };
 }
 
+/**
+ * Atomic, idempotent location ingest (Supabase migration 0007).
+ * The RPC writes history, advances the live pin only when the batch is newer,
+ * and returns duplicate counts so retries are safe.
+ */
 export async function sendLocationsBatch(points: LocationPoint[]) {
-  const userId = await requireUserId();
+  await requireUserId();
   if (!points || points.length === 0) return { pointsInserted: 0 };
 
   const ordered = [...points].sort(
     (a, b) => new Date(a.recordedAt ?? 0).getTime() - new Date(b.recordedAt ?? 0).getTime()
   );
-  const latest = ordered[ordered.length - 1];
 
-  const livePayload: LiveLocationRow = {
-    user_id: userId,
-    lat: latest.lat,
-    lng: latest.lng,
-    battery_level: latest.batteryLevel ?? null,
-    is_charging: latest.isCharging ?? false,
-    accuracy_meters: latest.accuracy ?? null,
-    speed_mps: latest.speed ?? null,
-    recorded_at: latest.recordedAt ?? new Date().toISOString(),
-    updated_at: new Date().toISOString(),
+  const { data, error } = await supabase.rpc("ingest_location_batch", {
+    p_points: ordered,
+  });
+  if (error) {
+    const err = new Error(error.message) as Error & { code?: string; details?: string };
+    err.code = (error as any).code;
+    err.details = (error as any).details;
+    throw err;
+  }
+
+  const result = (data ?? {}) as {
+    accepted?: number;
+    inserted?: number;
+    duplicates?: number;
   };
-
-  const { error: liveError } = await supabase
-    .from("live_locations")
-    .upsert(livePayload, { onConflict: "user_id" });
-  throwIfError(liveError);
-
-  const historyRows = ordered.map((p) => ({
-    user_id: userId,
-    lat: p.lat,
-    lng: p.lng,
-    battery_level: p.batteryLevel ?? null,
-    recorded_at: p.recordedAt ?? new Date().toISOString(),
-  }));
-
-  const { error: historyError } = await supabase.from("location_history").insert(historyRows);
-  throwIfError(historyError);
-
-  return { pointsInserted: ordered.length };
+  return {
+    pointsInserted: result.inserted ?? ordered.length,
+    pointsAccepted: result.accepted ?? ordered.length,
+    duplicates: result.duplicates ?? 0,
+  };
 }
 
 // PostgREST caps a single response (1000 rows by default), while a full day of
@@ -220,9 +215,65 @@ function computePresence(args: {
   };
 }
 
+type TrackingRow = {
+  user_id: string;
+  updated_at: string | null;
+  last_health_at: string | null;
+  sampling_mode: "moving" | "stationary" | null;
+  tracking_status: "live" | "stale" | "stopped_updating" | "offline";
+  tracking_reason: "sharing_paused" | "permission_denied" | "service_stopped" | "no_recent_location" | null;
+};
+
+async function fetchTrackingStatus(
+  circleId: string | null | undefined,
+  userIds: string[]
+): Promise<Map<string, TrackingRow>> {
+  if (!circleId) return new Map();
+  try {
+    const { data, error } = await supabase.rpc("get_circle_member_status", {
+      p_circle_id: circleId,
+    });
+    if (error) {
+      // Migration 0008 may not be applied yet; presence still works with the
+      // client-side stale calculation until it is.
+      console.warn("Member tracking status unavailable:", error.message);
+      return new Map();
+    }
+    const allowed = new Set(userIds);
+    return new Map(
+      ((data ?? []) as TrackingRow[])
+        .filter((row) => allowed.has(row.user_id))
+        .map((row) => [row.user_id, row])
+    );
+  } catch (e) {
+    console.warn("Member tracking status unavailable:", e instanceof Error ? e.message : e);
+    return new Map();
+  }
+}
+
+async function findSharedCircleId(userId: string): Promise<string | null> {
+  const me = await getCurrentUserId();
+  if (!me) return null;
+  const { data: mine } = await supabase
+    .from("circle_members")
+    .select("circle_id")
+    .eq("user_id", me);
+  const myCircleIds = (mine ?? []).map((row: any) => row.circle_id as string);
+  if (myCircleIds.length === 0) return null;
+  const { data: target } = await supabase
+    .from("circle_members")
+    .select("circle_id")
+    .eq("user_id", userId)
+    .in("circle_id", myCircleIds)
+    .limit(1)
+    .maybeSingle();
+  return (target as any)?.circle_id ?? null;
+}
+
 async function buildPresences(userIds: string[], circleId?: string | null): Promise<MemberPresence[]> {
   if (userIds.length === 0) return [];
 
+  const trackingByUser = await fetchTrackingStatus(circleId, userIds);
   const since48 = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
 
   let placeCircleIds: string[] = [];
@@ -259,19 +310,35 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
   }
   const places = (placeRows ?? []) as DbPlace[];
 
-  return userIds.map((userId) =>
-    computePresence({
+  return userIds.map((userId) => {
+    const presence = computePresence({
       userId,
       live: liveByUserId.get(userId) ?? null,
       history: historyByUserId.get(userId) ?? [],
       places,
-    })
-  );
+    });
+    const tracking = trackingByUser.get(userId);
+    if (!tracking) return presence;
+
+    const trackingStopped =
+      tracking.tracking_status === "stopped_updating" ||
+      tracking.tracking_status === "offline";
+    return {
+      ...presence,
+      trackingStatus: tracking.tracking_status,
+      trackingReason: tracking.tracking_reason,
+      lastHealthAt: tracking.last_health_at,
+      samplingMode: tracking.sampling_mode,
+      lastSeenAt: tracking.updated_at ?? presence.lastSeenAt,
+      isStale: presence.isStale || trackingStopped,
+    };
+  });
 }
 
 export async function getUserPresence(userId: string, hours = 48): Promise<MemberPresence> {
   void hours;
-  const [presence] = await buildPresences([userId]);
+  const circleId = await findSharedCircleId(userId).catch(() => null);
+  const [presence] = await buildPresences([userId], circleId);
   return presence;
 }
 
@@ -287,48 +354,14 @@ export async function getCirclePresence(circleId: string, hours = 48): Promise<M
 }
 
 export async function sendSOS(circleId: string, lat: number, lng: number) {
-  const userId = await requireUserId();
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("display_name")
-    .eq("id", userId)
-    .maybeSingle();
-
-  const channel = supabase.channel(`circle:${circleId}`);
-  const subscribed = await new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => resolve(false), 3000);
-    channel.subscribe((status) => {
-      if (status === "SUBSCRIBED") {
-        clearTimeout(timer);
-        resolve(true);
-      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-        clearTimeout(timer);
-        resolve(false);
-      }
-    });
+  await requireUserId();
+  // Server-side RPC validates circle membership and broadcasts on the private
+  // circle SOS channel (migration 0009); clients cannot spoof broadcasts.
+  const { error } = await supabase.rpc("send_sos", {
+    p_circle_id: circleId,
+    p_lat: lat,
+    p_lng: lng,
   });
-
-  if (!subscribed) {
-    await supabase.removeChannel(channel).catch(() => undefined);
-    throw new Error("SOS realtime unavailable. Try again.");
-  }
-
-  const result = await channel.send({
-    type: "broadcast",
-    event: "sos",
-    payload: {
-      userId,
-      displayName: (profile as any)?.display_name ?? null,
-      circleId,
-      lat,
-      lng,
-    },
-  });
-  await supabase.removeChannel(channel).catch(() => undefined);
-
-  if (result !== "ok") {
-    throw new Error("SOS failed to send. Please try again.");
-  }
-
+  throwIfError(error);
   return { status: "ok" as const };
 }

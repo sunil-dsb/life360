@@ -1,4 +1,7 @@
-import { syncPushToken } from "@/features/auth/services/auth";
+import {
+  syncDevicePushToken,
+  unregisterDevicePushToken,
+} from "@/features/notifications/services/pushTokens";
 import { getCircle } from "@/features/circles/services/circles";
 import type { CircleDto, CircleMemberDto } from "@/features/circles/services/circles";
 import { createPlace, deletePlace } from "@/features/places/services/places";
@@ -7,4 +10,12 @@ import { sendLocationsBatch, sendSOS } from "@/features/locations/services/locat
 export type CircleMember = CircleMemberDto;
 export type CircleResponse = CircleDto;
 
-export { syncPushToken, sendLocationsBatch, sendSOS, getCircle, createPlace, deletePlace };
+export {
+  syncDevicePushToken,
+  unregisterDevicePushToken,
+  sendLocationsBatch,
+  sendSOS,
+  getCircle,
+  createPlace,
+  deletePlace,
+};

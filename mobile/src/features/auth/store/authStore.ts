@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 import { getCircleId } from "@/lib/db";
-import { supabase } from "@/lib/supabase";
+import { supabase, syncRealtimeAuth } from "@/lib/supabase";
 import {
   isDeviceLoginSyncInProgress,
   syncCurrentDevice,
@@ -146,6 +146,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       authSubscriptionStarted = true;
       supabase.auth.onAuthStateChange(async (_event, session) => {
         const userId = session?.user.id ?? null;
+        // Use the token from the callback directly: calling getSession() or
+        // other Supabase auth methods inside onAuthStateChange can deadlock.
+        if (session?.access_token) void supabase.realtime.setAuth(session.access_token);
         if (!userId) {
           set({
             userId: null,
@@ -195,6 +198,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return;
       }
 
+      void syncRealtimeAuth();
       if (!isDeviceLoginSyncInProgress()) {
         const dev = await syncCurrentDevice({ isLogin: false });
         if (dev.revoked) {

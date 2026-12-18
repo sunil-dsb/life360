@@ -1,6 +1,6 @@
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 
-import { getCurrentUserId, requireUserId, supabase } from "@/lib/supabase";
+import { requireUserId, supabase } from "@/lib/supabase";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import type { ProfileDto, UpdateProfileInput } from "../types";
 
@@ -217,14 +217,4 @@ export async function uploadProfileAvatar(localUri: string): Promise<ProfileDto>
     .catch(() => undefined);
 
   return updated;
-}
-
-/** Best-effort server sync for `profiles.sharing_enabled` when user toggles sharing pause. */
-export async function syncServerSharingEnabled(enabled: boolean): Promise<void> {
-  const userId = await getCurrentUserId();
-  if (!userId) return;
-  await supabase
-    .from("profiles")
-    .update({ sharing_enabled: enabled, updated_at: new Date().toISOString() })
-    .eq("id", userId);
 }

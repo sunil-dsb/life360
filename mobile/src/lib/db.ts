@@ -1,62 +1,305 @@
 import * as SQLite from "expo-sqlite";
 
 const DB_NAME = "safecordon_v1.db";
+const MAX_OFFLINE_QUEUE = 200;
 
 let db: SQLite.SQLiteDatabase | null = null;
+let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
-export async function getDatabase() {
-  if (!db) {
-    db = await SQLite.openDatabaseAsync(DB_NAME);
-    await db.execAsync(`
-      CREATE TABLE IF NOT EXISTS local_identity (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS offline_queue (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id TEXT NOT NULL,
-        points TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS geocode_cache (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-    `);
-  }
-  return db;
+export interface QueuedOfflinePoint {
+  id: number;
+  point_id: string;
+  user_id: string;
+  payload: string;
+  recorded_at: number;
+  created_at: number;
+  attempts: number;
+  next_attempt_at: number;
+  last_error: string | null;
 }
 
-export async function enqueueOfflinePoints(userId: string, points: string) {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT INTO offline_queue (user_id, points, created_at) VALUES (?, ?, ?)",
-    [userId, points, Date.now()]
+const OFFLINE_QUEUE_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS offline_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    point_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
   );
-}
+  CREATE INDEX IF NOT EXISTS offline_queue_due_idx
+    ON offline_queue (user_id, next_attempt_at, recorded_at);
+`;
 
-export async function getOfflineQueue() {
-  const database = await getDatabase();
-  return database.getAllAsync<{
-    id: number;
+async function copyLegacyQueueRows(database: SQLite.SQLiteDatabase) {
+  const legacy = await database.getAllAsync<{
     user_id: string;
     points: string;
     created_at: number;
-  }>("SELECT * FROM offline_queue ORDER BY created_at ASC");
-}
-
-export async function removeOfflineQueueItem(id: number) {
-  const database = await getDatabase();
-  await database.runAsync("DELETE FROM offline_queue WHERE id = ?", [id]);
-}
-
-export async function getOfflineQueueCount(): Promise<number> {
-  const database = await getDatabase();
-  const result = await database.getAllAsync<{ count: number }>(
-    "SELECT COUNT(*) as count FROM offline_queue"
+  }>(
+    "SELECT user_id, points, created_at FROM offline_queue_legacy ORDER BY created_at ASC"
   );
+  const now = Date.now();
+  for (const row of legacy) {
+    let points: any[] = [];
+    try {
+      points = JSON.parse(row.points);
+    } catch {
+      points = [];
+    }
+    if (!Array.isArray(points)) continue;
+    for (const point of points) {
+      if (!point || typeof point.lat !== "number" || typeof point.lng !== "number") continue;
+      const pointId = typeof point.pointId === "string" ? point.pointId : generateUuidV4();
+      const rawMs = point.recordedAt ? Date.parse(point.recordedAt) : row.created_at;
+      // Clamp future clock skew so the server's recordedAt window can't turn
+      // a migrated point into a permanent validation failure.
+      const recordedMs = !Number.isFinite(rawMs)
+        ? row.created_at
+        : Math.min(rawMs, now + 60_000);
+      await database.runAsync(
+        `INSERT OR IGNORE INTO offline_queue
+          (point_id, user_id, payload, recorded_at, created_at, attempts, next_attempt_at)
+         VALUES (?, ?, ?, ?, ?, 0, 0)`,
+        [
+          pointId,
+          row.user_id,
+          JSON.stringify({ ...point, pointId }),
+          recordedMs,
+          row.created_at,
+        ]
+      );
+    }
+  }
+}
+
+async function migrateLegacyQueue(database: SQLite.SQLiteDatabase) {
+  const tables = await database.getAllAsync<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('offline_queue', 'offline_queue_legacy')"
+  );
+  const tableNames = new Set(tables.map((t) => t.name));
+
+  if (!tableNames.has("offline_queue")) {
+    await database.execAsync(OFFLINE_QUEUE_SCHEMA);
+    if (tableNames.has("offline_queue_legacy")) {
+      await database.withTransactionAsync(async () => {
+        await copyLegacyQueueRows(database);
+        await database.execAsync("DROP TABLE offline_queue_legacy");
+      });
+    }
+    return;
+  }
+
+  const columns = await database.getAllAsync<{ name: string }>(
+    "PRAGMA table_info(offline_queue)"
+  );
+  if (columns.some((c) => c.name === "point_id")) {
+    await database.execAsync(OFFLINE_QUEUE_SCHEMA);
+    // Resume a migration interrupted after the rename on an earlier launch.
+    if (tableNames.has("offline_queue_legacy")) {
+      await database.withTransactionAsync(async () => {
+        await copyLegacyQueueRows(database);
+        await database.execAsync("DROP TABLE offline_queue_legacy");
+      });
+    }
+    return;
+  }
+
+  // v1 stored an entire JSON batch in `points`. Convert to one durable row per
+  // point inside one transaction: a kill mid-migration rolls back cleanly and
+  // the next launch retries from the original table.
+  await database.withTransactionAsync(async () => {
+    await database.execAsync("ALTER TABLE offline_queue RENAME TO offline_queue_legacy");
+    await database.execAsync(OFFLINE_QUEUE_SCHEMA);
+    await copyLegacyQueueRows(database);
+    await database.execAsync("DROP TABLE offline_queue_legacy");
+  });
+}
+
+export async function getDatabase() {
+  if (db) return db;
+  if (!dbPromise) {
+    dbPromise = (async () => {
+      const database = await SQLite.openDatabaseAsync(DB_NAME);
+      await database.execAsync(`
+        CREATE TABLE IF NOT EXISTS local_identity (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS geocode_cache (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+      `);
+      await migrateLegacyQueue(database);
+      db = database;
+      return database;
+    })().catch((error) => {
+      dbPromise = null;
+      throw error;
+    });
+  }
+  return dbPromise;
+}
+
+export async function getLocalValue(key: string): Promise<string | null> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    [key]
+  );
+  return result.length > 0 ? result[0].value : null;
+}
+
+export async function setLocalValue(key: string, value: string | null) {
+  const database = await getDatabase();
+  if (value == null) {
+    await database.runAsync("DELETE FROM local_identity WHERE key = ?", [key]);
+    return;
+  }
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    [key, value]
+  );
+}
+
+function pointIdFor(point: Record<string, any>): string {
+  return typeof point.pointId === "string" && point.pointId.length > 0
+    ? point.pointId
+    : generateUuidV4();
+}
+
+/**
+ * Durably append points to the offline queue. Every point gets a stable UUID
+ * so re-enqueuing/flushing is idempotent on the server. The queue is capped per
+ * user; the oldest points are dropped and counted for health reporting.
+ */
+export async function enqueueOfflinePoints(
+  userId: string,
+  points: Record<string, any>[]
+): Promise<{ queued: number; dropped: number }> {
+  const database = await getDatabase();
+  let queued = 0;
+  const now = Date.now();
+
+  for (const raw of points) {
+    if (!raw || typeof raw.lat !== "number" || typeof raw.lng !== "number") continue;
+    const pointId = pointIdFor(raw);
+    const point: Record<string, any> = { ...raw, pointId };
+    const parsed = point.recordedAt ? Date.parse(point.recordedAt) : now;
+    // Clamp future clock skew to now so uploads stay inside the server's
+    // recordedAt validation window.
+    const recordedMs = Number.isFinite(parsed) ? Math.min(parsed, now) : now;
+    const result = await database.runAsync(
+      `INSERT OR IGNORE INTO offline_queue
+        (point_id, user_id, payload, recorded_at, created_at, attempts, next_attempt_at)
+       VALUES (?, ?, ?, ?, ?, 0, 0)`,
+      [pointId, userId, JSON.stringify(point), recordedMs, now]
+    );
+    queued += result.changes ?? 0;
+  }
+
+  const countRows = await database.getAllAsync<{ count: number }>(
+    "SELECT COUNT(*) as count FROM offline_queue WHERE user_id = ?",
+    [userId]
+  );
+  const count = countRows[0]?.count ?? 0;
+  let dropped = 0;
+  if (count > MAX_OFFLINE_QUEUE) {
+    const toDrop = count - MAX_OFFLINE_QUEUE;
+    const oldest = await database.getAllAsync<{ id: number }>(
+      `SELECT id FROM offline_queue WHERE user_id = ?
+       ORDER BY recorded_at ASC, id ASC LIMIT ?`,
+      [userId, toDrop]
+    );
+    for (const row of oldest) {
+      const del = await database.runAsync("DELETE FROM offline_queue WHERE id = ?", [row.id]);
+      dropped += del.changes ?? 0;
+    }
+    if (dropped > 0) await incrementDroppedPoints(dropped);
+  }
+
+  return { queued, dropped };
+}
+
+export async function incrementDroppedPoints(count: number): Promise<void> {
+  if (count <= 0) return;
+  const prev = parseInt((await getLocalValue("droppedPointsCount")) ?? "0", 10) || 0;
+  await setLocalValue("droppedPointsCount", String(prev + count));
+}
+
+export async function getOfflineQueueCount(userId?: string): Promise<number> {
+  const database = await getDatabase();
+  const result = userId
+    ? await database.getAllAsync<{ count: number }>(
+        "SELECT COUNT(*) as count FROM offline_queue WHERE user_id = ?",
+        [userId]
+      )
+    : await database.getAllAsync<{ count: number }>(
+        "SELECT COUNT(*) as count FROM offline_queue"
+      );
   return result[0]?.count ?? 0;
+}
+
+export async function getDueOfflinePoints(
+  userId: string,
+  limit = 100,
+  now = Date.now()
+): Promise<QueuedOfflinePoint[]> {
+  const database = await getDatabase();
+  return database.getAllAsync<QueuedOfflinePoint>(
+    `SELECT * FROM offline_queue
+     WHERE user_id = ? AND next_attempt_at <= ?
+     ORDER BY recorded_at ASC, id ASC LIMIT ?`,
+    [userId, now, limit]
+  );
+}
+
+export async function removeOfflineQueueItems(ids: number[]) {
+  if (ids.length === 0) return;
+  const database = await getDatabase();
+  for (const id of ids) {
+    await database.runAsync("DELETE FROM offline_queue WHERE id = ?", [id]);
+  }
+}
+
+/**
+ * Record a failed upload attempt and schedule the next timestamped retry with
+ * exponential backoff + jitter: 15s, 60s, 4m, 15m (capped).
+ */
+export async function markOfflineAttempt(
+  ids: number[],
+  errorMessage: string
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const database = await getDatabase();
+  let maxDelay = 0;
+  for (const id of ids) {
+    const rows = await database.getAllAsync<{ attempts: number }>(
+      "SELECT attempts FROM offline_queue WHERE id = ?",
+      [id]
+    );
+    const attempts = (rows[0]?.attempts ?? 0) + 1;
+    const base = Math.min(15_000 * Math.pow(4, attempts - 1), 15 * 60 * 1000);
+    const jitter = Math.floor(base * 0.2 * Math.random());
+    const delay = base + jitter;
+    maxDelay = Math.max(maxDelay, delay);
+    await database.runAsync(
+      `UPDATE offline_queue
+       SET attempts = ?, next_attempt_at = ?, last_error = ?
+       WHERE id = ?`,
+      [attempts, Date.now() + delay, errorMessage.slice(0, 300), id]
+    );
+  }
+  return maxDelay;
+}
+
+export async function getDroppedPointsCount(): Promise<number> {
+  return parseInt((await getLocalValue("droppedPointsCount")) ?? "0", 10) || 0;
 }
 
 export async function getCircleId(): Promise<string | null> {
@@ -115,6 +358,46 @@ export async function setLastSentLocation(lat: number, lng: number, sentAt: numb
   await database.runAsync(
     "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
     ["lastSentAt", String(sentAt)]
+  );
+}
+
+/** Last fix accepted into the capture/upload pipeline (regardless of send success). */
+export async function getLastCapturedLocation(): Promise<{
+  lat: number | null;
+  lng: number | null;
+  capturedAt: number | null;
+} | null> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ key: string; value: string }>(
+    "SELECT key, value FROM local_identity WHERE key IN (?, ?, ?)",
+    ["lastCapturedLat", "lastCapturedLng", "lastCapturedAt"]
+  );
+  const byKey: Record<string, string> = {};
+  for (const row of result) byKey[row.key] = row.value;
+  if (!byKey["lastCapturedLat"] || !byKey["lastCapturedLng"]) return null;
+  const lat = parseFloat(byKey["lastCapturedLat"]);
+  const lng = parseFloat(byKey["lastCapturedLng"]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return {
+    lat,
+    lng,
+    capturedAt: byKey["lastCapturedAt"] ? parseInt(byKey["lastCapturedAt"], 10) : null,
+  };
+}
+
+export async function setLastCapturedLocation(lat: number, lng: number, capturedAt: number) {
+  const database = await getDatabase();
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["lastCapturedLat", String(lat)]
+  );
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["lastCapturedLng", String(lng)]
+  );
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["lastCapturedAt", String(capturedAt)]
   );
 }
 
@@ -252,9 +535,14 @@ export async function setBatteryPrompted() {
 
 export async function clearLastSentLocation() {
   const database = await getDatabase();
+  // Session-scoped pipeline state must not leak across accounts or app data.
   await database.runAsync(
-    "DELETE FROM local_identity WHERE key IN (?, ?, ?)",
-    ["lastSentLat", "lastSentLng", "lastSentAt"]
+    `DELETE FROM local_identity WHERE key IN
+      ('lastSentLat', 'lastSentLng', 'lastSentAt',
+       'lastCapturedLat', 'lastCapturedLng', 'lastCapturedAt',
+       'samplingState', 'appliedSamplingMode',
+       'droppedPointsCount', 'pendingDeviceHealth',
+       'lastPushToken', 'lastPushProvider')`
   );
 }
 

@@ -30,6 +30,35 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
   const duration = presence?.durationMinutes ?? 0;
   const since = presence?.since ?? member.lastSeenAt;
   const status = presence?.status ?? member.status;
+  const trackingStatus = presence?.trackingStatus ?? member.trackingStatus;
+  const trackingReason = presence?.trackingReason ?? member.trackingReason;
+
+  if (trackingStatus === "stopped_updating") {
+    return {
+      iconBg: "#9CA3AF",
+      iconName: "pause-circle-outline",
+      label:
+        trackingReason === "sharing_paused"
+          ? "Sharing paused"
+          : trackingReason === "permission_denied"
+            ? "Permission off"
+            : "Stopped updating",
+      value: since ? `Last seen ${sinceLabel(since)}` : "No recent location",
+      sub: batterySub(member),
+      live: false,
+    };
+  }
+
+  if (trackingStatus === "offline") {
+    return {
+      iconBg: "#9CA3AF",
+      iconName: "wifi-outline",
+      label: "Offline",
+      value: since ? `Last seen ${sinceLabel(since)}` : "Last seen",
+      sub: batterySub(member),
+      live: false,
+    };
+  }
 
   if (place) {
     const kind = place.kind ?? placeKindFromName(place.name ?? "");

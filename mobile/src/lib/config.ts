@@ -17,8 +17,18 @@ export const APP_CONFIG = {
   inviteBaseUrl: INVITE_BASE_URL,
   googleAuthWebClientId: process.env.EXPO_PUBLIC_GOOGLE_AUTH_WEB_CLIENT_ID || "",
   maxOfflineQueueSize: 200,
-  backgroundLocationDistanceInterval: 0, // meters , time-based, live feel
-  backgroundLocationTimeInterval: 3000, // ms , 3s sampling
+  // Background cadence is deliberately battery-friendly: 30s while moving,
+  // 60s while stationary (see adaptiveSampling profiles). The foreground map
+  // watcher still samples every 3s for a live feel.
+  backgroundLocationDistanceInterval: 0, // meters , time-based
+  backgroundLocationTimeInterval: 30000, // ms , 30s moving/default sampling
+  backgroundLocationStationaryTimeInterval: 60000, // ms , 60s stationary sampling
+  // Time-only (0m) so a still phone still emits the 60s fix needed for health
+  // heartbeats and reliable offline detection.
+  backgroundLocationStationaryDistanceInterval: 0, // meters
+  backgroundUploadHeartbeatMs: 3 * 60 * 1000, // stationary upload heartbeat
+  offlineRetryBaseDelayMs: 15000,
+  offlineRetryMaxDelayMs: 15 * 60 * 1000,
   geofenceCooldownMinutes: 2,
   defaultPlaceRadiusMeters: 150,
   fetchTimeoutMs: 8000,

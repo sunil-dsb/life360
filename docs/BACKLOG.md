@@ -4,16 +4,18 @@ Last updated: 2026-12-16
 
 Everything not yet built, grouped by phase. Check items off as they ship.
 
-## Phase A , Push notifications (FCM) [next build phase]
+## Phase A , Push notifications (FCM) [code built, deploy + rebuild pending]
 
-- [ ] Firebase project (reuse existing Google Cloud project); add `google-services.json` to the app via prebuild config (not a secret)
-- [ ] Switch push-token registration from Expo token (skipped, needs EAS `projectId`) to FCM device token (`getDevicePushTokenAsync`, type `android`); store in existing `push_tokens` table
-- [ ] Supabase Edge Function to send FCM HTTP v1 messages, authenticated with a service-account key kept only as a Supabase secret
-- [ ] Wire delivery to existing triggers:
-  - `place_events` rows with `notified_at is null` (geofence engine already writes these) → arrival/left alerts to circle members
-  - SOS → immediate high-priority FCM to all circle members (replace foreground-only Realtime broadcast)
-- [ ] Notification channels: high-importance channel for SOS/arrivals; foreground display handler in app
-- [ ] iOS later: APNs `.p8` key in Firebase (Android-first for now)
+- [x] Firebase project (reuse existing Google Cloud project); `google-services.json` added and wired via `expo.android.googleServicesFile`
+- [x] Switch push-token registration from Expo token to FCM device token (`getDevicePushTokenAsync`, type `android`); store in `push_tokens.token` (renamed from `expo_push_token` in migration 0011)
+- [x] Supabase Edge Function (`send-push`) to send FCM HTTP v1 messages, authenticated with a service-account key kept only as a Supabase secret
+- [x] Wire delivery via migration 0011:
+  - `place_events` rows → arrival/left alerts to circle members
+  - `sos_events` (new persisted table) → immediate high-priority FCM to all circle members, with cron retry and per-token delivery ledger
+- [x] Android notification channels (`sos`, `places`, `default`), foreground display handler, cold-start notification tap deep link
+- [ ] Deploy: run migration 0011, deploy `send-push --no-verify-jwt`, set `FCM_SERVICE_ACCOUNT` + `PUSH_WEBHOOK_SECRET`, configure `private.push_delivery_config` (see `docs/FCM_PUSH_SETUP.md`)
+- [ ] Rebuild Android (`npx expo prebuild --clean` then `npx expo run:android`) for the Firebase native config
+- [ ] iOS later: FCM/APNs setup (Android-first for now)
 
 ## Phase B , Runtime testing [not started]
 
@@ -40,7 +42,7 @@ Everything not yet built, grouped by phase. Check items off as they ship.
 ## Phase D , Deferred product items (decided later, not blockers for testing)
 
 - [ ] Delete account + export my data (in-app) , deferred; may be forced by Play at submission
-- [ ] Battery tuning: background GPS samples every 3s even when stationary (only sending is deduped). Consider adaptive sampling (distance-based when still)
+- [x] Battery tuning: background cadence is 30s moving / 60s stationary with adaptive switching (built; needs on-device battery validation)
 - [ ] iOS build (needs iOS Google Sign-In URL scheme + APNs)
 - [ ] Minors 13–17 with parent-confirmed flow (adult/parent-controlled only for now)
 - [ ] Monetization (ads/subscriptions) , free for now by decision
@@ -79,3 +81,10 @@ Run in Dashboard → SQL Editor, in order, then verify with the queries in each 
 2. `supabase/migrations/0002_history_retention.sql`
 3. `supabase/migrations/0003_places_rpc.sql`
 4. `supabase/migrations/0004_circle_invites.sql`, then `supabase functions deploy invite --no-verify-jwt`
+5. `supabase/migrations/0005_circle_settings.sql`
+6. `supabase/migrations/0006_profile_devices_settings.sql`
+7. `supabase/migrations/0007_location_ingest.sql` — atomic, idempotent location batch RPC
+8. `supabase/migrations/0008_device_health_and_status.sql` — background health + member tracking status RPC
+9. `supabase/migrations/0009_realtime_private_channels.sql` — private circle channels + server-side SOS RPC. Also disable **Allow public access** in Supabase Dashboard → Realtime → Settings so private channels are enforced.
+10. `supabase/migrations/0010_push_tokens.sql` — device token registration/sync RPCs
+11. `supabase/migrations/0011_fcm_push_delivery.sql` — FCM-only push delivery (place events + persisted SOS), then follow `docs/FCM_PUSH_SETUP.md` to deploy `send-push` and configure secrets/triggers

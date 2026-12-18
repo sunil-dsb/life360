@@ -88,7 +88,7 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
   const sheetStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY.value }],
     opacity: interpolate(translateY.value, [0, windowHeight], [1, 0], Extrapolation.CLAMP),
-  }), [translateY, windowHeight]);
+  }));
 
   const pan = Gesture.Pan()
     .activeOffsetY([-8, 8])

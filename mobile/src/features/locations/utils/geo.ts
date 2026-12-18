@@ -93,6 +93,7 @@ export function statusLabel(status: string): string {
     case "at_place": return "At place";
     case "moving": return "On the move";
     case "idle": return "Idle";
+    case "stopped_updating": return "Stopped updating";
     case "offline": return "Offline";
     default: return ",";
   }

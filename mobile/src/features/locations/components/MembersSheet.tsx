@@ -15,7 +15,7 @@ import {
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { leaveCircle, removeMember } from "@/features/circles/services/circles";
-import { formatDuration, sinceLabel, statusLabel } from "@/features/locations/utils/geo";
+import { formatDuration, sinceLabel } from "@/features/locations/utils/geo";
 import { useCirclePresence } from "@/features/locations/hooks/useCirclePresence";
 
 type MembersSheetProps = {
@@ -162,13 +162,15 @@ export function MembersSheet({
           {membersArray.map((m) => {
             const p = presenceMap[m.userId];
             const status = p?.status ?? m.status;
+            const trackingStatus = p?.trackingStatus;
+            const trackingReason = p?.trackingReason;
             const isStale = p?.isStale ?? false;
             const place = p?.place;
             const duration = p?.durationMinutes ?? 0;
             const since = p?.since ?? m.lastSeenAt;
             const battery = p?.batteryLevel ?? m.batteryLevel ?? null;
             const isCharging = p?.isCharging ?? m.isCharging;
-            const dotColor = presenceColor(status);
+            let dotColor = presenceColor(status);
             const role = roles[m.userId];
             const isSelf = m.userId === myUserId;
 
@@ -178,8 +180,18 @@ export function MembersSheet({
             if (!p && presenceLoading) {
               statusText = "Checking location…";
               statusSub = battery != null ? `${Math.round(battery)}%` : ",";
-            } else if (isStale || status === "offline") {
-              statusText = statusLabel(status ?? "offline");
+            } else if (trackingStatus === "stopped_updating") {
+              dotColor = "#9CA3AF";
+              statusText =
+                trackingReason === "sharing_paused"
+                  ? "Sharing paused"
+                  : trackingReason === "permission_denied"
+                    ? "Location permission off"
+                    : "Location stopped updating";
+              statusSub = since ? `Last seen ${sinceLabel(since)}` : ",";
+            } else if (trackingStatus === "offline" || isStale || status === "offline") {
+              dotColor = "#9CA3AF";
+              statusText = "Offline";
               statusSub = since ? `Last seen ${sinceLabel(since)}` : ",";
             } else if (status === "at_place" && place) {
               statusText = `At ${place.name}`;

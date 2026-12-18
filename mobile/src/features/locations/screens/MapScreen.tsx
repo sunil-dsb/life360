@@ -45,7 +45,7 @@ import {
 import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { MAP_STYLES, MAP_STYLE_GROUPS, type MapStyleId } from "@/lib/mapStyles";
 import { APP_CONFIG } from "@/lib/config";
-import { signOutUser, syncPushToken } from "@/features/auth/services/auth";
+import { signOutUser } from "@/features/auth/services/auth";
 import { getCircle as apiGetCircle, getMyCircles } from "@/features/circles/services/circles";
 import { syncCurrentDevice } from "@/features/settings/services/devices";
 import {
@@ -53,8 +53,11 @@ import {
   normalizeCircleIcon,
   type CircleIcon,
 } from "@/features/circles/constants/circleIcons";
-import { sendLocationsBatch } from "@/features/locations/services/locations";
-import { getCurrentUserId, supabase } from "@/lib/supabase";
+import {
+  flushPendingLocations,
+  queueAndUploadLocations,
+} from "@/features/locations/services/locationQueue";
+import { getCurrentUserId, supabase, syncRealtimeAuth } from "@/lib/supabase";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import {
   PlaceCircles,
@@ -65,12 +68,8 @@ import {
   getCircleId,
   setCircleId,
   getSharingPaused,
-  enqueueOfflinePoints,
-  getOfflineQueue,
-  removeOfflineQueueItem,
-  getOfflineQueueCount,
-  getLastSentLocation,
-  setLastSentLocation,
+  getLastCapturedLocation,
+  setLastCapturedLocation,
 } from "@/lib/db";
 import {
   applySharingPaused,
@@ -89,6 +88,7 @@ import {
 } from "@/features/locations/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useAuthStore } from "@/features/auth/store/authStore";
+import { useAppBootStore } from "@/shared/store/appBootStore";
 import { useConnectionStore } from "@/shared/store/connectionStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
 import { usePinThreadsLayout } from "@/features/locations/hooks/usePinThreadsLayout";
@@ -109,56 +109,9 @@ import { PermissionReminderBanner, buildReasons } from "@/features/permissions/c
 import { PermissionChecklistSheet } from "@/features/permissions/components/PermissionChecklistSheet";
 import { LocationSettingsModal } from "@/features/permissions/components/LocationSettingsModal";
 
-const MAX_QUEUE_SIZE = 200;
 const WATCH_DISTANCE_INTERVAL = 0; // meters , time-based, live feel
 const WATCH_TIME_INTERVAL = 3000; // ms , 3s sampling
 const CAMERA_FOCUS_DURATION_MS = 700;
-
-const flushOfflineQueue = async (_userId: string) => {
-  try {
-    // Paused sharing: never send queued points.
-    if (await getSharingPaused().catch(() => false)) return;
-    const count = await getOfflineQueueCount();
-    if (count === 0) return;
-
-    const queued = await getOfflineQueue();
-    const batch: {
-      lat: number;
-      lng: number;
-      batteryLevel?: number;
-      isCharging?: boolean;
-      recordedAt?: string;
-    }[] = [];
-    const toDelete: number[] = [];
-
-    for (const q of queued) {
-      try {
-        const parsed = JSON.parse(q.points) as {
-          lat: number;
-          lng: number;
-          batteryLevel?: number;
-          isCharging?: boolean;
-          recordedAt?: string;
-        }[];
-        batch.push(...parsed);
-        toDelete.push(q.id);
-      } catch {
-        // Skip malformed entries , drop them so they can't block the queue.
-        await removeOfflineQueueItem(q.id);
-      }
-    }
-
-    if (batch.length > 0) {
-      // Only remove successfully-sent rows; on failure everything stays queued.
-      await sendLocationsBatch(batch);
-      for (const id of toDelete) {
-        await removeOfflineQueueItem(id);
-      }
-    }
-  } catch (e) {
-    console.error("Failed to flush offline queue:", e instanceof Error ? e.message : e);
-  }
-};
 
 function hasLocationSettings(
   status: Location.LocationProviderStatus | null
@@ -269,6 +222,47 @@ export default function MapScreen() {
   const activeMapStyle =
     MAP_STYLES.find((option) => option.id === mapStyleId) ?? MAP_STYLES[0];
   const mapPitch = activeMapStyle.pitch ?? 0;
+  const [orientationLocked, setOrientationLocked] = useState(true);
+  const [mapBearing, setMapBearing] = useState(0);
+  const [mapPitchState, setMapPitchState] = useState(mapPitch);
+  const orientationRef = useRef({ bearing: 0, pitch: mapPitch });
+  const orientationMisaligned =
+    Math.abs(mapBearing) > 0.5 || Math.abs(mapPitchState - mapPitch) > 0.5;
+
+  const syncMapOrientation = useCallback(
+    (next: { bearing?: number; pitch?: number }) => {
+      const prev = orientationRef.current;
+      const rawBearing =
+        typeof next.bearing === "number" ? next.bearing : prev.bearing;
+      const bearing = ((rawBearing % 360) + 540) % 360 - 180;
+      const pitch =
+        typeof next.pitch === "number" ? next.pitch : prev.pitch;
+      if (
+        Math.abs(bearing - prev.bearing) < 0.5 &&
+        Math.abs(pitch - prev.pitch) < 0.5
+      ) {
+        return;
+      }
+      orientationRef.current = { bearing, pitch };
+      setMapBearing(bearing);
+      setMapPitchState(pitch);
+    },
+    []
+  );
+
+  const resetMapAlignment = useCallback(() => {
+    cameraRef.current?.setStop({
+      bearing: 0,
+      pitch: mapPitch,
+      duration: 500,
+    });
+  }, [mapPitch]);
+
+  const handleToggleOrientationLock = useCallback(() => {
+    const next = !orientationLocked;
+    setOrientationLocked(next);
+    if (next) resetMapAlignment();
+  }, [orientationLocked, resetMapAlignment]);
   const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | null>(null);
   const insets = useSafeAreaInsets();
   const [cameraKey, setCameraKey] = useState(0);
@@ -289,6 +283,7 @@ export default function MapScreen() {
   const [bgPermissionMissing, setBgPermissionMissing] = useState(false);
 
   // Permission setup + reminder state.
+  const bootComplete = useAppBootStore((s) => s.bootComplete);
   const permissionSetupDone = usePermissionStore((s) => s.setupDone);
   const [showReminderBanner, setShowReminderBanner] = useState(false);
   const [showChecklistSheet, setShowChecklistSheet] = useState(false);
@@ -767,6 +762,7 @@ export default function MapScreen() {
   // Never register two subscriptions and never let Expo show a hidden prompt.
   useEffect(() => {
     if (
+      !bootComplete ||
       !permissionSetupDone ||
       !permissionChecked ||
       permissionDenied ||
@@ -878,6 +874,7 @@ export default function MapScreen() {
     };
   }, [
     blockForLocationSettings,
+    bootComplete,
     locationSettingsRequired,
     permissionChecked,
     permissionDenied,
@@ -942,7 +939,11 @@ export default function MapScreen() {
           if (mounted) {
             setBgPermissionMissing(bg.status !== "granted");
           }
-          if (!paused && bg.status === "granted") {
+          if (
+            !paused &&
+            bg.status === "granted" &&
+            useAppBootStore.getState().bootComplete
+          ) {
             await startBackgroundSharing();
           }
         } catch (e) {
@@ -960,8 +961,10 @@ export default function MapScreen() {
         setPermissionChecked(true);
       }
 
-      // Flush offline queue (non-fatal so a sync failure never blocks boot).
-      await flushOfflineQueue(userId).catch(() => undefined);
+      // Flush due offline points (non-fatal so a failure never blocks boot).
+      if (!(await getSharingPaused().catch(() => false))) {
+        await flushPendingLocations(userId).catch(() => undefined);
+      }
 
       // Realtime is owned entirely by the appState effect below , subscribed
       // only while foregrounded, removed in background.
@@ -1056,10 +1059,21 @@ export default function MapScreen() {
   // refetch the server snapshot so any updates missed while backgrounded
   // are shown immediately.
   useEffect(() => {
-    if (appState !== "active" || !circleId || !myUserId) return;
+    if (!bootComplete || appState !== "active" || !circleId || !myUserId) return;
     // Defer so setState isn't called synchronously inside the effect body.
     setTimeout(() => void reloadCircle(), 0);
-  }, [appState, circleId, myUserId, reloadCircle]);
+
+    // Apply any sampling-mode change detected while backgrounded. Android
+    // rejects starting the location foreground service from the background,
+    // so profile switches are reconciled only once the app is active again.
+    void (async () => {
+      const paused = await getSharingPaused().catch(() => false);
+      const bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
+      if (!paused && bg?.status === "granted") {
+        await startBackgroundSharing().catch(() => undefined);
+      }
+    })();
+  }, [appState, bootComplete, circleId, myUserId, reloadCircle]);
 
   const handleResumeSharing = useCallback(async () => {
     await applySharingPaused(false, myUserId).catch(() => undefined);
@@ -1120,75 +1134,17 @@ export default function MapScreen() {
   );
 
   // --- Supabase Realtime while foregrounded ---
-  // Live pins come from Postgres Changes on live_locations (RLS limits rows
-  // to own + same-circle users). SOS uses a temporary broadcast channel on
-  // the same circle topic until push notifications are wired.
+  // Circle-scoped private broadcast channels (migration 0009). The client
+  // authenticates the Realtime socket with its JWT and can only receive
+  // topics for circles it belongs to; locations/SOS are broadcast server-side.
   useEffect(() => {
     if (appState !== "active" || !circleId || !myUserId) return;
 
     let cancelled = false;
-
-    const liveChannel = supabase.channel(`live-locations:${circleId}:${myUserId}`);
-    liveChannel
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "live_locations" },
-        (payload: any) => {
-          const row = payload?.new;
-          if (!row?.user_id) return;
-          if (!circleMemberIdsRef.current.has(row.user_id)) return;
-          const existing = useLocationStore.getState().members[row.user_id];
-          setMember({
-            userId: row.user_id,
-            displayName: existing?.displayName ?? row.display_name ?? row.user_id,
-            avatarUrl: existing?.avatarUrl ?? null,
-            lat: Number(row.lat),
-            lng: Number(row.lng),
-            batteryLevel: row.battery_level ?? null,
-            isCharging: row.is_charging ?? false,
-            lastSeenAt: row.updated_at ?? row.recorded_at ?? new Date().toISOString(),
-            placeId: existing?.placeId ?? null,
-            placeName: existing?.placeName ?? null,
-            distanceMeters: existing?.distanceMeters ?? null,
-            status: existing?.status,
-          });
-        }
-      )
-      .subscribe((status) => {
-        if (cancelled) return;
-        if (status === "SUBSCRIBED") {
-          markReachable();
-          void reloadCircle();
-        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-          markUnreachable(new Error("Realtime connection failed"));
-        }
-      });
-
-    const sosChannel = supabase.channel(`circle:${circleId}`);
-    sosChannel
-      .on("broadcast", { event: "sos" }, ({ payload }: any) => {
-        if (!payload?.userId || payload.userId === myUserId) return;
-        const now = Date.now();
-        if (
-          lastSosRef.current &&
-          lastSosRef.current.userId === payload.userId &&
-          now - lastSosRef.current.receivedAt < 60_000
-        ) {
-          return;
-        }
-        lastSosRef.current = { userId: payload.userId, receivedAt: now };
-        setSosAlert({
-          userId: payload.userId,
-          displayName: payload.displayName ?? null,
-          lat: typeof payload.lat === "number" ? payload.lat : 0,
-          lng: typeof payload.lng === "number" ? payload.lng : 0,
-          receivedAt: now,
-        });
-      })
-      .subscribe();
+    const channels: ReturnType<typeof supabase.channel>[] = [];
 
     // Place arrival/left events (written by the server geofence engine).
-    // Errors here are non-fatal: live locations still work without the table.
+    // Postgres Changes are RLS-protected by the place_events select policy.
     const eventsChannel = supabase.channel(`place-events:${circleId}:${myUserId}`);
     eventsChannel
       .on(
@@ -1212,6 +1168,7 @@ export default function MapScreen() {
         }
       )
       .subscribe();
+    channels.push(eventsChannel);
 
     // Place add/edit/delete by any circle member refreshes the circle snapshot.
     // Non-fatal if the places table is not in the Realtime publication: focus
@@ -1228,13 +1185,79 @@ export default function MapScreen() {
         }
       )
       .subscribe();
+    channels.push(placesChannel);
+
+    void (async () => {
+      await syncRealtimeAuth();
+      if (cancelled) return;
+
+      const liveChannel = supabase.channel(`circle:${circleId}:locations`, {
+        config: { private: true },
+      });
+      liveChannel
+        .on("broadcast", { event: "location" }, ({ payload }: any) => {
+          const row = payload;
+          if (!row?.user_id) return;
+          if (!circleMemberIdsRef.current.has(row.user_id)) return;
+          const existing = useLocationStore.getState().members[row.user_id];
+          setMember({
+            userId: row.user_id,
+            displayName: existing?.displayName ?? row.user_id,
+            avatarUrl: existing?.avatarUrl ?? null,
+            lat: Number(row.lat),
+            lng: Number(row.lng),
+            batteryLevel: row.battery_level ?? null,
+            isCharging: row.is_charging ?? false,
+            lastSeenAt: row.updated_at ?? row.recorded_at ?? new Date().toISOString(),
+            placeId: existing?.placeId ?? null,
+            placeName: existing?.placeName ?? null,
+            distanceMeters: existing?.distanceMeters ?? null,
+            status: existing?.status,
+          });
+        })
+        .subscribe((status) => {
+          if (cancelled) return;
+          if (status === "SUBSCRIBED") {
+            markReachable();
+            void reloadCircle();
+          } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            markUnreachable(new Error("Realtime connection failed"));
+          }
+        });
+      channels.push(liveChannel);
+
+      const sosChannel = supabase.channel(`circle:${circleId}:sos`, {
+        config: { private: true },
+      });
+      sosChannel
+        .on("broadcast", { event: "sos" }, ({ payload }: any) => {
+          if (!payload?.userId || payload.userId === myUserId) return;
+          const now = Date.now();
+          if (
+            lastSosRef.current &&
+            lastSosRef.current.userId === payload.userId &&
+            now - lastSosRef.current.receivedAt < 60_000
+          ) {
+            return;
+          }
+          lastSosRef.current = { userId: payload.userId, receivedAt: now };
+          setSosAlert({
+            userId: payload.userId,
+            displayName: payload.displayName ?? null,
+            lat: typeof payload.lat === "number" ? payload.lat : 0,
+            lng: typeof payload.lng === "number" ? payload.lng : 0,
+            receivedAt: now,
+          });
+        })
+        .subscribe();
+      channels.push(sosChannel);
+    })();
 
     return () => {
       cancelled = true;
-      void supabase.removeChannel(liveChannel);
-      void supabase.removeChannel(sosChannel);
-      void supabase.removeChannel(eventsChannel);
-      void supabase.removeChannel(placesChannel);
+      for (const channel of channels) {
+        void supabase.removeChannel(channel);
+      }
       if (placeEventTimerRef.current) clearTimeout(placeEventTimerRef.current);
     };
   }, [
@@ -1302,28 +1325,29 @@ export default function MapScreen() {
     };
 
     try {
-      const lastSent = await getLastSentLocation().catch(() => null);
+      const lastCaptured = await getLastCapturedLocation().catch(() => null);
       if (
-        lastSent?.lat != null &&
-        lastSent?.lng != null &&
-        lastSent.sentAt != null &&
-        Date.now() - lastSent.sentAt < 60_000 &&
-        haversineMeters(point.lat, point.lng, lastSent.lat, lastSent.lng) <= 3
+        lastCaptured?.lat != null &&
+        lastCaptured?.lng != null &&
+        lastCaptured.capturedAt != null &&
+        Date.now() - lastCaptured.capturedAt < 60_000 &&
+        haversineMeters(point.lat, point.lng, lastCaptured.lat, lastCaptured.lng) <= 3
       ) {
         return;
       }
 
-      await sendLocationsBatch([point]);
-      await setLastSentLocation(point.lat, point.lng, Date.now()).catch(() => undefined);
-    } catch {
-      try {
-        const currentCount = await getOfflineQueueCount();
-        if (MAX_QUEUE_SIZE - currentCount > 0) {
-          await enqueueOfflinePoints(userId, JSON.stringify([point]));
-        }
-      } catch (e) {
-        console.warn("Offline queue unavailable:", e instanceof Error ? e.message : e);
+      // Mark captured before upload so an offline phone cannot enqueue the
+      // same stationary fix every 3 seconds while retries are pending.
+      await setLastCapturedLocation(point.lat, point.lng, Date.now()).catch(() => undefined);
+
+      // Durable-first: enqueue, then flush all due points. Failed sends stay
+      // queued with their backoff timestamp and are retried later.
+      const result = await queueAndUploadLocations(userId, [point]);
+      if (result.lastError) {
+        console.warn("Foreground upload queued for retry:", result.lastError);
       }
+    } catch (e) {
+      console.warn("Offline queue unavailable:", e instanceof Error ? e.message : e);
     }
   }, [location, myUserId]);
 
@@ -1357,12 +1381,13 @@ export default function MapScreen() {
   );
 
   // Permission setup overlay: shown on first launch before the map is usable.
+  // Wait for the boot splash to finish so its Modal cannot appear above it.
   if (!permissionSetupDone) {
     return (
       <View style={{ flex: 1, backgroundColor: "#240047" }}>
         <StatusBar style="dark" />
         <PermissionSetup
-          visible={true}
+          visible={bootComplete}
           onFinish={() => {
             // Refresh through the same path used by the map so permission
             // state, the reminder banner, and foreground tracking stay in sync.
@@ -1374,7 +1399,7 @@ export default function MapScreen() {
   }
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
+    <View style={styles.container}>
       <StatusBar style="dark" />
 
       {/* Map wrapped in blur target so GlassSurface overlays can blur the map on Android 12+ */}
@@ -1385,6 +1410,8 @@ export default function MapScreen() {
           mapStyle={activeMapStyle.style as unknown as StyleSpecification}
           logo={false}
           compass={false}
+          touchRotate={!orientationLocked}
+          touchPitch={!orientationLocked}
           attribution
           androidView="texture"
           onDidFinishLoadingMap={() => {
@@ -1400,9 +1427,11 @@ export default function MapScreen() {
             if (selectedMember) {
               setCameraKey((k) => k + 1);
             }
+            syncMapOrientation(e.nativeEvent);
             onThreadsRegionIsChanging(e.nativeEvent.zoom);
           }}
           onRegionDidChange={(e) => {
+            syncMapOrientation(e.nativeEvent);
             onThreadsRegionDidChange(e.nativeEvent.zoom);
           }}
           onPress={() => {
@@ -1412,7 +1441,7 @@ export default function MapScreen() {
         >
           <Camera
             ref={cameraRef}
-            initialViewState={{ center: [0, 0], zoom: 1, pitch: mapPitch }}
+            initialViewState={{ center: [0, 0], zoom: 2, pitch: mapPitch }}
           />
           {placeCircles}
           {placeMarkers}
@@ -1586,6 +1615,35 @@ export default function MapScreen() {
                     )}
                   </View>
                 ))}
+                <View style={styles.styleMenuDivider} />
+                <Pressable
+                  accessibilityRole="switch"
+                  accessibilityLabel="Lock map rotation and tilt"
+                  accessibilityState={{ checked: orientationLocked }}
+                  style={styles.styleMenuItem}
+                  onPress={handleToggleOrientationLock}
+                >
+                  <Ionicons
+                    name={
+                      orientationLocked
+                        ? "lock-closed-outline"
+                        : "lock-open-outline"
+                    }
+                    size={16}
+                    color={orientationLocked ? GLASS_PURPLE : GLASS_INK_MUTED}
+                    style={styles.styleMenuIcon}
+                  />
+                  <Text style={styles.styleMenuText}>
+                    Lock rotation & tilt
+                  </Text>
+                  {orientationLocked && (
+                    <Ionicons
+                      name="checkmark"
+                      size={16}
+                      color={GLASS_PURPLE}
+                    />
+                  )}
+                </Pressable>
               </ScrollView>
             </GlassSurface>
           )}
@@ -1596,6 +1654,14 @@ export default function MapScreen() {
             tint={GLASS_INK_ON_PURPLE}
             wash="purple"
           />
+          {orientationMisaligned && (
+            <GlassIconButton
+              icon="compass-outline"
+              accessibilityLabel="Reset map orientation to north"
+              onPress={resetMapAlignment}
+              tint={GLASS_INK}
+            />
+          )}
         </View>
 
         {/* Bottom-left: locating feedback */}
@@ -1788,7 +1854,7 @@ export default function MapScreen() {
 
         {/* Android Location Accuracy declined: blocks the map until enabled. */}
         <LocationSettingsModal
-          visible={locationSettingsRequired}
+          visible={bootComplete && locationSettingsRequired}
           onTurnOn={handleTurnOnLocationSettings}
           onOpenSettings={handleOpenLocationSettings}
         />
@@ -1858,6 +1924,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingTop: 10,
     paddingBottom: 2,
+  },
+  styleMenuDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "rgba(0, 0, 0, 0.12)",
+    marginVertical: 4,
   },
   styleMenuItem: {
     flexDirection: "row",

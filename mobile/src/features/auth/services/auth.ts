@@ -12,6 +12,7 @@ import {
   setSharingPaused,
 } from "@/lib/db";
 import { stopBackgroundSharing } from "@/features/locations/services/sharing";
+import { unregisterDevicePushToken } from "@/features/notifications/services/pushTokens";
 import {
   revokeCurrentDeviceOnSignOut,
   syncCurrentDevice,
@@ -112,6 +113,7 @@ export async function signInWithGoogle() {
 export async function signOutUser(): Promise<void> {
   const userId = await getCurrentUserId();
 
+  await unregisterDevicePushToken().catch(() => undefined);
   await stopBackgroundSharing();
   await revokeCurrentDeviceOnSignOut().catch(() => undefined);
 
@@ -146,17 +148,6 @@ export async function updateDisplayName(displayName: string) {
     .single();
   throwIfError(error);
   return data;
-}
-
-export async function syncPushToken(pushToken: string) {
-  const userId = await requireUserId();
-  const { error } = await supabase
-    .from("push_tokens")
-    .upsert(
-      { user_id: userId, expo_push_token: pushToken },
-      { onConflict: "user_id,expo_push_token" }
-    );
-  throwIfError(error);
 }
 
 export async function createCircle(name: string): Promise<CircleDto> {

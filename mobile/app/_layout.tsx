@@ -1,7 +1,7 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { Linking, View } from "react-native";
-import { useCallback, useEffect, useState } from "react";
+import { AppState, Linking, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import * as Notifications from "expo-notifications";
 
@@ -12,6 +12,18 @@ import { useConnectionMonitor } from "@/shared/hooks/useConnectionMonitor";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { useInviteStore } from "@/features/circles/store/inviteStore";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
+import { useAppBootStore } from "@/shared/store/appBootStore";
+import {
+  ensurePushNotificationChannels,
+  handlePushTokenRotation,
+  syncDevicePushToken,
+} from "@/features/notifications/services/pushTokens";
+import {
+  flushPendingHealth,
+  reportDeviceHealth,
+} from "@/features/locations/tasks/health";
+import { flushPendingLocations } from "@/features/locations/services/locationQueue";
+import { getSharingPaused } from "@/lib/db";
 
 // Register background location task at app level so defineTask executes
 import "@/features/locations/tasks/backgroundLocation";
@@ -25,22 +37,29 @@ import * as SplashScreen from "expo-splash-screen";
 // auto-hiding on the CONTENT_APPEARED marker while the bundle is still loading.
 void SplashScreen.preventAutoHideAsync();
 
-// Handle notification taps (deep links) while the app is running.
+// Foreground presentation for FCM notifications. Background/killed delivery is
+// displayed by Android using the `sos`/`places` channels created at startup.
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: false,
-    shouldSetBadge: false,
-  }),
+  handleNotification: async (notification) => {
+    const type = notification.request.content.data?.type;
+    const isAlert = type === "sos" || type === "place_event";
+    return {
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: isAlert,
+      shouldSetBadge: false,
+    };
+  },
 });
 
 export default function RootLayout() {
   const status = useAuthStore((s) => s.status);
+  const userId = useAuthStore((s) => s.userId);
   const bootstrap = useAuthStore((s) => s.bootstrap);
   const mapReady = useAuthStore((s) => s.mapReady);
   const hasCompletedOnboarding = useAuthStore((s) => s.hasCompletedOnboarding);
   const refreshPermissions = usePermissionStore((s) => s.refresh);
+  const markBootComplete = useAppBootStore((s) => s.markBootComplete);
 
   useConnectionMonitor();
 
@@ -48,15 +67,16 @@ export default function RootLayout() {
 
   // Bounded fallback so a silent map-style load failure can't keep the boot
   // splash on screen forever: release BootSplash after BOOT_FALLBACK_MS even
-  // if markMapReady() never fires.
+  // if markMapReady() never fires. Do not depend on bootReady here — that
+  // becomes true on the first layout and would cancel this timer immediately.
   const BOOT_FALLBACK_MS = 4000;
   const [bootFallback, setBootFallback] = useState(false);
 
   useEffect(() => {
-    if (bootReady || mapReady) return;
+    if (mapReady || bootFallback) return;
     const t = setTimeout(() => setBootFallback(true), BOOT_FALLBACK_MS);
     return () => clearTimeout(t);
-  }, [bootReady, mapReady]);
+  }, [mapReady, bootFallback]);
 
   const onBootLayout = useCallback(() => {
     setBootReady(true);
@@ -79,16 +99,60 @@ export default function RootLayout() {
     })();
   }, [refreshPermissions]);
 
-  // Handle notification taps while app is foregrounded.
+  // Device push token lifecycle: register/sync on sign-in, launch and every
+  // foreground resume, and re-register whenever FCM rotates the token.
   useEffect(() => {
-    const sub = Notifications.addNotificationResponseReceivedListener(
-      (response) => {
-        const url = response.notification.request.content.data?.url;
-        if (typeof url === "string") {
-          Linking.openURL(url).catch(() => undefined);
-        }
+    if (status !== "ready" || !userId) return;
+    const retryQueuedLocations = async () => {
+      if (await getSharingPaused().catch(() => false)) return;
+      await flushPendingLocations(userId).catch(() => undefined);
+    };
+
+    void syncDevicePushToken();
+    void retryQueuedLocations();
+    void flushPendingHealth().then(() => reportDeviceHealth({ appState: "active" }));
+
+    const tokenSub = Notifications.addPushTokenListener(handlePushTokenRotation);
+    const appStateSub = AppState.addEventListener("change", (next) => {
+      if (next === "active") {
+        void syncDevicePushToken();
+        void retryQueuedLocations();
+        void flushPendingHealth().then(() => reportDeviceHealth({ appState: "active" }));
       }
-    );
+    });
+    return () => {
+      tokenSub.remove();
+      appStateSub.remove();
+    };
+  }, [status, userId]);
+
+  // Notification channels must exist before FCM messages reference them.
+  useEffect(() => {
+    void ensurePushNotificationChannels();
+  }, []);
+
+  // Handle notification taps (deep links) while running and on cold start.
+  const lastNotificationResponseIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const openFromResponse = (response: Notifications.NotificationResponse | null) => {
+      if (!response) return;
+      const request = response.notification.request;
+      if (lastNotificationResponseIdRef.current === request.identifier) return;
+
+      const data = request.content.data ?? {};
+      const url = typeof data.url === "string" ? data.url : null;
+      if (!url || !url.startsWith("safecordon://")) return;
+
+      lastNotificationResponseIdRef.current = request.identifier;
+      Linking.openURL(url).catch(() => undefined);
+    };
+
+    const sub = Notifications.addNotificationResponseReceivedListener(openFromResponse);
+    // The response that launched the app can arrive before the listener is
+    // attached; read it once on mount too. The identifier check de-dupes.
+    void Notifications.getLastNotificationResponseAsync()
+      .then((response) => openFromResponse(response))
+      .catch(() => undefined);
     return () => sub.remove();
   }, []);
 
@@ -106,6 +170,11 @@ export default function RootLayout() {
   const isReady = status === "ready" && (!hasCompletedOnboarding || mapReady || bootFallback);
 
   const showBoot = !bootReady || !isReady;
+
+  // Keep permission prompts and location work gated until the splash is gone.
+  useEffect(() => {
+    if (!showBoot) markBootComplete();
+  }, [showBoot, markBootComplete]);
 
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#240047" }}>

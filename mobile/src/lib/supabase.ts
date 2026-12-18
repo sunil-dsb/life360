@@ -37,3 +37,18 @@ export async function requireUserId(): Promise<string> {
 export function throwIfError(error: { message: string } | null): void {
   if (error) throw new Error(error.message);
 }
+
+/**
+ * Push the current JWT into the Realtime socket. Required for private
+ * channels (`config: { private: true }`) so realtime.messages RLS can
+ * authorize circle topics (Supabase migration 0009).
+ */
+export async function syncRealtimeAuth(): Promise<void> {
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (token) await supabase.realtime.setAuth(token);
+  } catch {
+    // Non-fatal: the channel will report CHANNEL_ERROR and retry on reconnect.
+  }
+}

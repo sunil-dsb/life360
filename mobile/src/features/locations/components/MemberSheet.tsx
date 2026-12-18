@@ -45,6 +45,8 @@ export function MemberSheet({
   const placeName = place?.name ?? member?.placeName ?? null;
   const status =
     presence?.status ?? member?.status ?? (placeName ? "at_place" : undefined);
+  const trackingStatus = presence?.trackingStatus ?? member?.trackingStatus;
+  const trackingReason = presence?.trackingReason ?? member?.trackingReason;
   const duration = presence?.durationMinutes ?? 0;
   const since = sinceLabel(presence?.since ?? member?.lastSeenAt ?? null);
   const battery = presence?.batteryLevel ?? member?.batteryLevel ?? null;
@@ -54,6 +56,8 @@ export function MemberSheet({
   const initial = displayName.charAt(0).toUpperCase() || "?";
   const summary = buildSummary({
     status,
+    trackingStatus,
+    trackingReason,
     placeName,
     address,
     duration,
@@ -122,7 +126,12 @@ export function MemberSheet({
             <View
               style={[
                 styles.statusDot,
-                { backgroundColor: statusColor(status) },
+                {
+                  backgroundColor:
+                    trackingStatus === "stopped_updating"
+                      ? OFFLINE_GRAY
+                      : statusColor(status),
+                },
               ]}
             />
             <Text style={styles.headline}>{summary.headline}</Text>
@@ -223,6 +232,8 @@ export function MemberSheet({
 
 type SummaryInput = {
   status: string | undefined;
+  trackingStatus?: "live" | "stale" | "stopped_updating" | "offline";
+  trackingReason?: "sharing_paused" | "permission_denied" | "service_stopped" | "no_recent_location" | null;
   placeName: string | null;
   address: string | null;
   duration: number;
@@ -237,6 +248,8 @@ type SummaryContent = {
 
 function buildSummary({
   status,
+  trackingStatus,
+  trackingReason,
   placeName,
   address,
   duration,
@@ -248,7 +261,15 @@ function buildSummary({
   let locationTitle: string | null = trimmedPlace ?? trimmedAddress;
   let locationSubtitle: string | null = null;
 
-  if (status === "at_place" || trimmedPlace) {
+  if (trackingStatus === "stopped_updating") {
+    headline =
+      trackingReason === "sharing_paused"
+        ? "Sharing paused"
+        : trackingReason === "permission_denied"
+          ? "Location permission off"
+          : "Location stopped updating";
+    if (since) locationSubtitle = `Last seen ${since}`;
+  } else if (status === "at_place" || trimmedPlace) {
     if (duration >= 1) {
       headline = `Here for ${formatDuration(duration)}`;
       if (trimmedPlace && trimmedAddress && trimmedAddress !== trimmedPlace) {

@@ -1,3 +1,12 @@
+export type TrackingStatus = "live" | "stale" | "stopped_updating" | "offline";
+
+export type TrackingReason =
+  | "sharing_paused"
+  | "permission_denied"
+  | "service_stopped"
+  | "no_recent_location"
+  | null;
+
 export interface MemberLocation {
   userId: string;
   displayName: string;
@@ -13,9 +22,13 @@ export interface MemberLocation {
   distanceMeters?: number | null;
   /** Online / moving / idle / offline status. */
   status?: "at_place" | "moving" | "idle" | "offline";
+  trackingStatus?: TrackingStatus;
+  trackingReason?: TrackingReason;
 }
 
 export interface LocationPoint {
+  /** Client-generated UUID; makes retries idempotent on the server. */
+  pointId?: string;
   lat: number;
   lng: number;
   batteryLevel?: number | null;
@@ -68,4 +81,9 @@ export interface MemberPresence {
   isCharging: boolean;
   lastSeenAt: string | null;
   isStale: boolean;
+  /** Server-computed tracking health (migration 0008). */
+  trackingStatus?: TrackingStatus;
+  trackingReason?: TrackingReason;
+  lastHealthAt?: string | null;
+  samplingMode?: "moving" | "stationary" | null;
 }

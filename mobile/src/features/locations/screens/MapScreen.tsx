@@ -268,6 +268,7 @@ export default function MapScreen() {
   const [stylePickerOpen, setStylePickerOpen] = useState(false);
   const activeMapStyle =
     MAP_STYLES.find((option) => option.id === mapStyleId) ?? MAP_STYLES[0];
+  const mapPitch = activeMapStyle.pitch ?? 0;
   const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | null>(null);
   const insets = useSafeAreaInsets();
   const [cameraKey, setCameraKey] = useState(0);
@@ -979,9 +980,10 @@ export default function MapScreen() {
     cameraRef.current?.jumpTo({
       center: [location.coords.longitude, location.coords.latitude],
       zoom: APP_CONFIG.defaultMapZoom,
+      pitch: mapPitch,
     });
     centeredOnce.current = true;
-  }, [mapReady, location]);
+  }, [mapReady, location, mapPitch]);
 
   // --- Fly camera to the selected member when selection changes ---
   // Reads the live store and stable camera helper here (outside render), so
@@ -1410,7 +1412,7 @@ export default function MapScreen() {
         >
           <Camera
             ref={cameraRef}
-            initialViewState={{ center: [0, 0], zoom: 1 }}
+            initialViewState={{ center: [0, 0], zoom: 1, pitch: mapPitch }}
           />
           {placeCircles}
           {placeMarkers}
@@ -1551,6 +1553,10 @@ export default function MapScreen() {
                             onPress={() => {
                               setMapStyleId(option.id);
                               setStylePickerOpen(false);
+                              cameraRef.current?.setStop({
+                                pitch: option.pitch ?? 0,
+                                duration: 500,
+                              });
                             }}
                           >
                             <Ionicons

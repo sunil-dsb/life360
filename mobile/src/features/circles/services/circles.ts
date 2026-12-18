@@ -19,6 +19,8 @@ export interface CircleMemberDto {
   batteryLevel?: number | null;
   isCharging?: boolean;
   lastSeenAt?: string | null;
+  /** True when the member paused location sharing on their device. */
+  sharingPaused?: boolean;
 }
 
 export interface CirclePlaceDto {
@@ -187,7 +189,10 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
   const [{ data: profiles, error: profilesError }, { data: liveRows, error: liveError }] =
     userIds.length > 0
       ? await Promise.all([
-          supabase.from("profiles").select("id, display_name, avatar_url").in("id", userIds),
+          supabase
+            .from("profiles")
+            .select("id, display_name, avatar_url, sharing_enabled")
+            .in("id", userIds),
           supabase.from("live_locations").select("*").in("user_id", userIds),
         ])
       : [
@@ -215,6 +220,7 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
       batteryLevel: live?.battery_level ?? null,
       isCharging: live?.is_charging ?? false,
       lastSeenAt: live?.updated_at ?? live?.recorded_at ?? null,
+      sharingPaused: profile?.sharing_enabled === false,
     };
   });
 

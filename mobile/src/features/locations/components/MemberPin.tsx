@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Image, StyleSheet, Text, View, ViewProps } from "react-native";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { Marker } from "@maplibre/maplibre-react-native";
 
 import { GLASS_INK_ON_PURPLE, GLASS_PURPLE } from "@/shared/theme/glass";
@@ -16,6 +17,7 @@ type MemberPinProps = ViewProps & {
   isCharging: boolean;
   lastSeenAt: string;
   status?: "at_place" | "moving" | "idle" | "offline";
+  sharingPaused?: boolean;
   isSelected?: boolean;
   /** Highlight priority members (e.g. active SOS alerts) visually above normal pins and clusters. */
   isUrgent?: boolean;
@@ -162,6 +164,7 @@ export function MemberPin({
   displayName,
   avatarUrl,
   status,
+  sharingPaused = false,
   isSelected = false,
   isUrgent = false,
   isThreaded = false,
@@ -171,6 +174,11 @@ export function MemberPin({
 }: MemberPinProps) {
   const label = showLabel ? formatPinName(displayName) : null;
   const hasLabel = label !== null;
+  const statusText = sharingPaused
+    ? "Sharing paused"
+    : status
+      ? statusLabel(status)
+      : null;
 
   // Always pass an explicit offset (even [0, 0]) so a pin returning to
   // its true spot reliably clears a previous fan offset on the native side.
@@ -207,7 +215,7 @@ export function MemberPin({
         style={markerStyle}
         accessible
         accessibilityRole="button"
-        accessibilityLabel={`${label ?? displayName ?? userId}${status ? `, ${statusLabel(status)}` : ""}`}
+        accessibilityLabel={`${label ?? displayName ?? userId}${statusText ? `, ${statusText}` : ""}`}
       >
         <View style={isThreaded ? styles.pinBodyThreaded : styles.pinBody}>
           <View style={[styles.ring, isSelected && styles.ringSelected]}>
@@ -220,6 +228,11 @@ export function MemberPin({
           </View>
           {/* Tail after the ring so it paints on top of it (hidden in threaded mode). */}
           {!isThreaded && <View style={styles.tail} />}
+          {sharingPaused && (
+            <View style={styles.pausedBadge} pointerEvents="none">
+              <Ionicons name="pause" size={10} color="#FFFFFF" />
+            </View>
+          )}
         </View>
         {hasLabel && (
           <View style={[styles.namePill, isThreaded && styles.namePillThreaded]}>
@@ -284,6 +297,20 @@ const styles = StyleSheet.create({
     width: PIN_WIDTH,
     height: PIN_OUTER,
     alignItems: "center",
+  },
+  pausedBadge: {
+    position: "absolute",
+    top: 44,
+    right: 0,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
+    backgroundColor: "#7C3AED",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 5,
   },
   tail: {
     position: "absolute",

@@ -120,8 +120,9 @@ function computePresence(args: {
   live: LiveLocationRow | null;
   history: HistoryPoint[];
   places: DbPlace[];
+  sharingPaused?: boolean;
 }): MemberPresence {
-  const { userId, live, history, places } = args;
+  const { userId, live, history, places, sharingPaused = false } = args;
   const now = Date.now();
   const latestHistory = history.length ? history[history.length - 1] : null;
   const lastSeenRaw = live?.updated_at ?? live?.recorded_at ?? latestHistory?.recordedAt ?? null;
@@ -212,6 +213,7 @@ function computePresence(args: {
     isCharging: live?.is_charging ?? false,
     lastSeenAt: lastSeenRaw,
     isStale,
+    sharingPaused,
   };
 }
 
@@ -287,7 +289,12 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
     placeCircleIds = Array.from(new Set((memberships ?? []).map((m: any) => m.circle_id as string)));
   }
 
-  const [{ data: liveRows }, { data: historyRows }, { data: placeRows }] = await Promise.all([
+  const [
+    { data: liveRows },
+    { data: historyRows },
+    { data: placeRows },
+    { data: profileRows },
+  ] = await Promise.all([
     supabase.from("live_locations").select("*").in("user_id", userIds),
     supabase
       .from("location_history")
@@ -298,6 +305,7 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
     placeCircleIds.length
       ? supabase.from("places").select("*").in("circle_id", placeCircleIds)
       : Promise.resolve({ data: [] as any[] }),
+    supabase.from("profiles").select("id, sharing_enabled").in("id", userIds),
   ]);
 
   const liveByUserId = new Map((liveRows ?? []).map((l: any) => [l.user_id, l as LiveLocationRow]));
@@ -309,6 +317,9 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
     historyByUserId.set(point.userId, arr);
   }
   const places = (placeRows ?? []) as DbPlace[];
+  const sharingPausedByUserId = new Map(
+    (profileRows ?? []).map((p: any) => [p.id as string, p.sharing_enabled === false])
+  );
 
   return userIds.map((userId) => {
     const presence = computePresence({
@@ -316,6 +327,7 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
       live: liveByUserId.get(userId) ?? null,
       history: historyByUserId.get(userId) ?? [],
       places,
+      sharingPaused: sharingPausedByUserId.get(userId) ?? false,
     });
     const tracking = trackingByUser.get(userId);
     if (!tracking) return presence;

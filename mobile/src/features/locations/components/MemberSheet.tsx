@@ -4,6 +4,7 @@ import React from "react";
 
 import { GLASS_INK, GLASS_PURPLE } from "@/shared/theme/glass";
 import { formatDuration, sinceLabel } from "@/features/locations/utils/geo";
+import { isSharingPaused } from "@/features/locations/utils/sharing";
 import { hasValidCoordinates } from "@/features/locations/utils/directions";
 import type { MemberPresence, MemberLocation } from "@/features/locations/types";
 
@@ -29,6 +30,7 @@ const SECONDARY_ICON_BG = "#E8E1F6";
 const LOW_BATTERY = "#DC2626";
 const CHARGING_BATTERY = "#059669";
 const OFFLINE_GRAY = "#9CA3AF";
+const PAUSED_PURPLE = "#7C3AED";
 const IDLE_AMBER = "#F59E0B";
 const MOVING_BLUE = "#3B82F6";
 const PLACE_GREEN = "#10B981";
@@ -48,7 +50,11 @@ export function MemberSheet({
   const trackingStatus = presence?.trackingStatus ?? member?.trackingStatus;
   const trackingReason = presence?.trackingReason ?? member?.trackingReason;
   const duration = presence?.durationMinutes ?? 0;
+  const paused = isSharingPaused(member, presence);
   const since = sinceLabel(presence?.since ?? member?.lastSeenAt ?? null);
+  const lastSeen = sinceLabel(
+    presence?.lastSeenAt ?? member?.lastSeenAt ?? null
+  );
   const battery = presence?.batteryLevel ?? member?.batteryLevel ?? null;
   const isCharging = presence?.isCharging ?? member?.isCharging ?? false;
 
@@ -62,6 +68,8 @@ export function MemberSheet({
     address,
     duration,
     since,
+    lastSeen,
+    paused,
   });
 
   const batteryText = battery != null ? `${Math.round(battery)}%` : null;
@@ -130,7 +138,7 @@ export function MemberSheet({
                   backgroundColor:
                     trackingStatus === "stopped_updating"
                       ? OFFLINE_GRAY
-                      : statusColor(status),
+                      : statusColor(status, paused),
                 },
               ]}
             />
@@ -238,6 +246,8 @@ type SummaryInput = {
   address: string | null;
   duration: number;
   since: string;
+  lastSeen: string;
+  paused: boolean;
 };
 
 type SummaryContent = {
@@ -254,12 +264,34 @@ function buildSummary({
   address,
   duration,
   since,
+  lastSeen,
+  paused,
 }: SummaryInput): SummaryContent {
   const trimmedAddress = address?.trim() || null;
   const trimmedPlace = placeName?.trim() || null;
   let headline: string;
   let locationTitle: string | null = trimmedPlace ?? trimmedAddress;
   let locationSubtitle: string | null = null;
+
+  if (paused) {
+    return {
+      headline: "Sharing paused",
+      locationTitle: trimmedPlace ?? trimmedAddress ?? "Last shared location",
+      locationSubtitle: lastSeen
+        ? `Last seen ${lastSeen}`
+        : "Location sharing is off",
+    };
+  }
+
+  if (paused) {
+    return {
+      headline: "Sharing paused",
+      locationTitle: trimmedPlace ?? trimmedAddress ?? "Last shared location",
+      locationSubtitle: lastSeen
+        ? `Last seen ${lastSeen}`
+        : "Location sharing is off",
+    };
+  }
 
   if (trackingStatus === "stopped_updating") {
     headline =
@@ -303,7 +335,8 @@ function buildSummary({
   return { headline, locationTitle, locationSubtitle };
 }
 
-function statusColor(status: string | undefined): string {
+function statusColor(status: string | undefined, paused = false): string {
+  if (paused) return PAUSED_PURPLE;
   switch (status) {
     case "at_place":
       return PLACE_GREEN;

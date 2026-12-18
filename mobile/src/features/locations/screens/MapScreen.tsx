@@ -74,6 +74,7 @@ import {
 import {
   applySharingPaused,
   startBackgroundSharing,
+  syncPendingSharingState,
 } from "@/features/locations/services/sharing";
 import {
   CircleMenu,
@@ -307,7 +308,7 @@ export default function MapScreen() {
   const lastPlaceEventIdRef = useRef<number | null>(null);
   const placeEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const { members, setMember, setMembers } = useLocationStore();
+  const { members, setMember, setMembers, setMemberSharingPaused } = useLocationStore();
   const membersArray = Object.values(members).filter(Boolean);
   const authUserId = useAuthStore((s) => s.userId);
   const authStatus = useAuthStore((s) => s.status);
@@ -330,6 +331,12 @@ export default function MapScreen() {
     useConnectionStore();
   const bannerOffset = connStatus === "offline" ? 48 : 0;
 
+  // Retry a failed sharing-state sync as soon as connectivity returns.
+  useEffect(() => {
+    if (connStatus !== "online") return;
+    void syncPendingSharingState().catch(() => false);
+  }, [connStatus]);
+
   const applyCircle = useCallback(
     (circle: any) => {
       setCircleNameState(circle.name);
@@ -351,6 +358,7 @@ export default function MapScreen() {
             isCharging: m.isCharging ?? false,
             lastSeenAt: m.lastSeenAt || new Date().toISOString(),
             status: m.status,
+            sharingPaused: m.sharingPaused === true,
           }));
         circleMemberIdsRef.current = new Set(seeded.map((m: any) => m.userId));
         setMembers(seeded);
@@ -572,6 +580,7 @@ export default function MapScreen() {
         isCharging={member.isCharging}
         lastSeenAt={member.lastSeenAt}
         status={member.status}
+        sharingPaused={member.sharingPaused === true}
         isSelected={isSelected}
         isUrgent={isUrgent}
         onPress={() => {
@@ -1165,6 +1174,7 @@ export default function MapScreen() {
     if (!bootComplete || appState !== "active" || !circleId || !myUserId) return;
     // Defer so setState isn't called synchronously inside the effect body.
     setTimeout(() => void reloadCircle(), 0);
+    void syncPendingSharingState().catch(() => false);
 
     // Apply any sampling-mode change detected while backgrounded. Android
     // rejects starting the location foreground service from the background,
@@ -1179,15 +1189,16 @@ export default function MapScreen() {
   }, [appState, bootComplete, circleId, myUserId, reloadCircle]);
 
   const handleResumeSharing = useCallback(async () => {
-    await applySharingPaused(false, myUserId).catch(() => undefined);
     setSharingPaused(false);
+    if (myUserId) setMemberSharingPaused(myUserId, false);
+    void applySharingPaused(false, myUserId).catch(() => false);
     const bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
     if (bg?.status === "granted") {
       setBgPermissionMissing(false);
     } else {
       setBgPermissionMissing(true);
     }
-  }, [myUserId]);
+  }, [myUserId, setMemberSharingPaused]);
 
   // Refresh pause/permission state whenever the map regains focus
   // (e.g. returning from Circle Settings or system Settings).
@@ -1195,6 +1206,7 @@ export default function MapScreen() {
     useCallback(() => {
       let cancelled = false;
       (async () => {
+        void syncPendingSharingState().catch(() => false);
         const paused = await getSharingPaused().catch(() => false);
         if (!cancelled) setSharingPaused(paused);
         const bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
@@ -1316,6 +1328,7 @@ export default function MapScreen() {
             placeName: existing?.placeName ?? null,
             distanceMeters: existing?.distanceMeters ?? null,
             status: existing?.status,
+            sharingPaused: existing?.sharingPaused ?? false,
           });
         })
         .subscribe((status) => {
@@ -1333,6 +1346,12 @@ export default function MapScreen() {
         config: { private: true },
       });
       sosChannel
+      .on("broadcast", { event: "sharing_state" }, ({ payload }: any) => {
+        const userId = typeof payload?.userId === "string" ? payload.userId : null;
+        if (!userId || userId === myUserId) return;
+        if (!circleMemberIdsRef.current.has(userId)) return;
+        setMemberSharingPaused(userId, payload?.sharingPaused === true);
+      })
         .on("broadcast", { event: "sos" }, ({ payload }: any) => {
           if (!payload?.userId || payload.userId === myUserId) return;
           const now = Date.now();
@@ -1368,6 +1387,7 @@ export default function MapScreen() {
     circleId,
     myUserId,
     setMember,
+    setMemberSharingPaused,
     reloadCircle,
     markReachable,
     markUnreachable,

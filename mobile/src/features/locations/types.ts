@@ -22,6 +22,8 @@ export interface MemberLocation {
   distanceMeters?: number | null;
   /** Online / moving / idle / offline status. */
   status?: "at_place" | "moving" | "idle" | "offline";
+  /** True when this member intentionally paused sharing on their device. */
+  sharingPaused?: boolean;
   trackingStatus?: TrackingStatus;
   trackingReason?: TrackingReason;
 }
@@ -86,4 +88,6 @@ export interface MemberPresence {
   trackingReason?: TrackingReason;
   lastHealthAt?: string | null;
   samplingMode?: "moving" | "stationary" | null;
+  /** True when this member intentionally paused sharing on their device. */
+  sharingPaused?: boolean;
 }

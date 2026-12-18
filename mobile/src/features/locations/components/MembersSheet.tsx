@@ -17,6 +17,7 @@ import { isDevDummyUserId } from "@/features/locations/dev/devSimulatorStore";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { leaveCircle, removeMember } from "@/features/circles/services/circles";
 import { formatDuration, sinceLabel } from "@/features/locations/utils/geo";
+import { isSharingPaused } from "@/features/locations/utils/sharing";
 import { useCirclePresence } from "@/features/locations/hooks/useCirclePresence";
 
 type MembersSheetProps = {
@@ -32,7 +33,8 @@ type MembersSheetProps = {
   selectedUserId?: string | null;
 };
 
-function presenceColor(status: string | undefined): string {
+function presenceColor(status: string | undefined, paused = false): string {
+  if (paused) return GLASS_PURPLE;
   switch (status) {
     case "offline": return "#9CA3AF";
     case "idle": return "#F59E0B";
@@ -81,6 +83,7 @@ export function MembersSheet({
     isCharging: boolean;
     lastSeenAt: string;
     status?: string;
+    sharingPaused?: boolean;
   }[];
 
   const {
@@ -174,16 +177,21 @@ export function MembersSheet({
             const place = p?.place;
             const duration = p?.durationMinutes ?? 0;
             const since = p?.since ?? m.lastSeenAt;
+            const lastSeen = p?.lastSeenAt ?? m.lastSeenAt;
+            const paused = isSharingPaused(m, p);
             const battery = p?.batteryLevel ?? m.batteryLevel ?? null;
             const isCharging = p?.isCharging ?? m.isCharging;
-            let dotColor = presenceColor(status);
+            let dotColor = presenceColor(status, paused);
             const role = roles[m.userId];
             const isSelf = m.userId === myUserId;
 
             // Status line text.
             let statusText: string;
             let statusSub: string;
-            if (!p && presenceLoading) {
+            if (paused) {
+              statusText = "Sharing paused";
+              statusSub = lastSeen ? `Last seen ${sinceLabel(lastSeen)}` : "Location hidden";
+            } else if (!p && presenceLoading) {
               statusText = "Checking location…";
               statusSub = battery != null ? `${Math.round(battery)}%` : ",";
             } else if (trackingStatus === "stopped_updating") {

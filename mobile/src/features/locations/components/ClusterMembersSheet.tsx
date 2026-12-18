@@ -36,13 +36,20 @@ export function ClusterMembersSheet({ onClose, members, onSelect }: ClusterMembe
       ) : (
         <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
           {members.map((m) => {
+            const paused = m.sharingPaused === true;
             const status = m.status ?? "idle";
-            const metaParts: string[] = [statusLabel(status)];
+            const metaParts: string[] = [];
+            if (paused) {
+              metaParts.push("Sharing paused");
+              if (m.lastSeenAt) metaParts.push(`Last seen ${sinceLabel(m.lastSeenAt)}`);
+            } else {
+              metaParts.push(statusLabel(status));
+              if (status !== "offline" && m.lastSeenAt) {
+                metaParts.push(`Since ${sinceLabel(m.lastSeenAt)}`);
+              }
+            }
             if (m.batteryLevel != null) {
               metaParts.push(`${Math.round(m.batteryLevel)}%${m.isCharging ? " · charging" : ""}`);
-            }
-            if (status !== "offline" && m.lastSeenAt) {
-              metaParts.push(`Since ${sinceLabel(m.lastSeenAt)}`);
             }
             return (
               <TouchableOpacity

@@ -609,7 +609,7 @@ class SosAlarmService : Service() {
         val mp = MediaPlayer()
         mp.setAudioAttributes(audioAttributes)
         resources.openRawResource(resId).use { input ->
-          val cached = File(cacheDir, "sos_alarm_playback.wav")
+          val cached = File(cacheDir, "sos_alarm_playback.mp3")
           cached.outputStream().use { output -> input.copyTo(output) }
           mp.setDataSource(cached.absolutePath)
         }

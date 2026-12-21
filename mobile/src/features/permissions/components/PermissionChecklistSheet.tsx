@@ -12,10 +12,12 @@ import {
 
 import {
   getBackgroundLocationStatus,
+  getDndAccessStatus,
   getForegroundLocationStatus,
   getNotificationStatus,
   openAppSettings,
   openBatteryOptimizationSettings,
+  openDndAccessSettings,
   requestBackgroundLocation,
   requestForegroundLocation,
   requestNotifications,
@@ -45,16 +47,18 @@ export function PermissionChecklistSheet({
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const refreshActionability = useCallback(async () => {
-    const [fg, bg, notifications] = await Promise.all([
+    const [fg, bg, notifications, dnd] = await Promise.all([
       getForegroundLocationStatus().catch(() => null),
       getBackgroundLocationStatus().catch(() => null),
       getNotificationStatus().catch(() => null),
+      getDndAccessStatus().catch(() => null),
     ]);
 
     setNeedsSettings((previous) => {
       const next: Record<string, boolean> = {
         ...previous,
         batteryOptimization: true,
+        dndAccess: true,
       };
       if (fg) {
         next.locationForeground = fg.status !== "granted" && !fg.canAskAgain;
@@ -65,6 +69,9 @@ export function PermissionChecklistSheet({
       if (notifications) {
         next.notifications =
           notifications.status !== "granted" && !notifications.canAskAgain;
+      }
+      if (dnd) {
+        next.dndAccess = true;
       }
       return next;
     });
@@ -104,13 +111,17 @@ export function PermissionChecklistSheet({
         const openSettingsFor = async () => {
           if (key === "batteryOptimization" && Platform.OS === "android") {
             await openBatteryOptimizationSettings();
+          } else if (key === "dndAccess" && Platform.OS === "android") {
+            await openDndAccessSettings();
           } else {
             await openAppSettings();
           }
         };
 
         const opensSettings =
-          key === "batteryOptimization" || needsSettings[key] === true;
+          key === "batteryOptimization" ||
+          key === "dndAccess" ||
+          needsSettings[key] === true;
 
         if (opensSettings) {
           await openSettingsFor();
@@ -169,6 +180,7 @@ export function PermissionChecklistSheet({
     locationBackground: "location-outline",
     notifications: "notifications-outline",
     batteryOptimization: "battery-charging-outline",
+    dndAccess: "volume-high-outline",
   };
 
   return (
@@ -208,6 +220,7 @@ export function PermissionChecklistSheet({
               {missingKeys.map((key) => {
                 const opensSettings =
                   key === "batteryOptimization" ||
+                  key === "dndAccess" ||
                   needsSettings[key] === true;
                 const actionLabel = opensSettings ? "Open Settings" : "Allow";
                 return (
@@ -269,6 +282,8 @@ function titleFor(key: string): string {
       return "Notifications";
     case "batteryOptimization":
       return "Battery optimization";
+    case "dndAccess":
+      return "SOS alarm access";
     default:
       return key;
   }
@@ -290,6 +305,8 @@ function subtitleFor(key: string, opensSettings: boolean): string {
         : "Needed for SOS and place alerts.";
     case "batteryOptimization":
       return "Needed so Android doesn't stop background location.";
+    case "dndAccess":
+      return "Allows SOS alarms to ring even when Do Not Disturb is on.";
     default:
       return "Open device Settings to change this.";
   }

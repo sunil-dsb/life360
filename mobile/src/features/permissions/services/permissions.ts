@@ -6,7 +6,12 @@ import {
   syncDevicePushToken,
 } from "@/features/notifications/services/pushTokens";
 import * as IntentLauncher from "expo-intent-launcher";
-import { Linking, Platform } from "react-native";
+import { AppState, Linking, Platform } from "react-native";
+
+import {
+  isSosDndAccessGranted,
+  openSosDndAccessSettings,
+} from "@/features/notifications/services/sosAlarm";
 
 import {
   getBatteryPrompted,
@@ -170,6 +175,7 @@ export type PermissionState = {
   locationBackground: "granted" | "denied" | "undetermined";
   notifications: "granted" | "denied" | "undetermined";
   batteryOptimization: "exempt" | "not-exempt" | "unknown";
+  dndAccess: boolean | null;
   locationServicesEnabled: boolean | null;
 };
 
@@ -181,8 +187,10 @@ export async function readAllPermissions(): Promise<PermissionState> {
   ]);
 
   let battery: PermissionState["batteryOptimization"] = "unknown";
+  let dndAccess: boolean | null = null;
   if (Platform.OS === "android") {
     battery = (await isBatteryOptimizationExempt()) ? "exempt" : "not-exempt";
+    dndAccess = isDndAccessRequired() ? isSosDndAccessGranted() : true;
   }
 
   let locationServicesEnabled: boolean | null = null;
@@ -197,8 +205,63 @@ export async function readAllPermissions(): Promise<PermissionState> {
     locationBackground: mapLocationStatus(bg.status),
     notifications: mapNotificationStatus(notif.status),
     batteryOptimization: battery,
+    dndAccess,
     locationServicesEnabled,
   };
+}
+
+/**
+ * Android 15+ (API 35+) blocks apps targeting 35+ from turning off global
+ * Do Not Disturb. The native alarm still plays through DND modes that allow
+ * alarms, so DND access is only required on Android 14 and older.
+ */
+export function isDndAccessRequired(): boolean {
+  return Platform.OS === "android" && Number(Platform.Version) < 35;
+}
+
+export async function getDndAccessStatus(): Promise<{
+  granted: boolean;
+  status: "granted" | "denied";
+  canAskAgain: boolean;
+}> {
+  if (!isDndAccessRequired()) {
+    return { granted: true, status: "granted", canAskAgain: true };
+  }
+  const granted = isSosDndAccessGranted();
+  return { granted, status: granted ? "granted" : "denied", canAskAgain: true };
+}
+
+export async function openDndAccessSettings(): Promise<void> {
+  if (Platform.OS !== "android") return;
+  openSosDndAccessSettings();
+}
+
+/**
+ * Opens the system Do Not Disturb access page and resolves when the app
+ * returns to foreground, so the setup flow can re-check the grant.
+ */
+export async function requestDndAccessViaSettings(): Promise<{
+  granted: boolean;
+  canAskAgain: boolean;
+}> {
+  if (!isDndAccessRequired()) return { granted: true, canAskAgain: true };
+  if (isSosDndAccessGranted()) return { granted: true, canAskAgain: true };
+  const opened = openSosDndAccessSettings();
+  if (!opened) return { granted: false, canAskAgain: true };
+
+  await new Promise<void>((resolve) => {
+    let leftApp = AppState.currentState !== "active";
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next !== "active") {
+        leftApp = true;
+      } else if (leftApp) {
+        sub.remove();
+        resolve();
+      }
+    });
+  });
+
+  return { granted: isSosDndAccessGranted(), canAskAgain: true };
 }
 
 function mapLocationStatus(status: string): PermissionState["locationForeground"] {
@@ -263,7 +326,7 @@ export async function postPermissionReminderNotification(
     await Notifications.scheduleNotificationAsync({
       content: {
         title: "SafeCordon needs permissions",
-        body: `${missingCount} permission(s) are off - location, background sharing, or notifications.`,
+        body: `${missingCount} permission(s) are off - location, notifications, battery, or SOS alarm access.`,
         sound: false,
       },
       trigger: null,

@@ -20,7 +20,7 @@ const DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token";
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type PushKind = "sos" | "place_event";
+type PushKind = "sos" | "place_event" | "sos_cancel";
 
 type ServiceAccount = {
   project_id: string;
@@ -34,6 +34,7 @@ type ClaimedEvent = {
   id: string;
   circle_id: string;
   user_id: string;
+  actor_id?: string | null;
   actor_name?: string;
   display_name?: string | null;
   place_name?: string;
@@ -323,14 +324,19 @@ async function rpc<T = any>(name: string, args: Record<string, unknown>): Promis
 
 async function getRecipientTokens(
   circleId: string,
-  actorId: string,
+  actorId: string | null,
 ): Promise<TokenRow[]> {
   const members = await restJson<{ user_id: string }[]>(
     `circle_members?circle_id=eq.${encodeURIComponent(circleId)}&select=user_id`,
   );
   const userIds = (members ?? [])
     .map((member) => member.user_id)
-    .filter((id): id is string => typeof id === "string" && id.length > 0 && id !== actorId);
+    .filter(
+      (id): id is string =>
+        typeof id === "string" &&
+        id.length > 0 &&
+        (actorId === null || id !== actorId),
+    );
 
   if (userIds.length === 0) return [];
 
@@ -395,6 +401,27 @@ async function deleteInvalidToken(token: string): Promise<void> {
 }
 
 function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unknown> {
+  if (event.kind === "sos_cancel") {
+    // Data-only, high priority: wakes the Android app's native FCM handler in
+    // foreground/background and stops any ringing SOS alarm without showing a
+    // new notification.
+    return {
+      token,
+      data: {
+        type: "sos_cancelled",
+        event_id: event.id,
+        circle_id: event.circle_id,
+        user_id: event.user_id,
+        actor_id: event.actor_id ?? "",
+        url: "safecordon://map",
+      },
+      android: {
+        priority: "high",
+        ttl: "300s",
+      },
+    };
+  }
+
   const isSos = event.kind === "sos";
   const name = isSos
     ? clip(event.display_name || "Someone", 80)
@@ -424,6 +451,13 @@ function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unk
         : `${name} arrived at ${place}`;
     data.place_name = place;
     data.event_type = event.event_type ?? "";
+  }
+
+  // Include the display text in `data` too: the Android app's native FCM
+  // handler builds the SOS alarm notification from these fields.
+  if (isSos) {
+    data.title = clip(title, 100);
+    data.body = clip(body, 220);
   }
 
   return {
@@ -523,7 +557,10 @@ async function sendFcmMessage(
 }
 
 async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
-  const tokens = await getRecipientTokens(event.circle_id, event.user_id);
+  // Cancel messages go to every circle member (including the canceller's
+  // other devices) so any ringing alarm stops. Normal events exclude sender.
+  const actorId = event.kind === "sos_cancel" ? null : event.user_id;
+  const tokens = await getRecipientTokens(event.circle_id, actorId);
   if (tokens.length === 0) {
     return { sent: 0, alreadySent: 0, invalidTokens: 0, transientFailures: 0 };
   }
@@ -619,10 +656,11 @@ Deno.serve(async (request: Request) => {
 
   const kind = payload?.kind;
   const id = String(payload?.id ?? "");
-  if (kind !== "sos" && kind !== "place_event") {
+  if (kind !== "sos" && kind !== "place_event" && kind !== "sos_cancel") {
     return jsonResponse({ error: "Unsupported push kind" }, 400);
   }
-  const validId = kind === "sos" ? UUID_RE.test(id) : /^[0-9]+$/.test(id);
+  const validId =
+    kind === "place_event" ? /^[0-9]+$/.test(id) : UUID_RE.test(id);
   if (!validId) {
     return jsonResponse({ error: "Invalid event id" }, 400);
   }

@@ -77,6 +77,7 @@ export const usePermissionStore = create<PermissionStore>((set, get) => ({
       count++;
     if (s.notifications !== "granted") count++;
     if (s.batteryOptimization === "not-exempt") count++;
+    if (s.dndAccess === false) count++;
     return count;
   },
 

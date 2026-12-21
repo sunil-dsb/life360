@@ -92,7 +92,49 @@ native build, `getDevicePushTokenAsync()` fails and `push_tokens` stays empty.
 The fresh prebuild also copies `sos_alarm.wav` into Android `res/raw`; without
 it, the SOS alarm channel falls back to the default notification sound.
 
-## 6. Verify
+## 7. Native SOS alarm + cancel SOS (migration 0015)
+
+The mobile app includes a local Android module (`mobile/modules/sos-alarm`)
+that handles SOS pushes natively:
+
+- `SosFirebaseMessagingService` intercepts `type=sos` FCM messages before
+  Expo/Firebase displays them, then starts the `mediaPlayback` foreground
+  service `SosAlarmService`.
+- `SosAlarmService` loops `res/raw/sos_alarm.wav` on `USAGE_ALARM`, raises the
+  alarm volume if it is 0, vibrates, holds a partial wake lock, and shows a
+  public alarm notification with **Dismiss alarm**. This bypasses Vibrate and
+  Silent ringer modes and works while the app is backgrounded or swiped away
+  (FCM cannot deliver after the user force-stops the app).
+- DND: `USAGE_ALARM` plays in normal/priority DND and Alarms-only DND. Android
+  15+ (targetSdk 35+) blocks apps from turning off the user's global DND, so
+  Total silence (which mutes the alarm stream on the OS side) suppresses sound
+  even for alarm apps. On Android 14 and older the app can request DND access
+  (`ACCESS_NOTIFICATION_POLICY`) to temporarily clear total-silence DND while
+  the alarm is active.
+- Opening the app from the alarm notification stops the local alarm; the map
+  focus effect also calls the native `stopSosAlarm()`.
+
+Cancelling SOS:
+
+1. Run `supabase/migrations/0015_sos_cancel.sql` in the Supabase SQL Editor.
+   It adds `cancelled_at` / `cancelled_by` / cancel push columns to
+   `sos_events`, adds the `cancel_sos(uuid)` RPC (callable by any circle
+   member), extends `claim_push_event` / `complete_push_event` /
+   `retry_pending_push_events` for `sos_cancel`, and triggers a cancel push.
+2. Redeploy `send-push` with the updated code. It handles `kind: "sos_cancel"`
+   by sending a high-priority data-only FCM message (`type: "sos_cancelled"`).
+   `SosFirebaseMessagingService` receives it in foreground/background and calls
+   `SosAlarmService.stopAlarm()`; no new notification is shown.
+3. Sender: the bottom `SOS` pill becomes **Cancel SOS** while an SOS is active;
+   `SosSheet` shows the active state and a **Cancel SOS** button. The active SOS
+   is restored from the server on foreground/launch.
+4. Receiver: `SosAlertDialog` has **Cancel SOS for everyone** in addition to
+   view/dismiss, and a local **Dismiss alarm** notification action silences only
+   this device. `cancel_sos` broadcasts `sos_cancelled` on
+   `circle:<circle_id>:sos` so all foreground apps close the alert and the
+   sender's active state clears.
+
+## Verify
 
 1. Sign in on an Android device and grant notifications. Confirm a row appears
    in `public.push_tokens` with `provider = 'fcm'` and a long FCM token.
@@ -132,6 +174,16 @@ limit 10;
   vibration, and public lockscreen visibility. Place alerts keep the normal
   `places` channel. The channel id is new because Android does not allow
   changing sound/importance of an existing channel.
+- The `sos_ring` channel follows the device's ringer mode; however the mobile
+  app's native `SosAlarmService` plays the same alarm directly on `USAGE_ALARM`,
+  so SOS rings even when the system notification channel would be silent
+  (Vibrate/Silent, normal DND and Alarms-only DND). Total silence DND (which
+  mutes alarm audio in the OS) is the exception on Android 15+.
+- After changing `send-push`, redeploy the Edge Function in Supabase — the
+  mobile app creates channels and runs the native alarm, but the server decides
+  which `channel_id` each push targets and sends the `sos_cancelled` message.
+  On Android 15+ the `send-push` notification channel still matters for older
+  app builds that don't have the native SOS alarm module.
 - `place_events` and `sos_events` are marked `notified_at` only after every
   deliverable token succeeds or is permanently invalid. Transient failures keep
   the event pending; the cron retries and `push_deliveries` skips tokens that

@@ -1,4 +1,5 @@
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   StyleSheet,
@@ -10,7 +11,7 @@ import {
 import { BlurView } from "expo-blur";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import Animated, { useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useGlassBlurTarget } from "@/shared/components/GlassBlurTarget";
 import {
@@ -28,6 +29,7 @@ import { haversineMeters } from "@/features/locations/utils/geo";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 
 type SosAlert = {
+  eventId?: string | null;
   userId: string;
   displayName: string | null;
   lat: number;
@@ -43,6 +45,7 @@ type SosAlertDialogProps = {
   myLng: number | null;
   onDismiss: () => void;
   onViewOnMap: (alert: SosAlert) => void;
+  onCancelSos?: (alert: SosAlert) => Promise<void> | void;
 };
 
 /**
@@ -66,11 +69,24 @@ export function SosAlertDialog({
   myLng,
   onDismiss,
   onViewOnMap,
+  onCancelSos,
 }: SosAlertDialogProps) {
   const { address } = useReverseGeocode(
     alert?.lat ?? null,
     alert?.lng ?? null,
   );
+  const alertKey = alert
+    ? `${alert.eventId ?? alert.userId}:${alert.receivedAt}`
+    : "";
+  // Cancel state is scoped to the current alert without a reset effect.
+  const [cancelState, setCancelState] = useState<{
+    key: string;
+    busy: boolean;
+    error: string | null;
+  } | null>(null);
+  const cancelBusy = cancelState?.key === alertKey && cancelState.busy;
+  const cancelError =
+    cancelState?.key === alertKey ? cancelState.error : null;
   const distanceMeters = useMemo(() => {
     if (!alert || myLat == null || myLng == null) return null;
     return haversineMeters(myLat, myLng, alert.lat, alert.lng);
@@ -123,6 +139,22 @@ export function SosAlertDialog({
     : null;
 
   const isSelf = myUserId ? myUserId === alert?.userId : false;
+
+  const handleCancelSos = useCallback(async () => {
+    if (!alert || !onCancelSos || cancelBusy) return;
+    setCancelState({ key: alertKey, busy: true, error: null });
+    try {
+      await onCancelSos(alert);
+      setCancelState({ key: alertKey, busy: false, error: null });
+    } catch (e) {
+      setCancelState({
+        key: alertKey,
+        busy: false,
+        error:
+          e instanceof Error ? e.message : "Could not cancel SOS. Please try again.",
+      });
+    }
+  }, [alert, alertKey, onCancelSos, cancelBusy]);
 
   const blurTarget = useGlassBlurTarget();
 
@@ -184,6 +216,27 @@ export function SosAlertDialog({
             <Text style={styles.secondaryText}>Dismiss</Text>
           </TouchableOpacity>
         </View>
+        {onCancelSos && !isSelf ? (
+          <>
+            {cancelError ? (
+              <Text style={styles.cancelError}>{cancelError}</Text>
+            ) : null}
+            <TouchableOpacity
+              style={styles.cancelSosButton}
+              onPress={() => void handleCancelSos()}
+              activeOpacity={0.8}
+              disabled={cancelBusy}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel SOS for everyone"
+            >
+              {cancelBusy ? (
+                <ActivityIndicator size="small" color={GLASS_RED} />
+              ) : (
+                <Text style={styles.cancelSosText}>Cancel SOS for everyone</Text>
+              )}
+            </TouchableOpacity>
+          </>
+        ) : null}
       </>
     );
 
@@ -346,6 +399,26 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "600",
     color: BUTTON_INK_ROSE,
+  },
+  cancelError: {
+    fontSize: 12,
+    color: GLASS_RED,
+    textAlign: "center",
+    marginTop: 10,
+  },
+  cancelSosButton: {
+    marginTop: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 36,
+  },
+  cancelSosText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: GLASS_RED,
+    textDecorationLine: "underline",
   },
 });
 

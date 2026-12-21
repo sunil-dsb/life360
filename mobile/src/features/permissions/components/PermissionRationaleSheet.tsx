@@ -10,13 +10,14 @@ import {
   SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
 
-import { openAppSettings } from "../services/permissions";
+import { isDndAccessRequired, openAppSettings } from "../services/permissions";
 
 export type Step =
   | "locationForeground"
   | "locationBackground"
   | "notifications"
   | "batteryOptimization"
+  | "dndAccess"
   | "done";
 
 /** Result of a permission request / status check for a step. */
@@ -67,7 +68,9 @@ export function PermissionRationaleSheet({
       "locationBackground",
       "notifications",
       ...((Platform.OS === "android"
-        ? ["batteryOptimization"]
+        ? isDndAccessRequired()
+          ? ["batteryOptimization", "dndAccess"]
+          : ["batteryOptimization"]
         : []) as Step[]),
       "done",
     ],
@@ -157,6 +160,7 @@ export function PermissionRationaleSheet({
     locationBackground: "location-outline",
     notifications: "notifications-outline",
     batteryOptimization: "battery-charging-outline",
+    dndAccess: "notifications-outline",
     done: "checkmark-circle-outline",
   };
 
@@ -290,6 +294,19 @@ function stepConfig(step: Step) {
         ],
         allowLabel: "Exempt from battery optimization",
       };
+    case "dndAccess":
+      return {
+        icon: "notifications-outline",
+        title: "SOS alarm access",
+        body:
+          "During an SOS, SafeCordon needs to ring the alarm even if Do Not Disturb is on. Granting Do Not Disturb access lets the SOS alarm override DND until it is cancelled or dismissed.",
+        bullets: [
+          "SOS rings while Do Not Disturb is on",
+          "Works while the phone is silent or vibrating",
+          "DND is restored as soon as the alarm ends",
+        ],
+        allowLabel: "Allow Do Not Disturb access",
+      };
     case "done":
       return {
         icon: "checkmark-circle-outline",
@@ -360,6 +377,18 @@ function denialConfig(step: Step) {
         bullets: [
           "More reliable background location updates",
           "Alerts arrive on time even when the device is idle",
+        ],
+        allowLabel: "Try again",
+      };
+    case "dndAccess":
+      return {
+        icon: "notifications-off-outline",
+        title: "SOS alarm access is off",
+        body:
+          "Without Do Not Disturb access, SafeCordon can't override DND during an SOS alarm. Open this page and allow SafeCordon so SOS can ring in DND.",
+        bullets: [
+          "SOS rings while Do Not Disturb is on",
+          "Works in silent and vibrate modes",
         ],
         allowLabel: "Try again",
       };

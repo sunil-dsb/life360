@@ -27,18 +27,37 @@ type SosSheetProps = {
   lng: number;
   /** How many other circle members will be notified. Shown in the confirm copy. */
   memberCount?: number;
+  /** Currently active SOS owned by this user, if any. */
+  activeSosId?: string | null;
+  /** Called after a new SOS event is created. */
+  onSent?: (eventId: string) => void;
+  /** Cancels the active SOS for the whole circle. */
+  onCancelSos?: (eventId: string) => Promise<void>;
 };
 
 const HOLD_MS = 1500;
 
-export function SosSheet({ onClose, lat, lng, memberCount = 0 }: SosSheetProps) {
-  const [state, setState] = React.useState<"confirm" | "sending" | "success" | "error">(
-    "confirm",
-  );
+export function SosSheet({
+  onClose,
+  lat,
+  lng,
+  memberCount = 0,
+  activeSosId = null,
+  onSent,
+  onCancelSos,
+}: SosSheetProps) {
+  const [state, setState] = React.useState<
+    "confirm" | "sending" | "success" | "error" | "cancelled"
+  >("confirm");
   const [error, setError] = React.useState<string | null>(null);
+  const [sentEventId, setSentEventId] = React.useState<string | null>(null);
+  const [cancelBusy, setCancelBusy] = React.useState(false);
+  const [cancelError, setCancelError] = React.useState<string | null>(null);
   const holdProgress = useSharedValue(0);
   const holdTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const isHoldingRef = React.useRef(false);
+
+  const activeId = sentEventId ?? activeSosId ?? null;
 
   const targetFillStyle = useAnimatedStyle(() => ({
     transform: [{ scale: holdProgress.value }],
@@ -54,14 +73,17 @@ export function SosSheet({ onClose, lat, lng, memberCount = 0 }: SosSheetProps) 
     }
     setState("sending");
     setError(null);
+    setCancelError(null);
     try {
-      await sendSOS(circleId, lat, lng);
+      const result = await sendSOS(circleId, lat, lng);
+      setSentEventId(result.eventId);
+      onSent?.(result.eventId);
       setState("success");
     } catch (e: any) {
       setState("error");
       setError(e?.message || "SOS failed to send.");
     }
-  }, [lat, lng]);
+  }, [lat, lng, onSent]);
 
   const startHold = useCallback(() => {
     if (state !== "confirm") return;
@@ -88,16 +110,38 @@ export function SosSheet({ onClose, lat, lng, memberCount = 0 }: SosSheetProps) 
   }, [holdProgress]);
 
   const handleDismiss = useCallback(() => {
-    if (state === "success" || state === "error") {
+    if (state === "success" || state === "error" || state === "cancelled") {
       setState("confirm");
       setError(null);
+      setCancelError(null);
+      setSentEventId(null);
     }
     onClose();
   }, [state, onClose]);
 
+  const handleCancelSos = useCallback(async () => {
+    if (!activeId || cancelBusy) return;
+    setCancelBusy(true);
+    setCancelError(null);
+    try {
+      if (onCancelSos) {
+        await onCancelSos(activeId);
+      }
+      setSentEventId(null);
+      setState("cancelled");
+    } catch (e: any) {
+      setCancelError(e?.message || "Could not cancel SOS. Please try again.");
+    } finally {
+      setCancelBusy(false);
+    }
+  }, [activeId, cancelBusy, onCancelSos]);
+
   const recipientsText = memberCount > 0
     ? `${memberCount} circle member${memberCount === 1 ? "" : "s"}`
     : "your circle";
+
+  const showActiveCard =
+    !!activeId && state !== "sending" && state !== "cancelled";
 
   return (
     <View>
@@ -109,7 +153,7 @@ export function SosSheet({ onClose, lat, lng, memberCount = 0 }: SosSheetProps) 
       />
 
       <View style={styles.content}>
-        {state === "confirm" && (
+        {state === "confirm" && !activeId && (
           <View style={styles.confirm}>
             {/* Hold-to-send target */}
             <Pressable
@@ -159,19 +203,56 @@ export function SosSheet({ onClose, lat, lng, memberCount = 0 }: SosSheetProps) 
           </View>
         )}
 
-        {state === "success" && (
+        {showActiveCard && (
           <View style={styles.stateCard}>
             <View style={styles.checkWrap}>
-              <Ionicons name="checkmark-circle-outline" size={40} color={GLASS_GREEN} />
+              <Ionicons
+                name={state === "success" ? "checkmark-circle-outline" : "alert-circle-outline"}
+                size={40}
+                color={state === "success" ? GLASS_GREEN : GLASS_RED}
+              />
             </View>
-            <Text style={styles.stateTitle}>Your circle has been alerted</Text>
-            <Text style={styles.stateSub}>
-              {recipientsText} have been notified with your location.
+            <Text style={styles.stateTitle}>
+              {state === "success"
+                ? "Your circle has been alerted"
+                : "SOS is active"}
             </Text>
+            <Text style={styles.stateSub}>
+              {state === "success"
+                ? `${recipientsText} have been notified with your location.`
+                : `${recipientsText} can see your SOS and location.`}
+            </Text>
+            {cancelError && <Text style={styles.errorText}>{cancelError}</Text>}
+            <TouchableOpacity
+              style={styles.cancelSosButton}
+              onPress={() => void handleCancelSos()}
+              disabled={cancelBusy}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel SOS for everyone"
+            >
+              <Text style={styles.cancelSosText}>
+                {cancelBusy ? "Cancelling SOS..." : "Cancel SOS"}
+              </Text>
+            </TouchableOpacity>
             <TouchableOpacity style={styles.done} onPress={handleDismiss}>
               <Text style={styles.doneText}>Done</Text>
             </TouchableOpacity>
             <Text style={styles.staySafe}>Stay where you are if it’s safe.</Text>
+          </View>
+        )}
+
+        {state === "cancelled" && (
+          <View style={styles.stateCard}>
+            <View style={styles.checkWrap}>
+              <Ionicons name="checkmark-circle-outline" size={40} color={GLASS_GREEN} />
+            </View>
+            <Text style={styles.stateTitle}>SOS cancelled</Text>
+            <Text style={styles.stateSub}>
+              Everyone in your circle has been told the SOS was cancelled.
+            </Text>
+            <TouchableOpacity style={styles.done} onPress={handleDismiss}>
+              <Text style={styles.doneText}>Done</Text>
+            </TouchableOpacity>
           </View>
         )}
 
@@ -343,6 +424,20 @@ const styles: Record<string, any> = {
     ...elevatedButtonStyle("danger", "compact"),
   },
   retryText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#FFFFFF",
+  },
+  cancelSosButton: {
+    marginTop: 4,
+    paddingHorizontal: 24,
+    paddingVertical: 10,
+    borderRadius: 999,
+    alignItems: "center",
+    justifyContent: "center",
+    ...elevatedButtonStyle("danger", "compact"),
+  },
+  cancelSosText: {
     fontSize: 14,
     fontWeight: "600",
     color: "#FFFFFF",

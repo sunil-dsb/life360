@@ -112,7 +112,6 @@ import {
   type PermissionState,
 } from "@/features/permissions/services/permissions";
 import { PermissionSetup } from "@/features/permissions/components/PermissionSetup";
-import { PermissionReminderBanner, buildReasons } from "@/features/permissions/components/PermissionReminderBanner";
 import { PermissionChecklistSheet } from "@/features/permissions/components/PermissionChecklistSheet";
 import { LocationSettingsModal } from "@/features/permissions/components/LocationSettingsModal";
 import { stopSosAlarm } from "@/features/notifications/services/sosAlarm";
@@ -312,14 +311,13 @@ export default function MapScreen() {
 
   // Sharing pause state.
   const [sharingPaused, setSharingPaused] = useState(false);
-  const [bgPermissionMissing, setBgPermissionMissing] = useState(false);
 
-  // Permission setup + reminder state.
+  // Permission setup + permission sheet state.
   const bootComplete = useAppBootStore((s) => s.bootComplete);
   const permissionSetupDone = usePermissionStore((s) => s.setupDone);
-  const [showReminderBanner, setShowReminderBanner] = useState(false);
   const [showChecklistSheet, setShowChecklistSheet] = useState(false);
   const [missingKeys, setMissingKeys] = useState<string[]>([]);
+  const [permissionState, setPermissionState] = useState<PermissionState | null>(null);
 
   // Foreground place arrival/left banner from place_events Realtime.
   const [placeEventBanner, setPlaceEventBanner] = useState<string | null>(null);
@@ -345,9 +343,7 @@ export default function MapScreen() {
   const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
   const [roles, setRoles] = useState<Record<string, string>>({});
   const [circleError, setCircleError] = useState<string | null>(null);
-  const { status: connStatus, markReachable, markUnreachable } =
-    useConnectionStore();
-  const bannerOffset = connStatus === "offline" ? 48 : 0;
+  const connStatus = useConnectionStore((s) => s.status);
 
   // Retry a failed sharing-state sync as soon as connectivity returns.
   useEffect(() => {
@@ -686,7 +682,7 @@ export default function MapScreen() {
 
     setPermissionDenied(foregroundDenied);
     setPermissionChecked(true);
-    setBgPermissionMissing(state.locationBackground !== "granted");
+    setPermissionState(state);
 
     if (foregroundDenied) {
       // Drop a stale fix and stop treating the map as actively locating.
@@ -720,7 +716,6 @@ export default function MapScreen() {
 
     const missing = missingPermissionKeys(state);
     setMissingKeys(missing);
-    setShowReminderBanner(missing.length > 0);
 
     if (Platform.OS === "android") {
       if (missing.length > 0) {
@@ -768,7 +763,6 @@ export default function MapScreen() {
 
   const handleAllPermissionsGranted = useCallback(() => {
     setShowChecklistSheet(false);
-    setShowReminderBanner(false);
   }, []);
 
   const handleTurnOnLocationSettings = useCallback(async () => {
@@ -1066,9 +1060,6 @@ export default function MapScreen() {
           if (mounted) setSharingPaused(paused);
 
           const bg = await Location.getBackgroundPermissionsAsync();
-          if (mounted) {
-            setBgPermissionMissing(bg.status !== "granted");
-          }
           if (
             !paused &&
             bg.status === "granted" &&
@@ -1210,12 +1201,6 @@ export default function MapScreen() {
     setSharingPaused(false);
     if (myUserId) setMemberSharingPaused(myUserId, false);
     void applySharingPaused(false, myUserId).catch(() => false);
-    const bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
-    if (bg?.status === "granted") {
-      setBgPermissionMissing(false);
-    } else {
-      setBgPermissionMissing(true);
-    }
   }, [myUserId, setMemberSharingPaused]);
 
   // Refresh pause/permission state whenever the map regains focus
@@ -1230,10 +1215,6 @@ export default function MapScreen() {
         void syncPendingSharingState().catch(() => false);
         const paused = await getSharingPaused().catch(() => false);
         if (!cancelled) setSharingPaused(paused);
-        const bg = await Location.getBackgroundPermissionsAsync().catch(() => null);
-        if (!cancelled && bg) {
-          setBgPermissionMissing(bg.status !== "granted");
-        }
       })();
       return () => {
         cancelled = true;
@@ -1408,11 +1389,11 @@ export default function MapScreen() {
         })
         .subscribe((status) => {
           if (cancelled) return;
+          // Realtime channels rejoin on their own after transient errors; the
+          // global offline banner is owned solely by the health monitor, so a
+          // channel hiccup must not flip connection status here.
           if (status === "SUBSCRIBED") {
-            markReachable();
             void reloadCircle();
-          } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-            markUnreachable(new Error("Realtime connection failed"));
           }
         });
       channels.push(liveChannel);
@@ -1500,8 +1481,6 @@ export default function MapScreen() {
     setMember,
     setMemberSharingPaused,
     reloadCircle,
-    markReachable,
-    markUnreachable,
   ]);
 
   // --- Circle switcher: save, reseed members, resubscribe Realtime ---
@@ -1781,7 +1760,7 @@ export default function MapScreen() {
         )}
 
         {/* Header: circle menu (left) + profile settings avatar (right) */}
-        <View style={[styles.header, { top: insets.top + 8 + bannerOffset }]}>
+        <View style={[styles.header, { top: insets.top + 8 }]}>
           <CircleMenu
             open={activePanel === "circle-menu"}
             onOpenChange={(open) => setActivePanel(open ? "circle-menu" : null)}
@@ -1832,7 +1811,7 @@ export default function MapScreen() {
         )}
 
         {/* Right stack: locate / layers / plus */}
-        <View style={[styles.rightStack, { top: insets.top + 64 + bannerOffset }]}>
+        <View style={[styles.rightStack, { top: insets.top + 64 }]}>
           <GlassIconButton
             icon="locate-outline"
             accessibilityLabel={
@@ -1960,7 +1939,7 @@ export default function MapScreen() {
 
         {__DEV__ && (
           <DevPinSimulator
-            topOffset={insets.top + 64 + bannerOffset}
+            topOffset={insets.top + 64}
             resolveAnchor={async () => {
               const center = await mapRef.current?.getCenter().catch(() => null);
               if (center && (center[0] !== 0 || center[1] !== 0)) {
@@ -2007,17 +1986,27 @@ export default function MapScreen() {
             </Text>
           </GlassPill>
         )}
-        {/* Bottom-left: location-permission-off prompt */}
-        {permissionDenied && (
+        {/* Single permission entry point: opens the full permissions modal. */}
+        {missingKeys.length > 0 && (
           <GlassPill
+            wash="purple"
             onPress={openPermissionChecklist}
-            style={[styles.locatingPill, { bottom: insets.bottom + 85 }]}
+            style={[styles.permissionPill, { bottom: insets.bottom + 95 }]}
+            accessibilityLabel="Permissions off. Open permissions"
           >
-            <Text style={styles.locatingText}>
-              Location permission off · Allow
+            <Ionicons
+              name="shield-checkmark-outline"
+              size={16}
+              color={GLASS_INK_ON_PURPLE}
+            />
+            <Text style={styles.permissionPillText}>
+              {missingKeys.length === 1
+                ? "1 permission off"
+                : `${missingKeys.length} permissions off`}
             </Text>
           </GlassPill>
         )}
+
         {/* Paused sharing chip , tap to resume */}
         {sharingPaused && (
           <GlassPill
@@ -2025,16 +2014,6 @@ export default function MapScreen() {
             style={[styles.sharingChip, { bottom: insets.bottom + 150 }]}
           >
             <Text style={styles.locatingText}>Sharing paused · Resume</Text>
-          </GlassPill>
-        )}
-
-        {/* Background permission off chip , tap to re-open the permission checklist */}
-        {bgPermissionMissing && !sharingPaused && (
-          <GlassPill
-            onPress={openPermissionChecklist}
-            style={[styles.sharingChip, { bottom: insets.bottom + 95 }]}
-          >
-            <Text style={styles.locatingText}>Background sharing off</Text>
           </GlassPill>
         )}
 
@@ -2167,21 +2146,11 @@ export default function MapScreen() {
           />
         )}
 
-        {/* Reminder banner: shown when a critical permission is off. */}
-        {showReminderBanner && (
-          <PermissionReminderBanner
-            missingCount={missingKeys.length}
-            reasons={buildReasons(missingKeys)}
-            onPress={openPermissionChecklist}
-            onDismiss={() => setShowReminderBanner(false)}
-          />
-        )}
-
-        {/* Checklist sheet: individual Allow / Open settings per permission. */}
+        {/* Permissions modal: all permissions with on/off status and actions. */}
         <PermissionChecklistSheet
           visible={showChecklistSheet}
           onClose={closePermissionChecklist}
-          missingKeys={missingKeys}
+          state={permissionState}
           onPermissionsChanged={handlePermissionsChanged}
           onAllGranted={handleAllPermissionsGranted}
         />
@@ -2301,6 +2270,15 @@ const styles = StyleSheet.create({
   sharingChip: {
     position: "absolute",
     right: 16,
+  },
+  permissionPill: {
+    position: "absolute",
+    right: 16,
+  },
+  permissionPillText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: GLASS_INK_ON_PURPLE,
   },
   bottomBar: {
     position: "absolute",

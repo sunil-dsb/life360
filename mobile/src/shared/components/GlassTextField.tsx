@@ -25,6 +25,8 @@ type GlassTextFieldProps = ViewProps & TextInputProps & {
   backgroundColor?: string;
   /** Fills the width of the container. */
   fullWidth?: boolean;
+  /** Optional accessory rendered at the right end of the input row (e.g. Scan QR). */
+  trailing?: React.ReactNode;
 };
 
 export function GlassTextField({
@@ -35,6 +37,7 @@ export function GlassTextField({
   iconSize = 20,
   backgroundColor,
   fullWidth = true,
+  trailing,
   style,
   value,
   onChangeText,
@@ -115,7 +118,7 @@ export function GlassTextField({
         ]}
         accessibilityState={{ disabled: !editable }}
       >
-        <View style={styles.row}>
+        <View style={[styles.row, trailing ? styles.rowWithTrailing : null]}>
           {icon && (
             <Ionicons
               name={icon}
@@ -144,6 +147,7 @@ export function GlassTextField({
               : { selectionColor: GLASS_PURPLE })}
             {...props}
           />
+          {trailing ? <View style={styles.trailing}>{trailing}</View> : null}
         </View>
       </View>
       {hasError ? (
@@ -190,7 +194,15 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 14,
+    paddingLeft: 14,
+    paddingRight: 14,
+  },
+  rowWithTrailing: {
+    paddingRight: 8,
+  },
+  trailing: {
+    marginLeft: 6,
+    flexShrink: 0,
   },
   icon: {
     marginRight: 10,

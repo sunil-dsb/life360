@@ -8,14 +8,16 @@ import {
   getForegroundLocationStatus,
   getNotificationStatus,
   isBatteryOptimizationExempt,
-  openAppSettings,
   openBatteryOptimizationSettings,
   openDndAccessSettings,
   requestBackgroundLocation,
+  requestBackgroundLocationOrSettings,
   requestBatteryOptimizationExemption,
   requestDndAccessViaSettings,
   requestForegroundLocation,
+  requestForegroundLocationOrSettings,
   requestNotifications,
+  requestNotificationsOrSettings,
 } from "../services/permissions";
 import {
   PermissionRationaleSheet,
@@ -67,11 +69,8 @@ export function PermissionSetup({
         return outcomeFromResponse(await requestNotifications());
       }
       case "batteryOptimization": {
-        await requestBatteryOptimizationExemption();
-        return {
-          granted: await isBatteryOptimizationExempt(),
-          canAskAgain: true,
-        };
+        const granted = await requestBatteryOptimizationExemption();
+        return { granted, canAskAgain: true };
       }
       case "dndAccess": {
         return await requestDndAccessViaSettings();
@@ -87,8 +86,12 @@ export function PermissionSetup({
       await openBatteryOptimizationSettings();
     } else if (step === "dndAccess") {
       await openDndAccessSettings();
+    } else if (step === "notifications") {
+      await requestNotificationsOrSettings();
+    } else if (step === "locationBackground") {
+      await requestBackgroundLocationOrSettings();
     } else {
-      await openAppSettings();
+      await requestForegroundLocationOrSettings();
     }
   }, []);
 

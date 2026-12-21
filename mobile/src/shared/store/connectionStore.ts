@@ -23,12 +23,10 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
   lastError: null,
 
   markReachable: () => {
-    const prev = get().status;
+    if (get().status === "online") return;
     set({ status: "online", lastOkAt: Date.now(), lastError: null });
-    if (prev === "offline") {
-      // Server came back , surfaces can re-fetch on the status change.
-      void get().retry();
-    }
+    // Server came back , surfaces can re-fetch on the status change.
+    void get().retry();
   },
 
   markUnreachable: (err) => {

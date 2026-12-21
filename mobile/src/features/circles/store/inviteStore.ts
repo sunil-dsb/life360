@@ -10,19 +10,25 @@ import { getPendingInviteToken, setPendingInviteToken } from "@/lib/db";
  */
 interface InviteState {
   pendingToken: string | null;
+  /** Invite code from a scanned QR, consumed by the join UI that opened the scanner. */
+  scannedCode: string | null;
   hydrated: boolean;
   setPendingToken: (token: string | null) => void;
+  setScannedCode: (code: string | null) => void;
   hydrate: () => Promise<void>;
 }
 
 export const useInviteStore = create<InviteState>((set) => ({
   pendingToken: null,
+  scannedCode: null,
   hydrated: false,
 
   setPendingToken: (token) => {
     set({ pendingToken: token });
     void setPendingInviteToken(token).catch(() => undefined);
   },
+
+  setScannedCode: (code) => set({ scannedCode: code }),
 
   hydrate: async () => {
     try {

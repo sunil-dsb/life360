@@ -18,8 +18,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
   getNotificationStatus,
-  openAppSettings,
   requestNotifications,
+  requestNotificationsOrSettings,
 } from "@/features/permissions/services/permissions";
 import { GlassButton, SolidSurface, showDialog } from "@/shared/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
@@ -169,15 +169,15 @@ export default function NotificationSettingsScreen() {
     setPermissionBusy(true);
     try {
       if (permission?.canAskAgain === false) {
-        await openAppSettings();
+        await requestNotificationsOrSettings();
       } else {
         await requestNotifications();
-        const result = await getNotificationStatus();
-        setPermission({
-          status: result.status,
-          canAskAgain: result.canAskAgain !== false,
-        });
       }
+      const result = await getNotificationStatus();
+      setPermission({
+        status: result.status,
+        canAskAgain: result.canAskAgain !== false,
+      });
     } catch (e) {
       showDialog({
         icon: "notifications-off-outline",

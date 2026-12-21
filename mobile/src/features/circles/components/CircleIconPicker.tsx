@@ -1,7 +1,8 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import React from "react";
-import { StyleSheet, TouchableOpacity, View } from "react-native";
+import React, { useEffect, useMemo } from "react";
+import { Animated, StyleSheet, View } from "react-native";
 
+import { PressScale, Reveal } from "@/shared/components";
 import { GLASS_INK_MUTED, GLASS_PURPLE } from "@/shared/theme/glass";
 import { CIRCLE_ICON_PRESETS, type CircleIcon } from "../constants/circleIcons";
 
@@ -9,32 +10,100 @@ type CircleIconPickerProps = {
   value: CircleIcon;
   onSelect: (icon: CircleIcon) => void;
   disabled?: boolean;
+  /** Staggered pop-in of the tiles + selection pulse (used by onboarding). */
+  animated?: boolean;
+  reduceMotion?: boolean;
 };
 
-export function CircleIconPicker({ value, onSelect, disabled = false }: CircleIconPickerProps) {
+type IconTileProps = {
+  preset: (typeof CIRCLE_ICON_PRESETS)[number];
+  index: number;
+  selected: boolean;
+  disabled: boolean;
+  animated: boolean;
+  reduceMotion: boolean;
+  onSelect: (icon: CircleIcon) => void;
+};
+
+function IconTile({
+  preset,
+  index,
+  selected,
+  disabled,
+  animated,
+  reduceMotion,
+  onSelect,
+}: IconTileProps) {
+  const scale = useMemo(() => new Animated.Value(1), []);
+
+  useEffect(() => {
+    if (!animated || reduceMotion) {
+      scale.setValue(1);
+      return;
+    }
+    Animated.spring(scale, {
+      toValue: selected ? 1.08 : 1,
+      damping: 13,
+      stiffness: 220,
+      mass: 0.7,
+      useNativeDriver: true,
+    }).start();
+  }, [animated, reduceMotion, scale, selected]);
+
+  const tile = (
+    <PressScale
+      style={[styles.item, selected && styles.itemSelected]}
+      onPress={() => onSelect(preset.key)}
+      disabled={disabled}
+      reduceMotion={!animated || reduceMotion}
+      accessibilityRole="button"
+      accessibilityLabel={`Select ${preset.label} icon`}
+      accessibilityState={{ selected, disabled }}
+    >
+      <Ionicons
+        name={preset.key}
+        size={20}
+        color={selected ? GLASS_PURPLE : GLASS_INK_MUTED}
+      />
+    </PressScale>
+  );
+
+  if (!animated) return tile;
+
+  return (
+    <Reveal
+      delay={Math.min(index * 24, 220)}
+      duration={320}
+      offsetY={6}
+      initialScale={0.86}
+      reduceMotion={reduceMotion}
+    >
+      <Animated.View style={{ transform: [{ scale }] }}>{tile}</Animated.View>
+    </Reveal>
+  );
+}
+
+export function CircleIconPicker({
+  value,
+  onSelect,
+  disabled = false,
+  animated = false,
+  reduceMotion = false,
+}: CircleIconPickerProps) {
   return (
     <View style={styles.grid}>
-      {CIRCLE_ICON_PRESETS.map((preset) => {
-        const selected = preset.key === value;
-        return (
-          <TouchableOpacity
-            key={preset.key}
-            style={[styles.item, selected && styles.itemSelected]}
-            onPress={() => onSelect(preset.key)}
-            disabled={disabled}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel={`Select ${preset.label} icon`}
-            accessibilityState={{ selected, disabled }}
-          >
-            <Ionicons
-              name={preset.key}
-              size={20}
-              color={selected ? GLASS_PURPLE : GLASS_INK_MUTED}
-            />
-          </TouchableOpacity>
-        );
-      })}
+      {CIRCLE_ICON_PRESETS.map((preset, index) => (
+        <IconTile
+          key={preset.key}
+          preset={preset}
+          index={index}
+          selected={preset.key === value}
+          disabled={disabled}
+          animated={animated}
+          reduceMotion={reduceMotion}
+          onSelect={onSelect}
+        />
+      ))}
     </View>
   );
 }

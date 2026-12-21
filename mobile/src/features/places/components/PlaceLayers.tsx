@@ -19,17 +19,25 @@ type PlaceCirclesProps = {
   selectedPlaceId?: string | null;
 };
 
-/** Geofence radius circle for the selected place only. */
+/**
+ * Selected-place geofence circle.
+ *
+ * MapLibre freezes a source's `id` for its lifetime and throws
+ * "`id` cannot be changed" if the prop changes on a mounted source. Keep one
+ * stable source id and only swap its polygon data when the selected place
+ * changes, so selecting another place never remounts the source with a new id.
+ */
+const PLACE_CIRCLE_SOURCE_ID = "selected-place-circle";
+
 export function PlaceCircles({ places, selectedPlaceId = null }: PlaceCirclesProps) {
   const selectedPlace = selectedPlaceId
     ? places.find((place) => place.id === selectedPlaceId)
     : null;
   if (!selectedPlace) return null;
 
-  const sourceId = `place-circle-${selectedPlace.id}`;
   return (
     <GeoJSONSource
-      id={sourceId}
+      id={PLACE_CIRCLE_SOURCE_ID}
       data={circlePolygon(
         selectedPlace.lat,
         selectedPlace.lng,
@@ -38,8 +46,8 @@ export function PlaceCircles({ places, selectedPlaceId = null }: PlaceCirclesPro
     >
       <Layer
         type="fill"
-        id={`${sourceId}-fill`}
-        source={sourceId}
+        id={`${PLACE_CIRCLE_SOURCE_ID}-fill`}
+        source={PLACE_CIRCLE_SOURCE_ID}
         paint={{
           "fill-color": GLASS_PURPLE,
           "fill-opacity": 0.18,
@@ -47,8 +55,8 @@ export function PlaceCircles({ places, selectedPlaceId = null }: PlaceCirclesPro
       />
       <Layer
         type="line"
-        id={`${sourceId}-line`}
-        source={sourceId}
+        id={`${PLACE_CIRCLE_SOURCE_ID}-line`}
+        source={PLACE_CIRCLE_SOURCE_ID}
         paint={{
           "line-color": GLASS_PURPLE,
           "line-width": 2,

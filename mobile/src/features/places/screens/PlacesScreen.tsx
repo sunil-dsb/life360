@@ -1,7 +1,6 @@
 import { useRouter } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   BackHandler,
@@ -38,6 +37,7 @@ import { useLocationStore } from "@/features/locations/store/locationStore";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { useClusterFanController } from "@/features/locations/hooks/useClusterFanController";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
+import { useReduceMotionEnabled } from "@/shared/hooks/useReduceMotionEnabled";
 import {
   circlePolygon,
   haversineMeters,
@@ -149,28 +149,6 @@ function isValidCoords(coords: { lat?: number | null; lng?: number | null } | nu
     coords.lat !== 0 &&
     coords.lng !== 0
   );
-}
-
-/** System reduce-motion setting, tracked live. Animations that honour it
- *  snap instantly instead of moving when this is true. */
-function useReduceMotionEnabled(): boolean {
-  const [enabled, setEnabled] = useState(false);
-  useEffect(() => {
-    let mounted = true;
-    AccessibilityInfo.isReduceMotionEnabled()
-      .then((value) => {
-        if (mounted && value) setEnabled(true);
-      })
-      .catch(() => undefined);
-    const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", (value) => {
-      setEnabled(value);
-    });
-    return () => {
-      mounted = false;
-      sub.remove();
-    };
-  }, []);
-  return enabled;
 }
 
 /** Secondary pill with a solid fill so it stays visible on the white panel

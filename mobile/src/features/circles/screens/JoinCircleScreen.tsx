@@ -30,6 +30,7 @@ import {
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { setCircleId } from "@/lib/db";
 import { useAuthStore } from "@/features/auth/store/authStore";
+import { ScanQrButton } from "../components/ScanQrButton";
 import { useInviteStore } from "../store/inviteStore";
 import {
   joinCircleByCode,
@@ -58,6 +59,8 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
   const setActiveCircleId = useAuthStore((s) => s.setActiveCircleId);
 
   const setPendingToken = useInviteStore((s) => s.setPendingToken);
+  const scannedCode = useInviteStore((s) => s.scannedCode);
+  const setScannedCode = useInviteStore((s) => s.setScannedCode);
 
   const [preview, setPreview] = useState<InvitePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(!!token);
@@ -74,6 +77,18 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
   useEffect(() => {
     if (token) setPendingToken(token);
   }, [token, setPendingToken]);
+
+  // Fill the field with a code returned by the QR scanner, then clear it so
+  // it is consumed once.
+  useEffect(() => {
+    if (!scannedCode) return;
+    const timer = setTimeout(() => {
+      setCode(scannedCode.toUpperCase());
+      setJoinError("");
+      setScannedCode(null);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [scannedCode, setScannedCode]);
 
   const loadPreview = useCallback(async () => {
     if (!token) return;
@@ -342,7 +357,13 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
             maxLength={8}
             returnKeyType="done"
             onSubmitEditing={() => void handleJoinByCode()}
-            helper="Ask a circle admin for their invite code."
+            helper="Enter your admin's code, or tap Scan QR."
+            trailing={
+              <ScanQrButton
+                onPress={() => router.push("/scan-qr")}
+                disabled={joining}
+              />
+            }
           />
           {joinError ? <Text style={styles.errorText}>{joinError}</Text> : null}
           <GlassButton
@@ -356,17 +377,6 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
             accessibilityLabel="Join circle with code"
           >
             {joining ? "Joining…" : "Join circle"}
-          </GlassButton>
-          <GlassButton
-            variant="secondary"
-            icon="scan-outline"
-            height={52}
-            radius={GLASS_RADIUS_MD}
-            disabled={joining}
-            onPress={() => router.push("/scan-qr")}
-            accessibilityLabel="Scan invite QR code"
-          >
-            Scan QR code
           </GlassButton>
           {router.canGoBack() && (
             <GlassButton

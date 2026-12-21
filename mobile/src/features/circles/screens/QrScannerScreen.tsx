@@ -21,6 +21,7 @@ export default function QrScannerScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const setPendingToken = useInviteStore((s) => s.setPendingToken);
+  const setScannedCode = useInviteStore((s) => s.setScannedCode);
 
   const [permission, requestPermission] = useCameraPermissions();
   const [scanError, setScanError] = useState<string | null>(null);
@@ -28,6 +29,11 @@ export default function QrScannerScreen() {
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleClose = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace("/join-circle");
+  };
+
+  const handleEnterManually = () => {
     if (router.canGoBack()) router.back();
     else router.replace("/join-circle");
   };
@@ -51,7 +57,11 @@ export default function QrScannerScreen() {
       setPendingToken(parsed.token);
       router.replace(`/join/${parsed.token}`);
     } else {
-      router.replace(`/join-circle?code=${encodeURIComponent(parsed.code)}`);
+      // Return to the join screen that opened the scanner with the code
+      // prefilled instead of jumping to a different screen.
+      setScannedCode(parsed.code);
+      if (router.canGoBack()) router.back();
+      else router.replace("/join-circle");
     }
   };
 
@@ -97,7 +107,7 @@ export default function QrScannerScreen() {
             icon="key-outline"
             height={50}
             radius={GLASS_RADIUS_MD}
-            onPress={() => router.replace("/join-circle")}
+            onPress={handleEnterManually}
             accessibilityLabel="Enter code manually"
           >
             Enter code manually

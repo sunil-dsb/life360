@@ -10,7 +10,13 @@ import {
   SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
 
-import { isDndAccessRequired, openAppSettings } from "../services/permissions";
+import {
+  isDndAccessRequired,
+  openPermissionSettings,
+  requestBackgroundLocationOrSettings,
+  requestForegroundLocationOrSettings,
+  requestNotificationsOrSettings,
+} from "../services/permissions";
 
 export type Step =
   | "locationForeground"
@@ -130,8 +136,14 @@ export function PermissionRationaleSheet({
     waitingForSettingsRef.current = true;
     if (onOpenSettings) {
       await onOpenSettings(denied.step);
+    } else if (denied.step === "notifications") {
+      await requestNotificationsOrSettings();
+    } else if (denied.step === "locationBackground") {
+      await requestBackgroundLocationOrSettings();
+    } else if (denied.step === "locationForeground") {
+      await requestForegroundLocationOrSettings();
     } else {
-      await openAppSettings();
+      await openPermissionSettings();
     }
   }, [denied, onAllow, onOpenSettings, advance]);
 
@@ -184,16 +196,17 @@ export function PermissionRationaleSheet({
         <View style={[styles.sheet, { backgroundColor: SCREEN_BACKGROUND }]}>
           <ScrollView showsVerticalScrollIndicator={false}>
             <View style={styles.header}>
-              <Ionicons
-                name={
-                  (isDenied
-                    ? "alert-circle-outline"
-                    : (iconMap[step] ?? "information-circle-outline")) as any
-                }
-                size={26}
-                color={GLASS_PURPLE}
-                style={styles.iconChip}
-              />
+              <View style={styles.iconChip}>
+                <Ionicons
+                  name={
+                    (isDenied
+                      ? "alert-circle-outline"
+                      : (iconMap[step] ?? "information-circle-outline")) as any
+                  }
+                  size={24}
+                  color={GLASS_PURPLE}
+                />
+              </View>
               <Text style={styles.title}>{config.title}</Text>
             </View>
             <Text style={styles.body}>{config.body}</Text>

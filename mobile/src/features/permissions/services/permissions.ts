@@ -33,8 +33,10 @@ export {
 
 /**
  * Android: request the system battery-optimization exemption dialog for this
- * app. Requires the REQUEST_IGNORE_BATTERY_OPTIMIZATIONS permission declared
- * in app.json.
+ * app and resolve with whether the app is exempt once the dialog closes.
+ * Requires the REQUEST_IGNORE_BATTERY_OPTIMIZATIONS permission declared in
+ * app.json. Falls back to the system battery optimization list when the direct
+ * dialog cannot be opened on this device.
  */
 export async function requestBatteryOptimizationExemption(): Promise<boolean> {
   if (Platform.OS !== "android") return false;
@@ -44,10 +46,10 @@ export async function requestBatteryOptimizationExemption(): Promise<boolean> {
       IntentLauncher.ActivityAction.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
       { data: `package:${pkg}` }
     );
-    return true;
   } catch {
-    return false;
+    await openBatteryOptimizationSettings();
   }
+  return isBatteryOptimizationExempt();
 }
 
 /**
@@ -119,19 +121,172 @@ export async function requestNotifications() {
 }
 
 /**
- * Android: open the app's system Settings page (used when the OS will no
- * longer re-prompt for a permission).
+ * Open this app's system Settings page (last-resort fallback when a more
+ * specific permission page cannot be opened).
  */
 export async function openAppSettings(): Promise<void> {
-  if (Platform.OS === "ios") {
+  try {
+    // iOS: app Settings page; Android: ACTION_APPLICATION_DETAILS_SETTINGS
+    // for this package. (IntentLauncher.openApplication only launches the
+    // app itself, not its settings screen.)
+    await Linking.openSettings();
+  } catch {
+    if (Platform.OS === "android") {
+      try {
+        await IntentLauncher.startActivityAsync(
+          IntentLauncher.ActivityAction.APPLICATION_DETAILS_SETTINGS,
+          { data: `package:${getCurrentAppPackageName()}` }
+        );
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+}
+
+/**
+ * Open the system screen where this app's permissions can be changed
+ * (Location, and "Allow all the time" for background location).
+ * On Xiaomi MIUI/HyperOS this is SafeCordon's app-permission editor page directly;
+ * stock Android has no public app-specific permission page, so it falls back
+ * to the App info page.
+ */
+export async function openPermissionSettings(): Promise<void> {
+  if (Platform.OS !== "android") {
     await Linking.openSettings().catch(() => undefined);
     return;
   }
-  try {
-    await IntentLauncher.openApplication(getCurrentAppPackageName());
-  } catch {
-    await Linking.openSettings().catch(() => undefined);
+  const pkg = getCurrentAppPackageName();
+  const extra: Record<string, string> = {
+    extra_pkgname: pkg,
+    package_name: pkg,
+    extra_package_name: pkg,
+  };
+
+  // Launch directly through IntentLauncher.startActivityAsync
+  // (startActivityForResult) instead of Linking.sendIntent: sendIntent
+  // pre-checks intent.resolveActivity(), which on Android 11+ returns null for
+  // non-visible packages like com.miui.securitycenter unless <queries> declares
+  // them, so it wrongly fell back to the App info page.
+  const miuiClasses = [
+    "com.miui.permcenter.permissions.PermissionsEditorActivity",
+    "com.miui.permcenter.permissions.AppPermissionsEditorActivity",
+  ];
+  for (const className of miuiClasses) {
+    try {
+      await IntentLauncher.startActivityAsync("miui.intent.action.APP_PERM_EDITOR", {
+        packageName: "com.miui.securitycenter",
+        className,
+        extra,
+      });
+      return;
+    } catch {
+      // Try the next MIUI activity / implicit action.
+    }
   }
+
+  try {
+    await IntentLauncher.startActivityAsync("miui.intent.action.APP_PERM_EDITOR", {
+      category: "android.intent.category.DEFAULT",
+      extra,
+    });
+    return;
+  } catch {
+    // Not a MIUI/HyperOS device or the permission editor is unavailable.
+  }
+
+  await openAppSettings();
+}
+
+/**
+ * Open this app's system notification settings page (allow notifications and
+ * channels), falling back to the App info page.
+ */
+export async function openNotificationSettings(): Promise<void> {
+  if (Platform.OS !== "android") {
+    await Linking.openSettings().catch(() => undefined);
+    return;
+  }
+  if (Number(Platform.Version) >= 26) {
+    try {
+      await IntentLauncher.startActivityAsync(
+        IntentLauncher.ActivityAction.APP_NOTIFICATION_SETTINGS,
+        {
+          extra: {
+            "android.provider.extra.APP_PACKAGE": getCurrentAppPackageName(),
+          },
+        }
+      );
+      return;
+    } catch {
+      // Fall through to the App info page.
+    }
+  }
+  await openAppSettings();
+}
+
+type RuntimePermissionOutcome = {
+  granted?: boolean;
+  status?: string;
+  canAskAgain?: boolean;
+};
+
+/**
+ * Ask for a runtime permission again. On Android 17+ this re-opens the OS
+ * permission page for the app (e.g. "Location permission" with "Allow all
+ * the time") even after a previous denial. Older Android returns denied
+ * immediately with no UI, so fall back to the matching settings page.
+ */
+async function requestOrOpenSettings(
+  request: () => Promise<RuntimePermissionOutcome>,
+  fallback: () => Promise<void>
+): Promise<RuntimePermissionOutcome | null> {
+  if (Platform.OS !== "android") {
+    await fallback();
+    return null;
+  }
+  const startedAt = Date.now();
+  let leftApp = AppState.currentState !== "active";
+  const sub = AppState.addEventListener("change", (next) => {
+    if (next !== "active") leftApp = true;
+  });
+  let outcome: RuntimePermissionOutcome | null = null;
+  try {
+    outcome = await request();
+  } catch {
+    outcome = null;
+  } finally {
+    sub.remove();
+  }
+  if (outcome && (outcome.granted ?? outcome.status === "granted")) {
+    return outcome;
+  }
+  const showedSystemUi = leftApp || Date.now() - startedAt >= 800;
+  if (!showedSystemUi) {
+    await fallback();
+  }
+  return outcome;
+}
+
+/** Permanently denied foreground location: re-open permission page or Settings. */
+export async function requestForegroundLocationOrSettings() {
+  return requestOrOpenSettings(
+    requestForegroundLocation,
+    openPermissionSettings
+  );
+}
+
+/** Permanently denied background location: re-open permission page or Settings. */
+export async function requestBackgroundLocationOrSettings() {
+  return requestOrOpenSettings(
+    requestBackgroundLocation,
+    openPermissionSettings
+  );
+}
+
+/** Permanently denied notifications: re-open permission page or Settings. */
+export async function requestNotificationsOrSettings() {
+  return requestOrOpenSettings(requestNotifications, openNotificationSettings);
 }
 
 /**

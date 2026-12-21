@@ -150,7 +150,14 @@ export function GlassDialog({
                   disabled={loading}
                   activeOpacity={0.7}
                 >
-                  <Text style={styles.cancelText}>{cancelLabel}</Text>
+                  <Text
+                    style={styles.cancelText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
+                    {cancelLabel}
+                  </Text>
                 </TouchableOpacity>
               ) : null}
               {confirmLabel && onConfirm ? (
@@ -173,6 +180,9 @@ export function GlassDialog({
                         styles.confirmText,
                         { color: GLASS_INK_ON_PURPLE },
                       ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.85}
                     >
                       {confirmLabel}
                     </Text>
@@ -261,7 +271,7 @@ const styles = StyleSheet.create({
   button: {
     flex: 1,
     paddingVertical: 12,
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
     borderRadius: BUTTON_RADIUS,
     alignItems: "center",
     justifyContent: "center",
@@ -281,9 +291,11 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "600",
     color: BUTTON_INK_DARK,
+    textAlign: "center",
   },
   confirmText: {
     fontSize: 15,
     fontWeight: "600",
+    textAlign: "center",
   },
 });

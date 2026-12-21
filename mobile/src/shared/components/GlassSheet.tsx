@@ -20,12 +20,14 @@ type GlassSheetProps = ViewProps & {
    * white card for content-heavy sheets that need crisp contrast over the map.
    */
   surface?: "glass" | "solid";
+  /** Blocks backdrop tap, swipe-to-dismiss, and hardware back while true (e.g. during SOS countdown). */
+  dismissDisabled?: boolean;
 };
 
 const CLOSE_DURATION = 220;
 const OPEN_DURATION = 260;
 
-export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPoints, surface = "glass", ...props }: GlassSheetProps) {
+export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPoints, surface = "glass", dismissDisabled = false, ...props }: GlassSheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [shouldRender, setShouldRender] = useState(visible);
@@ -77,13 +79,16 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
   useEffect(() => {
     if (!visible) return undefined;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (dismissDisabled) return true;
       onClose();
       return true;
     });
     return () => sub.remove();
-  }, [visible, onClose]);
+  }, [visible, dismissDisabled, onClose]);
 
-  const handleBackdrop = useCallback(() => onClose(), [onClose]);
+  const handleBackdrop = useCallback(() => {
+    if (!dismissDisabled) onClose();
+  }, [dismissDisabled, onClose]);
 
   const sheetStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY.value }],
@@ -91,7 +96,9 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
   }));
 
   const pan = Gesture.Pan()
+    .enabled(!dismissDisabled)
     .activeOffsetY([-8, 8])
+    .failOffsetX([-14, 14])
     .onStart(() => {
       // Remember the resting offset so the gesture is relative to it instead of
       // always starting from the fully open position.

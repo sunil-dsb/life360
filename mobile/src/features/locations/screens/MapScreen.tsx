@@ -286,6 +286,7 @@ export default function MapScreen() {
     if (next) resetMapAlignment();
   }, [orientationLocked, resetMapAlignment]);
   const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | null>(null);
+  const [sosLockDismiss, setSosLockDismiss] = useState(false);
   const insets = useSafeAreaInsets();
   const [cameraKey, setCameraKey] = useState(0);
 
@@ -2130,16 +2131,34 @@ export default function MapScreen() {
         </GlassSheet>
         <GlassSheet
           visible={activePanel === "sos"}
-          onClose={() => setActivePanel(null)}
+          surface="solid"
+          dismissDisabled={sosLockDismiss}
+          onClose={() => {
+            if (!sosLockDismiss) setActivePanel(null);
+          }}
         >
           <SosSheet
-            onClose={() => setActivePanel(null)}
+            onClose={() => {
+              setSosLockDismiss(false);
+              setActivePanel(null);
+            }}
             lat={location?.coords.latitude ?? 0}
             lng={location?.coords.longitude ?? 0}
+            recipients={membersArray
+              .filter((m) => m.userId !== myUserId)
+              .map((m) => {
+                const resolved = resolveMemberProfile(m);
+                return {
+                  userId: m.userId,
+                  displayName: resolved.displayName,
+                  avatarUrl: resolved.avatarUrl,
+                };
+              })}
             memberCount={membersArray.filter((m) => m.userId !== myUserId).length}
             activeSosId={myActiveSos?.id ?? null}
             onSent={handleSosSent}
             onCancelSos={handleCancelMySos}
+            onDismissLockChange={setSosLockDismiss}
           />
         </GlassSheet>
 

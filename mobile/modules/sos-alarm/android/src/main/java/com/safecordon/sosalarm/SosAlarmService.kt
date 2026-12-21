@@ -16,6 +16,7 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -24,10 +25,13 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.util.Locale
 
 /**
  * Plays the SOS alarm directly on the alarm stream so it rings in silent,
@@ -44,12 +48,17 @@ class SosAlarmService : Service() {
     private const val EXTRA_BODY = "body"
     private const val EXTRA_URL = "url"
     private const val EXTRA_EVENT_ID = "event_id"
+    private const val EXTRA_SENDER_NAME = "sender_name"
     private const val CHANNEL_ID = "sos_alarm_service"
     private const val NOTIFICATION_ID = 9001
     private const val STOP_REQUEST_CODE = 9002
     private const val CONTENT_REQUEST_CODE = 9003
     private const val AUTO_STOP_MS = 120_000L
     private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
+    private const val SIREN_BURST_MS = 4_000L
+    private const val AFTER_SPEECH_GAP_MS = 350L
+    private const val SPEECH_WATCHDOG_MS = 8_000L
+    private const val UTTERANCE_PREFIX = "sos_announcement_"
 
     fun startAlarm(
       context: Context,
@@ -57,6 +66,7 @@ class SosAlarmService : Service() {
       body: String,
       url: String,
       eventId: String?,
+      senderName: String? = null,
     ) {
       val intent = Intent(context, SosAlarmService::class.java).apply {
         action = ACTION_START
@@ -64,6 +74,7 @@ class SosAlarmService : Service() {
         putExtra(EXTRA_BODY, body)
         putExtra(EXTRA_URL, url)
         if (eventId != null) putExtra(EXTRA_EVENT_ID, eventId)
+        if (!senderName.isNullOrBlank()) putExtra(EXTRA_SENDER_NAME, senderName)
       }
       try {
         ContextCompat.startForegroundService(context, intent)
@@ -92,8 +103,18 @@ class SosAlarmService : Service() {
     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
     .build()
 
+  private val speechAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+    .setUsage(AudioAttributes.USAGE_ALARM)
+    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .build()
+
   private var player: MediaPlayer? = null
   private var fallbackRingtone: Ringtone? = null
+  private var tts: TextToSpeech? = null
+  private var ttsReady = false
+  private var isDestroyed = false
+  private var cycleId = 0
+  private var activeUtteranceId: String? = null
   private var vibrator: Vibrator? = null
   private var wakeLock: PowerManager.WakeLock? = null
   private var audioFocusRequest: AudioFocusRequest? = null
@@ -101,8 +122,13 @@ class SosAlarmService : Service() {
   private var currentUrl = "safecordon://map"
   private var currentTitle = "SOS alert"
   private var currentBody = "A circle member needs help. Tap to see their location."
+  private var currentAnnouncement = "Emergency! Someone in your circle needs help."
   private var savedInterruptionFilter: Int? = null
   private var changedInterruptionFilter = false
+
+  private var sirenBurstRunnable: Runnable? = null
+  private var speechWatchdogRunnable: Runnable? = null
+  private var nextBurstRunnable: Runnable? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -125,6 +151,8 @@ class SosAlarmService : Service() {
     currentBody = body
     currentUrl = intent?.getStringExtra(EXTRA_URL)?.takeIf { it.startsWith("safecordon://") }
       ?: "safecordon://map"
+    val senderName = intent?.getStringExtra(EXTRA_SENDER_NAME)
+    currentAnnouncement = buildAnnouncement(senderName, title, body)
 
     val notification = buildNotification(title, body)
     try {
@@ -142,7 +170,9 @@ class SosAlarmService : Service() {
     }
 
     if (!playbackStarted) {
+      isDestroyed = false
       playbackStarted = true
+      initTextToSpeech()
       startPlayback()
       startVibration()
       startWakeLock()
@@ -153,7 +183,12 @@ class SosAlarmService : Service() {
   }
 
   override fun onDestroy() {
+    isDestroyed = true
+    cycleId += 1
+    activeUtteranceId = null
     mainHandler.removeCallbacksAndMessages(null)
+    clearCycleCallbacks()
+    releaseTts()
     releasePlayback()
     stopVibration()
     releaseWakeLock()
@@ -289,28 +324,266 @@ class SosAlarmService : Service() {
     }
   }
 
+  private fun buildAnnouncement(senderName: String?, title: String, body: String): String {
+    val firstName = resolveFirstName(senderName, title, body)
+    return if (firstName != null) {
+      "Emergency! $firstName needs help."
+    } else {
+      "Emergency! Someone in your circle needs help."
+    }
+  }
+
+  private fun resolveFirstName(senderName: String?, title: String, body: String): String? {
+    val candidates = mutableListOf<String>()
+    if (!senderName.isNullOrBlank()) candidates.add(senderName)
+
+    val titleMatch = Regex("""(?:SOS from|Emergency from)\s+(.+)""", RegexOption.IGNORE_CASE)
+      .find(title)
+      ?.groupValues
+      ?.getOrNull(1)
+    if (!titleMatch.isNullOrBlank()) candidates.add(titleMatch)
+
+    val bodyMatch = Regex("""^(.+?)\s+(?:needs help|is in danger|sent an SOS)""", RegexOption.IGNORE_CASE)
+      .find(body)
+      ?.groupValues
+      ?.getOrNull(1)
+    if (!bodyMatch.isNullOrBlank()) candidates.add(bodyMatch)
+
+    for (raw in candidates) {
+      val firstToken = raw.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+      val cleaned = firstToken
+        .replace(Regex("[^\\p{L}\\p{N}'-]"), "")
+        .take(30)
+      if (
+        cleaned.isNotEmpty() &&
+        !cleaned.equals("someone", ignoreCase = true) &&
+        !cleaned.equals("member", ignoreCase = true) &&
+        !cleaned.equals("sos", ignoreCase = true) &&
+        !cleaned.equals("a", ignoreCase = true)
+      ) {
+        return cleaned
+      }
+    }
+    return null
+  }
+
+  private fun initTextToSpeech() {
+    releaseTts()
+    ttsReady = false
+    try {
+      tts = TextToSpeech(applicationContext) { status ->
+        mainHandler.post {
+          if (isDestroyed) return@post
+          val engine = tts ?: return@post
+          if (status != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "TextToSpeech init failed with status $status; siren only")
+            ttsReady = false
+            return@post
+          }
+          try {
+            val locales = listOf(Locale.US, Locale("en", "IN"), Locale.ENGLISH)
+            var matched = false
+            for (locale in locales) {
+              val res = engine.setLanguage(locale)
+              if (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED) {
+                matched = true
+                break
+              }
+            }
+            if (!matched) {
+              Log.w(TAG, "English TTS voice unavailable; using device default")
+            }
+            engine.setAudioAttributes(speechAudioAttributes)
+            engine.setSpeechRate(0.95f)
+            engine.setPitch(1.0f)
+            engine.setOnUtteranceProgressListener(
+              object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+
+                override fun onDone(utteranceId: String?) {
+                  handleSpeechFinished(utteranceId)
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                  handleSpeechFinished(utteranceId)
+                }
+
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                  Log.w(TAG, "TTS error ($errorCode) for $utteranceId")
+                  handleSpeechFinished(utteranceId)
+                }
+              },
+            )
+            ttsReady = true
+            Log.i(TAG, "TextToSpeech ready for SOS announcement")
+          } catch (t: Throwable) {
+            Log.w(TAG, "TextToSpeech configuration failed; siren only", t)
+            ttsReady = false
+          }
+        }
+      }
+    } catch (t: Throwable) {
+      Log.w(TAG, "Unable to create TextToSpeech engine; siren only", t)
+      tts = null
+      ttsReady = false
+    }
+  }
+
+  private fun releaseTts() {
+    ttsReady = false
+    try {
+      tts?.stop()
+      tts?.shutdown()
+    } catch (_: Throwable) {
+    } finally {
+      tts = null
+    }
+  }
+
+  private fun clearCycleCallbacks() {
+    sirenBurstRunnable?.let { mainHandler.removeCallbacks(it) }
+    sirenBurstRunnable = null
+    speechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+    speechWatchdogRunnable = null
+    nextBurstRunnable?.let { mainHandler.removeCallbacks(it) }
+    nextBurstRunnable = null
+  }
+
   private fun startPlayback() {
     val audioManager = getSystemService(AudioManager::class.java)
     bypassLegacyDndFilter()
     ensureAlarmVolumeAudible(audioManager)
     requestAudioFocus(audioManager)
     try {
-      val mp = createAlarmPlayer()
-      if (mp != null) {
-        player = mp
-        mp.start()
-        Log.i(TAG, "SOS alarm playback started")
-      } else {
-        Log.w(TAG, "No alarm player available; using fallback ringtone")
-        startFallbackRingtone()
-      }
+      player = createAlarmPlayer()
     } catch (t: Throwable) {
-      Log.e(TAG, "Failed to start SOS alarm playback", t)
+      Log.e(TAG, "Failed to prepare SOS alarm player", t)
+      player = null
+    }
+    playSirenBurst()
+  }
+
+  private fun playSirenBurst() {
+    if (isDestroyed) return
+    clearCycleCallbacks()
+    activeUtteranceId = null
+    val token = ++cycleId
+
+    val mp = player
+    if (mp != null) {
       try {
-        startFallbackRingtone()
-      } catch (fallbackError: Throwable) {
-        Log.e(TAG, "Fallback alarm ringtone failed", fallbackError)
+        mp.setOnCompletionListener {
+          onSirenBurstEnded(token)
+        }
+        mp.seekTo(0)
+        mp.start()
+        val burstStop = Runnable {
+          onSirenBurstEnded(token)
+        }
+        sirenBurstRunnable = burstStop
+        mainHandler.postDelayed(burstStop, SIREN_BURST_MS)
+        Log.i(TAG, "SOS siren burst started (cycle=$token)")
+        return
+      } catch (t: Throwable) {
+        Log.w(TAG, "Siren burst playback failed; using fallback ringtone", t)
+        try {
+          mp.release()
+        } catch (_: Throwable) {
+        }
+        player = null
       }
+    }
+
+    try {
+      if (fallbackRingtone == null) {
+        startFallbackRingtone()
+      } else {
+        fallbackRingtone?.play()
+      }
+    } catch (fallbackError: Throwable) {
+      Log.e(TAG, "Fallback alarm ringtone failed", fallbackError)
+    }
+    val burstStop = Runnable {
+      onSirenBurstEnded(token)
+    }
+    sirenBurstRunnable = burstStop
+    mainHandler.postDelayed(burstStop, SIREN_BURST_MS)
+  }
+
+  private fun pauseSirenForSpeech() {
+    try {
+      player?.let {
+        if (it.isPlaying) it.pause()
+      }
+    } catch (_: Throwable) {
+    }
+    try {
+      fallbackRingtone?.stop()
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun onSirenBurstEnded(token: Int) {
+    if (isDestroyed || token != cycleId) return
+    clearCycleCallbacks()
+
+    val engine = tts
+    if (!ttsReady || engine == null) {
+      playSirenBurst()
+      return
+    }
+
+    pauseSirenForSpeech()
+    val speechToken = ++cycleId
+    val utteranceId = "$UTTERANCE_PREFIX$speechToken"
+    activeUtteranceId = utteranceId
+
+    val params = Bundle().apply {
+      putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
+      putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+    }
+
+    val watchdog = Runnable {
+      if (!isDestroyed && activeUtteranceId == utteranceId) {
+        Log.w(TAG, "TTS utterance timed out; resuming siren")
+        activeUtteranceId = null
+        try {
+          engine.stop()
+        } catch (_: Throwable) {
+        }
+        playSirenBurst()
+      }
+    }
+    speechWatchdogRunnable = watchdog
+    mainHandler.postDelayed(watchdog, SPEECH_WATCHDOG_MS)
+
+    val result = try {
+      engine.speak(currentAnnouncement, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+    } catch (t: Throwable) {
+      Log.w(TAG, "TTS speak threw; resuming siren", t)
+      TextToSpeech.ERROR
+    }
+
+    if (result == TextToSpeech.ERROR) {
+      clearCycleCallbacks()
+      activeUtteranceId = null
+      playSirenBurst()
+    } else {
+      Log.i(TAG, "Speaking SOS announcement (cycle=$speechToken)")
+    }
+  }
+
+  private fun handleSpeechFinished(utteranceId: String?) {
+    mainHandler.post {
+      if (isDestroyed || utteranceId == null || utteranceId != activeUtteranceId) return@post
+      clearCycleCallbacks()
+      activeUtteranceId = null
+      val resume = Runnable {
+        if (!isDestroyed) playSirenBurst()
+      }
+      nextBurstRunnable = resume
+      mainHandler.postDelayed(resume, AFTER_SPEECH_GAP_MS)
     }
   }
 
@@ -324,7 +597,7 @@ class SosAlarmService : Service() {
         afd.use {
           mp.setDataSource(it.fileDescriptor, it.startOffset, it.length)
         }
-        mp.isLooping = true
+        mp.isLooping = false
         mp.setVolume(1f, 1f)
         mp.prepare()
         return mp
@@ -340,7 +613,7 @@ class SosAlarmService : Service() {
           cached.outputStream().use { output -> input.copyTo(output) }
           mp.setDataSource(cached.absolutePath)
         }
-        mp.isLooping = true
+        mp.isLooping = false
         mp.setVolume(1f, 1f)
         mp.prepare()
         return mp

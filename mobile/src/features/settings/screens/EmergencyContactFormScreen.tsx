@@ -207,7 +207,7 @@ export default function EmergencyContactFormScreen() {
             <GlassTextField
               label="Name"
               icon="person-outline"
-              placeholder="e.g. Mom"
+              placeholder="Full name"
               value={name}
               onChangeText={(text) => {
                 setName(text);
@@ -233,7 +233,6 @@ export default function EmergencyContactFormScreen() {
               error={errors.phone}
               keyboardType="phone-pad"
               maxLength={CONTACT_PHONE_MAX_LENGTH}
-              helper="Numbers, spaces, +, - and () are allowed."
               returnKeyType="next"
               onFocus={() => scheduleScroll(150)}
             />
@@ -241,7 +240,7 @@ export default function EmergencyContactFormScreen() {
             <GlassTextField
               label="Relationship"
               icon="heart-outline"
-              placeholder="Optional — e.g. Mom, Brother, Doctor"
+              placeholder="e.g. Mom, Brother, Doctor"
               value={relationship}
               onChangeText={(text) => {
                 setRelationship(text);
@@ -251,7 +250,7 @@ export default function EmergencyContactFormScreen() {
               maxLength={CONTACT_RELATIONSHIP_MAX_LENGTH}
               autoCapitalize="words"
               returnKeyType="done"
-              helper="Optional — helps you recognize this person quickly."
+              helper="Optional, helps you recognize this person quickly."
               onFocus={() => scheduleScroll("end")}
               onSubmitEditing={() => void handleSave()}
             />
@@ -349,7 +348,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 12,
-    backgroundColor: "rgba(239, 68, 68, 0.08)",
+    backgroundColor: "#FEF2F2",
   },
   formErrorText: {
     flex: 1,

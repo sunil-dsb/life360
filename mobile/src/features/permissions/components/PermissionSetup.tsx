@@ -4,13 +4,16 @@ import React, { useCallback } from "react";
 import { usePermissionStore } from "../store/permissionStore";
 import {
   getBackgroundLocationStatus,
+  getDndAccessStatus,
   getForegroundLocationStatus,
   getNotificationStatus,
   isBatteryOptimizationExempt,
   openAppSettings,
   openBatteryOptimizationSettings,
+  openDndAccessSettings,
   requestBackgroundLocation,
   requestBatteryOptimizationExemption,
+  requestDndAccessViaSettings,
   requestForegroundLocation,
   requestNotifications,
 } from "../services/permissions";
@@ -70,6 +73,9 @@ export function PermissionSetup({
           canAskAgain: true,
         };
       }
+      case "dndAccess": {
+        return await requestDndAccessViaSettings();
+      }
       default: {
         return { granted: true, canAskAgain: true };
       }
@@ -79,6 +85,8 @@ export function PermissionSetup({
   const handleOpenSettings = useCallback(async (step: Step) => {
     if (step === "batteryOptimization") {
       await openBatteryOptimizationSettings();
+    } else if (step === "dndAccess") {
+      await openDndAccessSettings();
     } else {
       await openAppSettings();
     }
@@ -98,6 +106,12 @@ export function PermissionSetup({
       case "batteryOptimization": {
         return {
           granted: await isBatteryOptimizationExempt(),
+          canAskAgain: true,
+        };
+      }
+      case "dndAccess": {
+        return {
+          granted: (await getDndAccessStatus()).granted,
           canAskAgain: true,
         };
       }

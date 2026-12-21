@@ -66,6 +66,7 @@ const REASONS_BY_PERMISSION: Record<string, string> = {
   locationBackground: "Background location",
   notifications: "Notifications",
   batteryOptimization: "Battery optimization",
+  dndAccess: "SOS alarm (DND access)",
 };
 
 export function buildReasons(

@@ -60,6 +60,10 @@ import {
 import { getCurrentUserId, supabase, syncRealtimeAuth } from "@/lib/supabase";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import {
+  cancelSOS,
+  getActiveSosForCircle,
+} from "@/features/locations/services/locations";
+import {
   PlaceCircles,
   PlaceMarkers,
   type MapPlace,
@@ -111,6 +115,7 @@ import { PermissionSetup } from "@/features/permissions/components/PermissionSet
 import { PermissionReminderBanner, buildReasons } from "@/features/permissions/components/PermissionReminderBanner";
 import { PermissionChecklistSheet } from "@/features/permissions/components/PermissionChecklistSheet";
 import { LocationSettingsModal } from "@/features/permissions/components/LocationSettingsModal";
+import { stopSosAlarm } from "@/features/notifications/services/sosAlarm";
 
 const WATCH_DISTANCE_INTERVAL = 0; // meters , time-based, live feel
 const WATCH_TIME_INTERVAL = 3000; // ms , 3s sampling
@@ -145,6 +150,9 @@ function missingPermissionKeys(state: PermissionState): string[] {
   if (state.notifications !== "granted") missing.push("notifications");
   if (state.batteryOptimization === "not-exempt") {
     missing.push("batteryOptimization");
+  }
+  if (state.dndAccess === false) {
+    missing.push("dndAccess");
   }
   return [...new Set(missing)];
 }
@@ -283,13 +291,23 @@ export default function MapScreen() {
 
   // Incoming SOS alert shown to circle members (never the sender).
   const [sosAlert, setSosAlert] = useState<{
+    eventId: string | null;
     userId: string;
     displayName: string | null;
     lat: number;
     lng: number;
     receivedAt: number;
   } | null>(null);
-  const lastSosRef = useRef<{ userId: string; receivedAt: number } | null>(null);
+  // Active SOS owned by this user, so the sender can cancel it later.
+  const [myActiveSos, setMyActiveSos] = useState<{
+    id: string;
+    createdAt: number;
+  } | null>(null);
+  const lastSosRef = useRef<{
+    eventId: string | null;
+    userId: string;
+    receivedAt: number;
+  } | null>(null);
   const circleMemberIdsRef = useRef<Set<string>>(new Set());
 
   // Sharing pause state.
@@ -1204,6 +1222,9 @@ export default function MapScreen() {
   // (e.g. returning from Circle Settings or system Settings).
   useFocusEffect(
     useCallback(() => {
+      // Opening/focusing the map (e.g. from the SOS notification) acknowledges
+      // and silences any native SOS alarm that is still ringing.
+      stopSosAlarm();
       let cancelled = false;
       (async () => {
         void syncPendingSharingState().catch(() => false);
@@ -1247,6 +1268,60 @@ export default function MapScreen() {
       };
     }, [applyCircle, refreshPermissionState, router])
   );
+
+  // Restore the active SOS state after launch/foreground: the sender can cancel
+  // their SOS, and receivers who missed the live broadcast can still stop or
+  // cancel an active alert from an earlier notification.
+  useEffect(() => {
+    if (appState !== "active" || !circleId || !myUserId) return;
+    let cancelled = false;
+    void (async () => {
+      const active = await getActiveSosForCircle(circleId).catch(
+        () => [] as Awaited<ReturnType<typeof getActiveSosForCircle>>
+      );
+      if (cancelled) return;
+      const own = active.find((event) => event.userId === myUserId);
+      setMyActiveSos(
+        own
+          ? {
+              id: own.id,
+              createdAt: Date.parse(own.createdAt) || Date.now(),
+            }
+          : null
+      );
+      const other = active.find((event) => event.userId !== myUserId);
+      if (other) {
+        if (lastSosRef.current?.eventId !== other.id) {
+          const receivedAt = Date.parse(other.createdAt) || Date.now();
+          lastSosRef.current = {
+            eventId: other.id,
+            userId: other.userId,
+            receivedAt,
+          };
+          setSosAlert((current) =>
+            current ?? {
+              eventId: other.id,
+              userId: other.userId,
+              displayName: other.displayName,
+              lat: other.lat,
+              lng: other.lng,
+              receivedAt,
+            }
+          );
+        }
+      } else {
+        setSosAlert((current) => {
+          if (!current) return current;
+          return active.some((event) => event.id === current.eventId)
+            ? current
+            : null;
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [appState, circleId, myUserId]);
 
   // --- Supabase Realtime while foregrounded ---
   // Circle-scoped private broadcast channels (migration 0009). The client
@@ -1355,20 +1430,56 @@ export default function MapScreen() {
         .on("broadcast", { event: "sos" }, ({ payload }: any) => {
           if (!payload?.userId || payload.userId === myUserId) return;
           const now = Date.now();
+          const eventId =
+            typeof payload?.eventId === "string" ? payload.eventId : null;
           if (
+            eventId &&
+            lastSosRef.current?.eventId === eventId
+          ) {
+            return;
+          }
+          if (
+            !eventId &&
             lastSosRef.current &&
             lastSosRef.current.userId === payload.userId &&
             now - lastSosRef.current.receivedAt < 60_000
           ) {
             return;
           }
-          lastSosRef.current = { userId: payload.userId, receivedAt: now };
+          lastSosRef.current = {
+            eventId,
+            userId: payload.userId,
+            receivedAt: now,
+          };
           setSosAlert({
+            eventId,
             userId: payload.userId,
             displayName: payload.displayName ?? null,
             lat: typeof payload.lat === "number" ? payload.lat : 0,
             lng: typeof payload.lng === "number" ? payload.lng : 0,
             receivedAt: now,
+          });
+        })
+        .on("broadcast", { event: "sos_cancelled" }, ({ payload }: any) => {
+          const eventId =
+            typeof payload?.eventId === "string" ? payload.eventId : null;
+          const senderId =
+            typeof payload?.userId === "string" ? payload.userId : null;
+          if (senderId && senderId === myUserId) {
+            setMyActiveSos((current) => {
+              if (!current) return null;
+              if (eventId && current.id !== eventId) return current;
+              return null;
+            });
+            return;
+          }
+          stopSosAlarm();
+          setSosAlert((current) => {
+            if (!current) return null;
+            if (eventId && current.eventId && current.eventId !== eventId) {
+              return current;
+            }
+            return null;
           });
         })
         .subscribe();
@@ -1480,12 +1591,44 @@ export default function MapScreen() {
   }, [location, sendCurrentLocation]);
 
   const handleSOS = useCallback(async () => {
-    if (!circleId || !location) return;
+    if (!circleId || (!location && !myActiveSos)) return;
     setActivePanel("sos");
-  }, [circleId, location]);
+  }, [circleId, location, myActiveSos]);
+
+  const handleSosSent = useCallback((eventId: string) => {
+    setMyActiveSos({ id: eventId, createdAt: Date.now() });
+  }, []);
+
+  const handleCancelMySos = useCallback(async (eventId: string) => {
+    await cancelSOS(eventId);
+    stopSosAlarm();
+    setMyActiveSos((current) =>
+      current && current.id === eventId ? null : current
+    );
+    setSosAlert((current) =>
+      current && current.eventId === eventId ? null : current
+    );
+  }, []);
+
+  const handleCancelReceivedSos = useCallback(
+    async (alert: { eventId?: string | null; userId: string }) => {
+      if (!alert.eventId) {
+        stopSosAlarm();
+        setSosAlert(null);
+        return;
+      }
+      await cancelSOS(alert.eventId);
+      stopSosAlarm();
+      setSosAlert((current) =>
+        current && current.eventId === alert.eventId ? null : current
+      );
+    },
+    []
+  );
 
   const handleViewSosOnMap = useCallback(
     (alert: { userId: string; lat: number; lng: number }) => {
+      stopSosAlarm();
       if (alert.lat != null && alert.lng != null) {
         dismissFan();
         focusCamera(alert.lat, alert.lng, 16);
@@ -1899,10 +2042,16 @@ export default function MapScreen() {
           <GlassPill
             onPress={handleSOS}
             wash="rose"
-            disabled={!circleId || !location}
+            disabled={!circleId || (!location && !myActiveSos)}
           >
             <Text style={styles.sosText}>
-              {!location ? "Locating…" : !circleId ? "Set Up SOS" : "SOS"}
+              {myActiveSos
+                ? "Cancel SOS"
+                : !location
+                  ? "Locating…"
+                  : !circleId
+                    ? "Set Up SOS"
+                    : "SOS"}
             </Text>
           </GlassPill>
           <GlassPill
@@ -1988,6 +2137,9 @@ export default function MapScreen() {
             lat={location?.coords.latitude ?? 0}
             lng={location?.coords.longitude ?? 0}
             memberCount={membersArray.filter((m) => m.userId !== myUserId).length}
+            activeSosId={myActiveSos?.id ?? null}
+            onSent={handleSosSent}
+            onCancelSos={handleCancelMySos}
           />
         </GlassSheet>
 
@@ -1998,8 +2150,12 @@ export default function MapScreen() {
           myUserId={myUserId}
           myLat={location?.coords.latitude ?? null}
           myLng={location?.coords.longitude ?? null}
-          onDismiss={() => setSosAlert(null)}
+          onDismiss={() => {
+            stopSosAlarm();
+            setSosAlert(null);
+          }}
           onViewOnMap={handleViewSosOnMap}
+          onCancelSos={handleCancelReceivedSos}
         />
 
         {/* Circle load failure , honest error with a Retry that re-seeds members. */}

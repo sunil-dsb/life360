@@ -365,15 +365,71 @@ export async function getCirclePresence(circleId: string, hours = 48): Promise<M
   return buildPresences(userIds, circleId);
 }
 
+export type ActiveSos = {
+  id: string;
+  userId: string;
+  displayName: string | null;
+  lat: number;
+  lng: number;
+  createdAt: string;
+};
+
+function mapActiveSos(row: any): ActiveSos {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    displayName: typeof row.display_name === "string" ? row.display_name : null,
+    lat: Number(row.lat),
+    lng: Number(row.lng),
+    createdAt: String(row.created_at),
+  };
+}
+
 export async function sendSOS(circleId: string, lat: number, lng: number) {
   await requireUserId();
   // Server-side RPC validates circle membership and broadcasts on the private
   // circle SOS channel (migration 0009); clients cannot spoof broadcasts.
-  const { error } = await supabase.rpc("send_sos", {
+  const { data, error } = await supabase.rpc("send_sos", {
     p_circle_id: circleId,
     p_lat: lat,
     p_lng: lng,
   });
   throwIfError(error);
+  const eventId =
+    data && typeof data === "object" && typeof (data as any).eventId === "string"
+      ? ((data as any).eventId as string)
+      : null;
+  if (!eventId) {
+    throw new Error("SOS event was not created. Please try again.");
+  }
+  return { status: "ok" as const, eventId };
+}
+
+/**
+ * Cancels an SOS event for the whole circle. Any member of the circle (the
+ * sender or a receiver) may cancel; the server clears any ringing alarms via
+ * Realtime and a data-only FCM cancel message.
+ */
+export async function cancelSOS(eventId: string) {
+  await requireUserId();
+  const { error } = await supabase.rpc("cancel_sos", {
+    p_event_id: eventId,
+  });
+  throwIfError(error);
   return { status: "ok" as const };
+}
+
+/** Latest uncancelled SOS events in a circle from the last 24 hours. */
+export async function getActiveSosForCircle(circleId: string): Promise<ActiveSos[]> {
+  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await supabase
+    .from("sos_events")
+    .select("id,user_id,display_name,lat,lng,created_at")
+    .eq("circle_id", circleId)
+    .is("cancelled_at", null)
+    .gte("created_at", cutoff)
+    .order("created_at", { ascending: false })
+    .limit(10);
+  throwIfError(error);
+  return (data ?? []).map(mapActiveSos);
 }

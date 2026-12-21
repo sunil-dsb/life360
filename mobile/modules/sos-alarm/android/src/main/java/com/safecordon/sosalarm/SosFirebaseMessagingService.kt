@@ -38,6 +38,7 @@ class SosFirebaseMessagingService : ExpoFirebaseMessagingService() {
               ?: "A circle member needs help. Tap to see their location."
             val url = data["url"]?.takeIf { it.startsWith("safecordon://") }
               ?: "safecordon://map"
+            val senderName = data["display_name"]?.takeIf { it.isNotBlank() }
             Log.i(TAG, "SOS FCM received; starting alarm service")
             SosAlarmService.startAlarm(
               applicationContext,
@@ -45,6 +46,7 @@ class SosFirebaseMessagingService : ExpoFirebaseMessagingService() {
               body,
               url,
               data["event_id"],
+              senderName,
             )
             return
           }

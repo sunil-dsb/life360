@@ -29,8 +29,9 @@ export function validateContactPhone(raw: string): string {
   if (!trimmed) {
     throw new Error("Phone number is required.");
   }
-  if (!PHONE_RE.test(trimmed)) {
-    throw new Error("Enter a valid phone number (6–20 digits).");
+  const digitCount = trimmed.replace(/\D/g, "").length;
+  if (!PHONE_RE.test(trimmed) || digitCount < 6 || digitCount > 15) {
+    throw new Error("Enter a valid phone number.");
   }
   return trimmed;
 }

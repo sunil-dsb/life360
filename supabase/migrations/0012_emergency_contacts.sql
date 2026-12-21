@@ -94,8 +94,9 @@ begin
       using errcode = '22023';
   end if;
 
-  if v_phone !~ '^[+]?[0-9 ()-]{6,20}$' then
-    raise exception 'Enter a valid phone number (6-20 digits)'
+  if v_phone !~ '^[+]?[0-9 ()-]{6,20}$'
+     or char_length(regexp_replace(v_phone, '[^0-9]', '', 'g')) not between 6 and 15 then
+    raise exception 'Enter a valid phone number.'
       using errcode = '22023';
   end if;
 

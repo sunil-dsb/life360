@@ -15,7 +15,7 @@ type GlassTextFieldProps = ViewProps & TextInputProps & {
   label?: string;
   /** Leading icon shown inside the field. */
   icon?: keyof typeof Ionicons.glyphMap;
-  /** Error message. When set, the field renders with the danger wash and the text appears below. */
+  /** Error message. When set, the field highlights its border and displays the message below. */
   error?: string;
   /** Optional helper text shown below the field (replaced by error when an error is present). */
   helper?: string;
@@ -66,10 +66,16 @@ export function GlassTextField({
   );
 
   const wash = useMemo(() => {
-    if (hasError) return "rgba(239, 68, 68, 0.08)";
+    if (hasError) return focused ? "#FFFFFF" : "#FEF2F2";
     if (focused) return "#FFFFFF";
     return backgroundColor ?? "#F4F4F7";
   }, [hasError, focused, backgroundColor]);
+
+  const borderColor = hasError
+    ? GLASS_RED
+    : focused
+      ? GLASS_PURPLE
+      : "#E4E4EC";
 
   const inputStyle = useMemo(() => [
     styles.input,
@@ -94,7 +100,7 @@ export function GlassTextField({
   return (
     <View style={containerStyle}>
       {labelText && (
-        <Text style={[styles.label, focused && styles.labelFocused, hasError && styles.labelError]}>
+        <Text style={[styles.label, focused && !hasError && styles.labelFocused]}>
           {labelText}
         </Text>
       )}
@@ -104,16 +110,7 @@ export function GlassTextField({
           {
             backgroundColor: wash,
             borderWidth: 1.5,
-            borderColor: hasError
-              ? "rgba(239, 68, 68, 0.6)"
-              : focused
-                ? GLASS_PURPLE
-                : "transparent",
-            shadowColor: "#000000",
-            shadowOffset: { width: 0, height: 1 },
-            shadowOpacity: 0.06,
-            shadowRadius: 2,
-            elevation: 1,
+            borderColor,
           },
         ]}
         accessibilityState={{ disabled: !editable }}
@@ -123,7 +120,7 @@ export function GlassTextField({
             <Ionicons
               name={icon}
               size={iconSize}
-              color={focused ? GLASS_PURPLE : GLASS_INK_MUTED}
+              color={hasError ? GLASS_RED : focused ? GLASS_PURPLE : GLASS_INK_MUTED}
               style={styles.icon}
             />
           )}
@@ -179,9 +176,6 @@ const styles = StyleSheet.create({
   labelFocused: {
     color: GLASS_PURPLE,
   },
-  labelError: {
-    color: GLASS_RED,
-  },
   field: {
     width: "100%",
     height: 56,
@@ -225,6 +219,6 @@ const styles = StyleSheet.create({
   },
   helperError: {
     color: GLASS_RED,
-    fontWeight: "600",
+    fontWeight: "500",
   },
 });

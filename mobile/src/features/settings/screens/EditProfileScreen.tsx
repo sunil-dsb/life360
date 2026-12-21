@@ -326,7 +326,7 @@ export default function EditProfileScreen() {
               }}
               keyboardType="phone-pad"
               maxLength={20}
-              helper="Optional — visible to your circle members."
+              helper="Optional, visible to your circle members."
               onFocus={() => scheduleScroll("end")}
             />
 

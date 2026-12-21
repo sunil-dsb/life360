@@ -37,7 +37,7 @@ export function samplingProfile(mode: SamplingMode): SamplingProfile {
       notificationBody:
         mode === "moving"
           ? "Sharing your location with your Circle"
-          : "Standby — sharing your location with your Circle",
+          : "Standby: sharing your location with your Circle",
       notificationColor: "#007AFF",
     },
   };

@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { signOutUser } from "@/features/auth/services/auth";
 import { useAuthStore } from "@/features/auth/store/authStore";
+import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
 import {
   applySharingPaused,
   syncPendingSharingState,
@@ -52,6 +53,10 @@ export default function SettingsScreen() {
   const storeName = useAuthStore((s) => s.displayName);
   const storeAvatar = useAuthStore((s) => s.avatarUrl);
   const clearAuth = useAuthStore((s) => s.clearAuth);
+  const unreadNotifications = useNotificationInboxStore((s) => s.unreadCount);
+  const refreshUnreadNotifications = useNotificationInboxStore(
+    (s) => s.refreshUnreadCount
+  );
 
   const [profile, setProfile] = useState<ProfileDto | null>(null);
   const [deviceCount, setDeviceCount] = useState<number | null>(null);
@@ -71,6 +76,7 @@ export default function SettingsScreen() {
         getMyDevices().catch(() => []),
         getEmergencyContacts().catch(() => []),
         getSharingSyncPending().catch(() => false),
+        refreshUnreadNotifications().catch(() => 0),
       ]);
       if (isCancelled?.()) return;
       setProfile(prof);
@@ -86,7 +92,7 @@ export default function SettingsScreen() {
     } finally {
       if (!isCancelled?.()) setLoading(false);
     }
-  }, []);
+  }, [refreshUnreadNotifications]);
 
   useFocusEffect(
     useCallback(() => {
@@ -130,6 +136,7 @@ export default function SettingsScreen() {
       cancelLabel: "Cancel",
       onConfirm: async () => {
         await signOutUser();
+        useNotificationInboxStore.getState().reset();
         clearAuth();
         hideDialog();
         router.replace("/");
@@ -258,6 +265,36 @@ export default function SettingsScreen() {
                 Place alerts, low battery, SOS &amp; quiet hours
               </Text>
             </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
+
+          <View style={styles.divider} />
+
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => router.push("/notifications")}
+            accessibilityRole="button"
+            accessibilityLabel="Notification history"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="mail-unread-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Notification history</Text>
+              <Text style={styles.navSub}>
+                {unreadNotifications > 0
+                  ? `${unreadNotifications} unread alert${unreadNotifications === 1 ? "" : "s"}`
+                  : "View delivered SOS and place alerts"}
+              </Text>
+            </View>
+            {unreadNotifications > 0 && (
+              <View style={styles.unreadPill}>
+                <Text style={styles.unreadPillText}>
+                  {unreadNotifications > 99 ? "99+" : unreadNotifications}
+                </Text>
+              </View>
+            )}
             <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
           </TouchableOpacity>
         </SolidSurface>
@@ -622,6 +659,20 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: GLASS_INK_MUTED,
+  },
+  unreadPill: {
+    minWidth: 22,
+    height: 22,
+    paddingHorizontal: 6,
+    borderRadius: 11,
+    backgroundColor: "#DC2626",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  unreadPillText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "700",
   },
   divider: {
     height: 1,

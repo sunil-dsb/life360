@@ -115,10 +115,12 @@ import { PermissionSetup } from "@/features/permissions/components/PermissionSet
 import { PermissionChecklistSheet } from "@/features/permissions/components/PermissionChecklistSheet";
 import { LocationSettingsModal } from "@/features/permissions/components/LocationSettingsModal";
 import { stopSosAlarm } from "@/features/notifications/services/sosAlarm";
+import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
 
 const WATCH_DISTANCE_INTERVAL = 0; // meters , time-based, live feel
 const WATCH_TIME_INTERVAL = 3000; // ms , 3s sampling
 const CAMERA_FOCUS_DURATION_MS = 700;
+let mapRealtimeSeq = 0;
 
 function hasLocationSettings(
   status: Location.LocationProviderStatus | null
@@ -333,6 +335,15 @@ export default function MapScreen() {
   const myDisplayName = useAuthStore((s) => s.displayName);
   const myAvatarUrl = useAuthStore((s) => s.avatarUrl);
   const markMapReady = useAuthStore((s) => s.markMapReady);
+  const unreadNotificationCount = useNotificationInboxStore(
+    (s) => s.unreadCount
+  );
+  const refreshUnreadNotifications = useNotificationInboxStore(
+    (s) => s.refreshUnreadCount
+  );
+  const consumePendingMapFocus = useNotificationInboxStore(
+    (s) => s.consumePendingMapFocus
+  );
 
   // When first-run permission setup is blocking the map from mounting, the
   // map-load callbacks that call markMapReady() can never fire. Mark ready now
@@ -1224,19 +1235,42 @@ export default function MapScreen() {
     }, [])
   );
 
-  // --- Refresh permissions on focus and update reminder state ---
+  // --- Refresh permissions, circle snapshot, notifications, and device status on focus ---
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
       (async () => {
+        void refreshUnreadNotifications();
         await refreshPermissionState();
         if (cancelled || !mountedRef.current) return;
         const activeId = await getCircleId().catch(() => null);
-        if (!cancelled && activeId) {
-          const latest = await apiGetCircle(activeId).catch(() => null);
+        const focusTarget = consumePendingMapFocus();
+        const targetCircleId = focusTarget?.circleId ?? activeId;
+        if (!cancelled && targetCircleId) {
+          const latest = await apiGetCircle(targetCircleId).catch(() => null);
           if (!cancelled && latest) {
+            if (focusTarget?.circleId && focusTarget.circleId !== activeId) {
+              await setCircleId(latest.id).catch(() => undefined);
+            }
             setCircleIdState(latest.id);
             applyCircle(latest);
+            if (focusTarget) {
+              setSelectedPlaceId(null);
+              const matched = focusTarget.userId
+                ? latest.members?.find((m: any) => m.userId === focusTarget.userId)
+                : null;
+              if (matched) {
+                setSelectedMember(matched.userId);
+                setActivePanel("member");
+              } else if (
+                focusTarget.lat != null &&
+                focusTarget.lng != null &&
+                Number.isFinite(focusTarget.lat) &&
+                Number.isFinite(focusTarget.lng)
+              ) {
+                focusCamera(focusTarget.lat, focusTarget.lng, 16);
+              }
+            }
           }
         }
         const dev = await syncCurrentDevice({ isLogin: false });
@@ -1249,7 +1283,14 @@ export default function MapScreen() {
       return () => {
         cancelled = true;
       };
-    }, [applyCircle, refreshPermissionState, router])
+    }, [
+      applyCircle,
+      consumePendingMapFocus,
+      focusCamera,
+      refreshPermissionState,
+      refreshUnreadNotifications,
+      router,
+    ])
   );
 
   // Restore the active SOS state after launch/foreground: the sender can cancel
@@ -1306,6 +1347,40 @@ export default function MapScreen() {
     };
   }, [appState, circleId, myUserId]);
 
+  // Live unread notification badge updates while app is foregrounded.
+  useEffect(() => {
+    if (appState !== "active" || !myUserId) return;
+    let cancelled = false;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    const subId = ++mapRealtimeSeq;
+
+    void refreshUnreadNotifications();
+    void (async () => {
+      await syncRealtimeAuth().catch(() => undefined);
+      if (cancelled) return;
+      channel = supabase
+        .channel(`map-notifications:${myUserId}:${subId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "user_notifications",
+            filter: `user_id=eq.${myUserId}`,
+          },
+          () => {
+            void refreshUnreadNotifications();
+          }
+        )
+        .subscribe();
+    })();
+
+    return () => {
+      cancelled = true;
+      if (channel) void supabase.removeChannel(channel);
+    };
+  }, [appState, myUserId, refreshUnreadNotifications]);
+
   // --- Supabase Realtime while foregrounded ---
   // Circle-scoped private broadcast channels (migration 0009). The client
   // authenticates the Realtime socket with its JWT and can only receive
@@ -1315,10 +1390,11 @@ export default function MapScreen() {
 
     let cancelled = false;
     const channels: ReturnType<typeof supabase.channel>[] = [];
+    const subId = ++mapRealtimeSeq;
 
     // Place arrival/left events (written by the server geofence engine).
     // Postgres Changes are RLS-protected by the place_events select policy.
-    const eventsChannel = supabase.channel(`place-events:${circleId}:${myUserId}`);
+    const eventsChannel = supabase.channel(`place-events:${circleId}:${myUserId}:${subId}`);
     eventsChannel
       .on(
         "postgres_changes",
@@ -1347,7 +1423,7 @@ export default function MapScreen() {
     // Place add/edit/delete by any circle member refreshes the circle snapshot.
     // Non-fatal if the places table is not in the Realtime publication: focus
     // and foreground resyncs still pick up changes.
-    const placesChannel = supabase.channel(`places:${circleId}:${myUserId}`);
+    const placesChannel = supabase.channel(`places:${circleId}:${myUserId}:${subId}`);
     placesChannel
       .on(
         "postgres_changes",
@@ -1365,7 +1441,23 @@ export default function MapScreen() {
       await syncRealtimeAuth();
       if (cancelled) return;
 
-      const liveChannel = supabase.channel(`circle:${circleId}:locations`, {
+      const locationsTopic = `circle:${circleId}:locations`;
+      const sosTopic = `circle:${circleId}:sos`;
+      const stalePrivate = supabase
+        .getChannels()
+        .filter(
+          (ch) =>
+            ch.topic === `realtime:${locationsTopic}` ||
+            ch.topic === `realtime:${sosTopic}`
+        );
+      if (stalePrivate.length > 0) {
+        await Promise.all(
+          stalePrivate.map((ch) => supabase.removeChannel(ch).catch(() => undefined))
+        );
+        if (cancelled) return;
+      }
+
+      const liveChannel = supabase.channel(locationsTopic, {
         config: { private: true },
       });
       liveChannel
@@ -1401,7 +1493,7 @@ export default function MapScreen() {
         });
       channels.push(liveChannel);
 
-      const sosChannel = supabase.channel(`circle:${circleId}:sos`, {
+      const sosChannel = supabase.channel(sosTopic, {
         config: { private: true },
       });
       sosChannel
@@ -1762,7 +1854,7 @@ export default function MapScreen() {
           />
         )}
 
-        {/* Header: circle menu (left) + profile settings avatar (right) */}
+        {/* Header: circle menu (left) + notification bell & profile avatar (right) */}
         <View style={[styles.header, { top: insets.top + 8 }]}>
           <CircleMenu
             open={activePanel === "circle-menu"}
@@ -1777,31 +1869,52 @@ export default function MapScreen() {
             onJoinCircle={() => router.push("/join-circle")}
             onCreateCircle={() => router.push("/create-circle")}
           />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Account settings"
-            hitSlop={8}
-            style={styles.profilePressable}
-            onPressIn={handleProfilePressIn}
-            onPressOut={handleProfilePressOut}
-            onPress={() => router.push("/settings")}
-          >
-            <Animated.View
-              style={[
-                styles.profileButtonHalo,
-                buttonHalo("secondary"),
-                { transform: [{ scale: profileScale }] },
-              ]}
+          <View style={styles.headerRightActions}>
+            <View style={styles.bellWrap}>
+              <GlassIconButton
+                icon="notifications-outline"
+                accessibilityLabel={
+                  unreadNotificationCount > 0
+                    ? `Notifications, ${unreadNotificationCount} unread`
+                    : "Notifications"
+                }
+                onPress={() => router.push("/notifications")}
+                tint={GLASS_INK}
+              />
+              {unreadNotificationCount > 0 && (
+                <View style={styles.bellBadge} pointerEvents="none">
+                  <Text style={styles.bellBadgeText} allowFontScaling={false}>
+                    {unreadNotificationCount > 9 ? "9+" : unreadNotificationCount}
+                  </Text>
+                </View>
+              )}
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Account settings"
+              hitSlop={8}
+              style={styles.profilePressable}
+              onPressIn={handleProfilePressIn}
+              onPressOut={handleProfilePressOut}
+              onPress={() => router.push("/settings")}
             >
-              <GlassSurface
-                style={[glassButton(22), styles.profileButtonSurface]}
-                tint="default"
-                washStyle={buttonGlassOverlay("light")}
+              <Animated.View
+                style={[
+                  styles.profileButtonHalo,
+                  buttonHalo("secondary"),
+                  { transform: [{ scale: profileScale }] },
+                ]}
               >
-                <ProfileAvatar uri={myAvatarUrl} name={myDisplayName} size={36} />
-              </GlassSurface>
-            </Animated.View>
-          </Pressable>
+                <GlassSurface
+                  style={[glassButton(22), styles.profileButtonSurface]}
+                  tint="default"
+                  washStyle={buttonGlassOverlay("light")}
+                >
+                  <ProfileAvatar uri={myAvatarUrl} name={myDisplayName} size={36} />
+                </GlassSurface>
+              </Animated.View>
+            </Pressable>
+          </View>
         </View>
 
         {/* Place arrival/left banner (foreground only; background via FCM later) */}
@@ -2213,6 +2326,37 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     gap: 10,
+  },
+  headerRightActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    flexShrink: 0,
+  },
+  bellWrap: {
+    width: 44,
+    height: 44,
+    position: "relative",
+  },
+  bellBadge: {
+    position: "absolute",
+    top: -2,
+    right: -2,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    backgroundColor: "#DC2626",
+    borderWidth: 1.5,
+    borderColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  bellBadgeText: {
+    color: "#FFFFFF",
+    fontSize: 10,
+    fontWeight: "800",
+    includeFontPadding: false,
   },
   profilePressable: {
     width: 44,

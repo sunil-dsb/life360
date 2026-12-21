@@ -57,6 +57,8 @@ import {
   flushPendingLocations,
   queueAndUploadLocations,
 } from "@/features/locations/services/locationQueue";
+import { shouldWriteForegroundPoint } from "@/features/locations/services/foregroundCadence";
+import { evaluateSampling } from "@/features/locations/tasks/sampling";
 import { getCurrentUserId, supabase, syncRealtimeAuth } from "@/lib/supabase";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import {
@@ -101,7 +103,7 @@ import { isDevDummyUserId } from "@/features/locations/dev/devSimulatorStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
 import { useClusterFanController } from "@/features/locations/hooks/useClusterFanController";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
-import { circlePolygon, haversineMeters } from "@/features/locations/utils/geo";
+import { circlePolygon } from "@/features/locations/utils/geo";
 import { openGoogleMapsDirections } from "@/features/locations/utils/directions";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
 import {
@@ -161,6 +163,7 @@ export default function MapScreen() {
   const cameraRef = useRef<React.ComponentRef<typeof Camera>>(null);
   const mapRef = useRef<MapRef | null>(null);
   const watchRef = useRef<Location.LocationSubscription | null>(null);
+  const foregroundUploadInFlightRef = useRef(false);
   const centeredOnce = useRef(false);
 
   // Shared animated camera focus for member selection, SOS and recentering,
@@ -1512,49 +1515,58 @@ export default function MapScreen() {
   );
 
   const sendCurrentLocation = useCallback(async () => {
-    const userId = myUserId ?? (await getCurrentUserId());
-    if (!userId || !location) return;
-
-    // Paused sharing: keep showing my own dot, but send nothing.
-    if (await getSharingPaused().catch(() => false)) return;
-
-    let batteryLevel: number | null = null;
-    let isCharging = false;
-    try {
-      const level = await Battery.getBatteryLevelAsync();
-      const state = await Battery.getBatteryStateAsync();
-      batteryLevel = Math.round(level * 100);
-      isCharging =
-        state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
-    } catch {
-      // Battery is optional; still send the location point.
-    }
-
-    const point = {
-      lat: location.coords.latitude,
-      lng: location.coords.longitude,
-      batteryLevel,
-      isCharging,
-      accuracy: location.coords.accuracy ?? null,
-      speed: location.coords.speed ?? null,
-      recordedAt: new Date(location.timestamp ?? Date.now()).toISOString(),
-    };
+    // The OS background task owns writes while the app is not active.
+    if (AppState.currentState !== "active") return;
+    if (foregroundUploadInFlightRef.current) return;
+    foregroundUploadInFlightRef.current = true;
 
     try {
+      const userId = myUserId ?? (await getCurrentUserId());
+      if (!userId || !location) return;
+
+      // Paused sharing: keep showing my own dot, but send nothing.
+      if (await getSharingPaused().catch(() => false)) return;
+
+      let batteryLevel: number | null = null;
+      let isCharging = false;
+      try {
+        const level = await Battery.getBatteryLevelAsync();
+        const state = await Battery.getBatteryStateAsync();
+        batteryLevel = Math.round(level * 100);
+        isCharging =
+          state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
+      } catch {
+        // Battery is optional; still send the location point.
+      }
+
+      const point = {
+        lat: location.coords.latitude,
+        lng: location.coords.longitude,
+        batteryLevel,
+        isCharging,
+        accuracy: location.coords.accuracy ?? null,
+        speed: location.coords.speed ?? null,
+        recordedAt: new Date(location.timestamp ?? Date.now()).toISOString(),
+      };
+
+      // Use the same hysteresis-based movement state as background tracking,
+      // then apply the foreground cadence: 10s moving, 30s stationary.
+      const { mode } = await evaluateSampling([point]);
+      const nowMs = Date.now();
       const lastCaptured = await getLastCapturedLocation().catch(() => null);
       if (
-        lastCaptured?.lat != null &&
-        lastCaptured?.lng != null &&
-        lastCaptured.capturedAt != null &&
-        Date.now() - lastCaptured.capturedAt < 60_000 &&
-        haversineMeters(point.lat, point.lng, lastCaptured.lat, lastCaptured.lng) <= 3
+        !shouldWriteForegroundPoint({
+          mode,
+          nowMs,
+          lastCapturedAtMs: lastCaptured?.capturedAt ?? null,
+        })
       ) {
         return;
       }
 
       // Mark captured before upload so an offline phone cannot enqueue the
-      // same stationary fix every 3 seconds while retries are pending.
-      await setLastCapturedLocation(point.lat, point.lng, Date.now()).catch(() => undefined);
+      // same fix on the next watcher tick while retries are pending.
+      await setLastCapturedLocation(point.lat, point.lng, nowMs).catch(() => undefined);
 
       // Durable-first: enqueue, then flush all due points. Failed sends stay
       // queued with their backoff timestamp and are retried later.
@@ -1564,6 +1576,8 @@ export default function MapScreen() {
       }
     } catch (e) {
       console.warn("Offline queue unavailable:", e instanceof Error ? e.message : e);
+    } finally {
+      foregroundUploadInFlightRef.current = false;
     }
   }, [location, myUserId]);
 

@@ -2,10 +2,10 @@ import { useRouter } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   BackHandler,
   FlatList,
   Keyboard,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -52,6 +52,7 @@ import {
 } from "@/features/locations/components";
 import { PlaceCircles, PlaceMarkers } from "../components/PlaceLayers";
 import { PlaceSearchBar } from "../components/PlaceSearchBar";
+import { RadiusSlider, normalizeRadius } from "../components/RadiusSlider";
 import { PlacesHeader, PLACES_HEADER_HEIGHT } from "../components/PlacesHeader";
 import { usePlaceSearch } from "../hooks/usePlaceSearch";
 import type { PlaceSearchResult } from "../services/placeSearch";
@@ -60,6 +61,7 @@ import {
   GlassButton,
   GlassSurface,
   GlassTextField,
+  showDialog,
   useKeyboardOverlap,
 } from "@/shared/components";
 import {
@@ -88,13 +90,17 @@ type Coords = { lat: number; lng: number };
 type Mode = "list" | "detail" | "wizard";
 type WizardStep = 1 | 2 | 3;
 
-/** Plain-language size choices. The metres are shown small so adults can
- *  judge, but the words carry the meaning for everyone else. */
-const SIZE_OPTIONS: { radius: number; title: string; subtitle: string }[] = [
-  { radius: 100, title: "Just this spot", subtitle: "A home, a shop, a gate" },
-  { radius: 150, title: "Around here", subtitle: "Best for most places" },
-  { radius: 500, title: "Large area", subtitle: "A school, a park, a campus" },
-];
+/** Plain-language size bands. The slider gives the exact metres; these words
+ *  help people judge what the radius means in everyday terms. */
+function radiusTier(radiusMeters: number): { title: string; subtitle: string } {
+  if (radiusMeters <= 125) {
+    return { title: "Just this spot", subtitle: "A home, a shop, a gate" };
+  }
+  if (radiusMeters <= 300) {
+    return { title: "Around here", subtitle: "Best for most places" };
+  }
+  return { title: "Large area", subtitle: "A school, a park, a campus" };
+}
 
 const NAME_PRESETS: { label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
   { label: "Home", icon: "home-outline" },
@@ -108,8 +114,7 @@ const NAME_PRESETS: { label: string; icon: keyof typeof Ionicons.glyphMap }[] = 
 const PLACES_SHEET_WASH = "rgba(236, 233, 245, 0.97)";
 
 function sizeLabel(radiusMeters: number): string {
-  const option = SIZE_OPTIONS.find((o) => o.radius === radiusMeters);
-  return option ? `${option.title} · ${radiusMeters}m` : `${radiusMeters}m area`;
+  return `${radiusTier(radiusMeters).title} · ${radiusMeters}m`;
 }
 
 function toRow(dto: PlaceDto): PlaceRow {
@@ -126,6 +131,19 @@ function toRow(dto: PlaceDto): PlaceRow {
 
 function round5(value: number): number {
   return Number(value.toFixed(5));
+}
+
+/**
+ * True only for a real finger-driven map move. MapLibre reports programmatic
+ * camera animations (flyTo to a place, search result, or "My location") as
+ * `userInteraction` on Android with `animated` set; on iOS programmatic moves
+ * report `userInteraction: false` (and in-flight changes always report
+ * `animated: false`). Without this filter, moving the camera on its own
+ * overwrote `draftCoords`, which both nudged the pin and made the wizard
+ * believe the user had edited the place.
+ */
+function isUserMapGesture(event: { userInteraction: boolean; animated: boolean }): boolean {
+  return event.userInteraction && (Platform.OS === "ios" || !event.animated);
 }
 
 /** Comparable snapshot of the wizard draft, used to detect unsaved changes. */
@@ -197,16 +215,19 @@ function SecondaryPillButton(props: {
 
 /**
  * Wizard draft circle. The radius shown on the map eases smoothly between
- * sizes (700ms ease-in-out) instead of jumping, and a new tap mid-animation
- * redirects from wherever the circle currently is. The logical size used
- * for saving is always `targetRadius`; this only animates the drawing.
- * With system reduce-motion on, the circle snaps instantly.
+ * sizes (700ms ease-in-out) instead of jumping, and a new jump mid-animation
+ * redirects from wherever the circle currently is. During a slider drag the
+ * follow-through shortens to 140ms so the circle tracks the thumb closely.
+ * The logical size used for saving is always `targetRadius`; this only
+ * animates the drawing. With system reduce-motion on, the circle snaps
+ * instantly.
  */
 function AnimatedDraftCircle(props: { lat: number; lng: number; targetRadius: number }) {
   const [displayedRadius, setDisplayedRadius] = useState(props.targetRadius);
   const reduceMotion = useReduceMotionEnabled();
   const displayedRef = useRef(props.targetRadius);
   const rafRef = useRef<number | null>(null);
+  const lastTargetAtRef = useRef(0);
 
   useEffect(() => {
     if (rafRef.current != null) {
@@ -223,7 +244,10 @@ function AnimatedDraftCircle(props: { lat: number; lng: number; targetRadius: nu
     const from = displayedRef.current;
     const to = props.targetRadius;
     if (from === to) return;
-    const duration = 700;
+    const now = Date.now();
+    const rapid = now - lastTargetAtRef.current < 450;
+    lastTargetAtRef.current = now;
+    const duration = rapid ? 140 : 700;
     const startedAt = Date.now();
     const tick = () => {
       const t = Math.min((Date.now() - startedAt) / duration, 1);
@@ -379,6 +403,9 @@ export default function PlacesScreen() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const mapRef = useRef<MapRef | null>(null);
+  const [mapReady, setMapReady] = useState(false);
+
   const {
     results: searchResults,
     loading: searchLoading,
@@ -389,18 +416,19 @@ export default function PlacesScreen() {
     enabled: mode === "wizard" && wizardStep === 1 && searchOpen,
     biasLat: debouncedCoords?.lat ?? null,
     biasLng: debouncedCoords?.lng ?? null,
+    mapRef,
+    mapReady,
   });
 
   const [myCoords, setMyCoords] = useState<Coords | null>(null);
   const containerRef = useRef<React.ComponentRef<typeof View>>(null);
   const keyboardHeight = useKeyboardOverlap(containerRef);
 
-  // Each wizard state gets a panel height that fits its content: Step 3
-  // (three size cards) and Step 2 with the custom-name field are taller;
-  // Step 2 with a preset chip is shorter (no dead void under the chips).
-  // Sharing one fixed height pushed Step 3's buttons off-screen.
+  // Each wizard state gets a panel height that fits its content: Step 2
+  // with the custom-name field is taller; Step 2 with a preset chip is
+  // shorter (no dead void under the chips).
   const basePanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.44, 330), 440));
-  const step3PanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.6, 460), 580));
+  const step3PanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.48, 380), 460));
   const step2CustomPanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.56, 440), 560));
   const step2PresetPanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.4, 320), 400));
   const rawPanelHeight =
@@ -470,8 +498,6 @@ export default function PlacesScreen() {
   ]);
 
   const cameraRef = useRef<React.ComponentRef<typeof Camera>>(null);
-  const mapRef = useRef<MapRef | null>(null);
-  const [mapReady, setMapReady] = useState(false);
   const [selectedMemberFocus, setSelectedMemberFocus] = useState<{
     userId: string;
     seq: number;
@@ -577,7 +603,6 @@ export default function PlacesScreen() {
   }, [selectedMemberFocus]);
 
   const selectedPlace = places.find((p) => p.id === selectedPlaceId) ?? null;
-  const editingPlace = editingPlaceId ? places.find((p) => p.id === editingPlaceId) ?? null : null;
 
   const defaultCenter: [number, number] = (() => {
     const self = currentUserId ? members[currentUserId] : undefined;
@@ -754,10 +779,15 @@ export default function PlacesScreen() {
   function openAddWizard() {
     const start = wizardStartCoords();
     if (!start) {
-      Alert.alert(
-        "We couldn't find your location",
-        "Turn on location for SafeCordon, then try again. You can also open the main map first so your location loads."
-      );
+      showDialog({
+        icon: "location-outline",
+        title: "We couldn't find your location",
+        message:
+          "Turn on location for SafeCordon, then try again. You can also open the main map first so your location loads.",
+        confirmLabel: "OK",
+        onConfirm: () => {},
+        onCancel: () => {},
+      });
       return;
     }
     Keyboard.dismiss();
@@ -793,12 +823,13 @@ export default function PlacesScreen() {
           (p) => p.label !== "Other" && p.label.toLowerCase() === place.name.trim().toLowerCase()
         )
       );
-      setDraftRadius(place.radiusMeters);
+      const initialRadius = normalizeRadius(place.radiusMeters);
+      setDraftRadius(initialRadius);
       const coords = { lat: place.lat, lng: place.lng };
       setDraftCoords(coords);
       setDebouncedCoords(coords);
       setWizardStep(1);
-      setInitialSnapshot(draftSnapshot(place.name, coords, place.radiusMeters));
+      setInitialSnapshot(draftSnapshot(place.name, coords, initialRadius));
       setMode("wizard");
       flyToCoords(place.lat, place.lng, 16);
     };
@@ -837,16 +868,17 @@ export default function PlacesScreen() {
       closeWizard();
       return;
     }
-    Alert.alert(
-      editingPlaceId ? "Discard your changes?" : "Discard this place?",
-      editingPlaceId
+    showDialog({
+      tone: "danger",
+      icon: "alert-circle-outline",
+      title: editingPlaceId ? "Discard your changes?" : "Discard this place?",
+      message: editingPlaceId
         ? "You changed something but didn't save. Throw those changes away?"
         : "You started adding a place but didn't save it. Throw it away?",
-      [
-        { text: "Keep editing", style: "cancel" },
-        { text: "Discard", style: "destructive", onPress: closeWizard },
-      ]
-    );
+      cancelLabel: "Keep editing",
+      confirmLabel: "Discard",
+      onConfirm: closeWizard,
+    });
   }
 
   function wizardBack() {
@@ -888,10 +920,14 @@ export default function PlacesScreen() {
     try {
       const perm = await Location.requestForegroundPermissionsAsync();
       if (perm.status !== "granted") {
-        Alert.alert(
-          "Location is turned off",
-          "Allow location for SafeCordon, or drag the map to place the pin instead."
-        );
+        showDialog({
+          icon: "location-outline",
+          title: "Location is turned off",
+          message: "Allow location for SafeCordon, or drag the map to place the pin instead.",
+          confirmLabel: "OK",
+          onConfirm: () => {},
+          onCancel: () => {},
+        });
         return;
       }
       const pos = await Promise.race([
@@ -913,10 +949,15 @@ export default function PlacesScreen() {
       flyToCoords(coords.lat, coords.lng, 16);
     } catch {
       if (modeRef.current === "wizard" && wizardStepRef.current === 1) {
-        Alert.alert(
-          "Couldn't find you",
-          "We couldn't get your current location. Drag the map to place the pin, then try My location again."
-        );
+        showDialog({
+          icon: "location-outline",
+          title: "Couldn't find you",
+          message:
+            "We couldn't get your current location. Drag the map to place the pin, then try My location again.",
+          confirmLabel: "OK",
+          onConfirm: () => {},
+          onCancel: () => {},
+        });
       }
     } finally {
       setFindingYou(false);
@@ -977,28 +1018,28 @@ export default function PlacesScreen() {
   }
 
   function handleDeletePlace(place: PlaceRow) {
-    Alert.alert(
-      `Remove "${place.name}"?`,
-      "Your circle will no longer get arrival or leaving alerts for this place. This can't be undone.",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Remove place",
-          style: "destructive",
-          onPress: async () => {
-            setError(null);
-            try {
-              await deletePlace(place.id);
-              setPlaces((prev) => prev.filter((p) => p.id !== place.id));
-              setSelectedPlaceId(null);
-              setMode("list");
-            } catch (e) {
-              setError(e instanceof Error ? e.message : "Couldn't remove this place. Please try again.");
-            }
-          },
-        },
-      ]
-    );
+    showDialog({
+      tone: "danger",
+      icon: "trash-outline",
+      title: `Remove "${place.name}"?`,
+      message:
+        "Your circle will no longer get arrival or leaving alerts for this place. This can't be undone.",
+      cancelLabel: "Cancel",
+      confirmLabel: "Remove place",
+      onConfirm: async () => {
+        setError(null);
+        try {
+          await deletePlace(place.id);
+        } catch (e) {
+          throw new Error(
+            e instanceof Error ? e.message : "Couldn't remove this place. Please try again."
+          );
+        }
+        setPlaces((prev) => prev.filter((p) => p.id !== place.id));
+        setSelectedPlaceId(null);
+        setMode("list");
+      },
+    });
   }
 
   // Hardware back: close search first, then wizard steps back -> cancel,
@@ -1450,53 +1491,28 @@ export default function PlacesScreen() {
   }
 
   function renderWizardStep3() {
-    const showCustomCard =
-      !!editingPlace && !SIZE_OPTIONS.some((o) => o.radius === draftRadius);
-    const options = showCustomCard
-      ? [
-          ...SIZE_OPTIONS,
-          {
-            radius: draftRadius,
-            title: `Current size · ${draftRadius}m`,
-            subtitle: "Keep the size this place has now",
-          },
-        ]
-      : SIZE_OPTIONS;
+    const tier = radiusTier(draftRadius);
     return (
       <>
         <Text style={styles.wizardTitle}>How big is it?</Text>
         <Text style={styles.wizardSubtitle}>
           We alert your circle when family arrives or leaves.
         </Text>
-        <ScrollView
-          style={styles.stepScroll}
-          contentContainerStyle={styles.sizeOptions}
-          showsVerticalScrollIndicator={false}
-        >
-          {options.map((option) => {
-            const isSelected = draftRadius === option.radius;
-            return (
-              <TouchableOpacity
-                key={`${option.title}-${option.radius}`}
-                style={[styles.sizeCard, isSelected && styles.sizeCardSelected]}
-                activeOpacity={0.75}
-                accessibilityRole="radio"
-                accessibilityLabel={`${option.title}, ${option.radius} metres`}
-                accessibilityState={{ selected: isSelected }}
-                onPress={() => setDraftRadius(option.radius)}
-              >
-                <View style={[styles.radioOuter, isSelected && styles.radioOuterSelected]}>
-                  {isSelected && <View style={styles.radioInner} />}
-                </View>
-                <View style={styles.sizeTextWrap}>
-                  <Text style={styles.sizeTitle}>{option.title}</Text>
-                  <Text style={styles.sizeSubtitle}>{option.subtitle}</Text>
-                </View>
-                <Text style={styles.sizeMeters}>{option.radius}m</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+        <View style={styles.radiusCard}>
+          <View style={styles.radiusSummaryRow}>
+            <View style={styles.radiusSummaryText}>
+              <Text style={styles.radiusTierTitle}>{tier.title}</Text>
+              <Text style={styles.radiusTierSubtitle}>{tier.subtitle}</Text>
+            </View>
+            <Text style={styles.radiusValue}>{draftRadius} m</Text>
+          </View>
+          <RadiusSlider
+            value={draftRadius}
+            onChange={setDraftRadius}
+            accessibilityLabel="How big the place is"
+          />
+        </View>
+        <View style={styles.flexSpacer} />
         <View style={styles.buttonRow}>
           <SecondaryPillButton label="Back" style={styles.rowButton} onPress={wizardBack} />
           <GlassButton
@@ -1599,7 +1615,10 @@ export default function PlacesScreen() {
           const userInteracting = event.nativeEvent.userInteraction;
           onFanRegionIsChanging(userInteracting);
           if (mode !== "wizard" || wizardStep !== 1) return;
-          if (userInteracting && (searchOpen || searchQuery.length > 0)) {
+          // Only real map drags move the pin. Programmatic flights are
+          // already reflected in draftCoords by the code that starts them.
+          if (!isUserMapGesture(event.nativeEvent)) return;
+          if (searchOpen || searchQuery.length > 0) {
             setSearchQuery("");
             setSearchOpen(false);
             Keyboard.dismiss();
@@ -2070,59 +2089,40 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 
-  sizeOptions: {
-    gap: 8,
-  },
-  sizeCard: {
-    flexDirection: "row",
-    alignItems: "center",
+  radiusCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 16,
+    borderRadius: 20,
     borderWidth: 1.5,
     borderColor: "rgba(26, 26, 30, 0.10)",
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 12,
   },
-  sizeCardSelected: {
-    borderColor: GLASS_PURPLE,
-    backgroundColor: "#EFE9FD",
-  },
-  radioOuter: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: "rgba(26, 26, 30, 0.25)",
+  radiusSummaryRow: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    marginRight: 12,
+    gap: 12,
+    marginBottom: 10,
   },
-  radioOuterSelected: {
-    borderColor: GLASS_PURPLE,
-  },
-  radioInner: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    backgroundColor: GLASS_PURPLE,
-  },
-  sizeTextWrap: {
+  radiusSummaryText: {
     flex: 1,
   },
-  sizeTitle: {
+  radiusTierTitle: {
     fontSize: 16,
     fontWeight: "700",
     color: GLASS_INK,
   },
-  sizeSubtitle: {
+  radiusTierSubtitle: {
     fontSize: 13,
     color: GLASS_INK_MUTED,
     marginTop: 1,
   },
-  sizeMeters: {
-    fontSize: 14,
-    fontWeight: "700",
+  radiusValue: {
+    fontSize: 26,
+    fontWeight: "800",
+    letterSpacing: -0.4,
     color: GLASS_PURPLE,
+    fontVariant: ["tabular-nums"],
   },
 
   // Errors

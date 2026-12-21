@@ -113,10 +113,10 @@ export function nextSamplingState(
   return { state, changedTo: state.mode !== initialMode ? state.mode : null };
 }
 
-export async function evaluateSampling(points: LocationPoint[]): Promise<SamplingMode | null> {
-  if (points.length === 0) return null;
+export async function evaluateSampling(points: LocationPoint[]): Promise<SamplingState> {
   const previous = await getSamplingState();
-  const { state, changedTo } = nextSamplingState(previous, points);
+  if (points.length === 0) return previous;
+  const { state } = nextSamplingState(previous, points);
   await setSamplingState(state);
-  return changedTo;
+  return state;
 }

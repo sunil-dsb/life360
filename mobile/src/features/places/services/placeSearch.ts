@@ -1,4 +1,5 @@
 import * as Location from "expo-location";
+import type { Address as NextAddress } from "expo-location/next";
 
 import { geocodeKey, getCachedGeocode, setCachedGeocode } from "@/lib/db";
 
@@ -25,6 +26,16 @@ type PlaceLabel = {
   addressLine: string;
 };
 
+type GeocodeHit = {
+  lat: number;
+  lng: number;
+  label: PlaceLabel | null;
+};
+
+type NextLocationApi = {
+  geocode(address: string): Promise<NextAddress[]>;
+};
+
 const MIN_QUERY_LENGTH = 2;
 const DEFAULT_LIMIT = 5;
 
@@ -34,6 +45,22 @@ export class PlaceSearchError extends Error {
     super(message);
     this.name = "PlaceSearchError";
   }
+}
+
+let nextLocationPromise: Promise<NextLocationApi | null> | null = null;
+
+/**
+ * Loads the newer `expo-location/next` API lazily so older dev builds that
+ * don't include its native module still fall back to the legacy geocoder
+ * instead of crashing on import.
+ */
+function loadNextLocation(): Promise<NextLocationApi | null> {
+  if (!nextLocationPromise) {
+    nextLocationPromise = import("expo-location/next")
+      .then((mod) => mod.Location as unknown as NextLocationApi)
+      .catch(() => null);
+  }
+  return nextLocationPromise;
 }
 
 function abortError(): Error {
@@ -93,6 +120,36 @@ function labelFromAddress(
   let addressLine = parts.slice(0, 4).join(", ");
   if (!addressLine && formatted && formatted.toLowerCase() !== name.toLowerCase()) {
     addressLine = formatted;
+  }
+  return { name, addressLine };
+}
+
+/** Builds a title/address straight from a `expo-location/next` result. */
+function labelFromNextAddress(
+  address: NextAddress,
+  fallbackName: string
+): PlaceLabel | null {
+  const formatted = clean(address.formattedAddress);
+  const placeName = usefulPlaceName(clean(address.name));
+  const city = clean(address.city);
+  const country = clean(address.country);
+  if (!formatted && !placeName && !city && !country) return null;
+
+  const name = placeName || fallbackName;
+  let addressLine = formatted ?? "";
+  if (addressLine && placeName) {
+    const lowerLine = addressLine.toLowerCase();
+    const lowerName = placeName.toLowerCase();
+    if (lowerLine === lowerName) {
+      addressLine = "";
+    } else if (lowerLine.startsWith(`${lowerName}, `)) {
+      addressLine = addressLine.slice(placeName.length + 2).trim();
+    }
+  }
+  if (!addressLine) {
+    addressLine = [city, country]
+      .filter((part): part is string => !!part)
+      .join(", ");
   }
   return { name, addressLine };
 }
@@ -208,6 +265,42 @@ function buildQueryWithHint(query: string, hint: string | null): string {
   return `${query}, ${missing.join(", ")}`;
 }
 
+function approximateDistanceMeters(
+  fromLat: number,
+  fromLng: number,
+  toLat: number,
+  toLng: number
+): number {
+  const dLat = (toLat - fromLat) * 111_320;
+  const dLng = (toLng - fromLng) * 111_320 * Math.cos((fromLat * Math.PI) / 180);
+  return Math.hypot(dLat, dLng);
+}
+
+async function geocodeCandidates(
+  query: string,
+  fallbackName: string
+): Promise<GeocodeHit[]> {
+  const nextLocation = await loadNextLocation();
+  if (nextLocation) {
+    const addresses = await nextLocation.geocode(query);
+    if (!Array.isArray(addresses)) return [];
+    return addresses.map((address) => ({
+      lat: Number(address?.coordinates?.latitude),
+      lng: Number(address?.coordinates?.longitude),
+      label: address ? labelFromNextAddress(address, fallbackName) : null,
+    }));
+  }
+
+  // Fallback for dev builds without the `LocationModuleNext` native module.
+  const addresses = await Location.geocodeAsync(query);
+  if (!Array.isArray(addresses)) return [];
+  return addresses.map((address) => ({
+    lat: Number(address?.latitude),
+    lng: Number(address?.longitude),
+    label: null,
+  }));
+}
+
 function friendlyGeocodeError(error: unknown): PlaceSearchError {
   if (error instanceof PlaceSearchError) return error;
   const name = error instanceof Error ? error.name : "";
@@ -221,9 +314,12 @@ function friendlyGeocodeError(error: unknown): PlaceSearchError {
     return new PlaceSearchError("Allow location access to search for places.");
   }
   if (
-    haystack.includes("geocoder") ||
-    haystack.includes("geocode") ||
-    haystack.includes("no_geocoder")
+    haystack.includes("no geocoding backend") ||
+    haystack.includes("no_geocoder") ||
+    haystack.includes("could not find the geocoder") ||
+    haystack.includes("geocoder is not available") ||
+    haystack.includes("geocoder is unavailable") ||
+    haystack.includes("cannot find native module")
   ) {
     return new PlaceSearchError("Place search isn't available on this device.");
   }
@@ -232,11 +328,10 @@ function friendlyGeocodeError(error: unknown): PlaceSearchError {
 
 /**
  * Place/address search backed by the phone's built-in geocoder (Android
- * Geocoder / iOS CLGeocoder). No API key, account, quota or third-party
- * service is involved. Android returns a single best match; iOS may return a
- * few. Queries are refined with the current map area ("<query>, <city>,
- * <region>") so local names win over far-away matches, and each match is
- * reverse-geocoded for a readable title/address and cached in SQLite.
+ * Geocoder / iOS CLGeocoder) through `expo-location/next`, which returns up to
+ * 4 matches on Android. No API key, account, quota or third-party service is
+ * involved. Queries are refined with the current map area ("<query>, <city>,
+ * <region>") so local names win over far-away matches.
  */
 export async function searchPlaces(
   query: string,
@@ -260,9 +355,9 @@ export async function searchPlaces(
   const hintedQuery = buildQueryWithHint(trimmed, hint);
   if (signal?.aborted) throw abortError();
 
-  let hits: Location.LocationGeocodedLocation[] = [];
+  let hits: GeocodeHit[] = [];
   try {
-    hits = await Location.geocodeAsync(hintedQuery);
+    hits = await geocodeCandidates(hintedQuery, trimmed);
   } catch (error) {
     throw friendlyGeocodeError(error);
   }
@@ -272,7 +367,7 @@ export async function searchPlaces(
   // in another city), retry the raw text.
   if ((!Array.isArray(hits) || hits.length === 0) && hintedQuery !== trimmed) {
     try {
-      hits = await Location.geocodeAsync(trimmed);
+      hits = await geocodeCandidates(trimmed, trimmed);
     } catch (error) {
       throw friendlyGeocodeError(error);
     }
@@ -281,14 +376,23 @@ export async function searchPlaces(
 
   if (!Array.isArray(hits) || hits.length === 0) return [];
 
+  const bias = options.bias;
+  const ordered =
+    bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lng)
+      ? [...hits].sort(
+          (a, b) =>
+            approximateDistanceMeters(bias.lat, bias.lng, a.lat, a.lng) -
+            approximateDistanceMeters(bias.lat, bias.lng, b.lat, b.lng)
+        )
+      : hits;
+
   const limit = Math.max(1, options.limit ?? DEFAULT_LIMIT);
   const seen = new Set<string>();
   const results: PlaceSearchResult[] = [];
-  for (let i = 0; i < hits.length && results.length < limit; i += 1) {
-    const hit = hits[i];
+  for (let i = 0; i < ordered.length && results.length < limit; i += 1) {
+    const hit = ordered[i];
     if (!hit) continue;
-    const lat = Number(hit.latitude);
-    const lng = Number(hit.longitude);
+    const { lat, lng } = hit;
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
     if (lat === 0 && lng === 0) continue;
     const dedupeKey = `${lat.toFixed(5)}|${lng.toFixed(5)}`;
@@ -296,7 +400,7 @@ export async function searchPlaces(
     seen.add(dedupeKey);
     if (signal?.aborted) throw abortError();
 
-    const label = await resolveLabel(lat, lng, trimmed, signal);
+    const label = hit.label ?? (await resolveLabel(lat, lng, trimmed, signal));
     if (signal?.aborted) throw abortError();
     results.push({
       id: `device-${lat.toFixed(5)}:${lng.toFixed(5)}`,

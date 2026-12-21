@@ -1,5 +1,6 @@
 import * as TaskManager from "expo-task-manager";
 import * as Battery from "expo-battery";
+import { AppState } from "react-native";
 
 import {
   enqueueOfflinePoints,
@@ -10,7 +11,7 @@ import {
 import { getCurrentUserId } from "@/lib/supabase";
 import { flushPendingLocations, newPointId } from "../services/locationQueue";
 import { BACKGROUND_LOCATION_TASK } from "./constants";
-import { evaluateSampling, getSamplingState } from "./sampling";
+import { evaluateSampling } from "./sampling";
 import { reportDeviceHealth } from "./health";
 import type { LocationPoint } from "../types";
 
@@ -42,6 +43,10 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
 
   const { locations } = data as any;
   if (!Array.isArray(locations) || locations.length === 0) return;
+  // While the app is active the MapScreen watcher owns history writes with
+  // its foreground cadence. Skip the OS background stream so both paths do
+  // not enqueue duplicate points.
+  if (AppState.currentState === "active") return;
   if (isTaskRunning) return;
   isTaskRunning = true;
   let lastError: string | null = null;
@@ -107,8 +112,7 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
     // stationary fixes) so the desired mode is persisted. The OS profile is
     // reconciled when the app is foregrounded, because Android rejects
     // starting the location foreground service from the background.
-    await evaluateSampling(allPoints);
-    const { mode } = await getSamplingState();
+    const { mode } = await evaluateSampling(allPoints);
 
     // Durable-first: write points locally before touching the network. The
     // same queue is used for retry, so a crash/failure cannot lose data.

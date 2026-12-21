@@ -28,7 +28,9 @@ import {
   updateDisplayName,
 } from "../services/auth";
 import { useAuthStore } from "../store/authStore";
+import { usePermissionStore } from "@/features/permissions/store/permissionStore";
 import { useInviteStore } from "@/features/circles/store/inviteStore";
+import { PermissionStepper } from "@/features/permissions/components/PermissionStepper";
 import {
   DEFAULT_CIRCLE_ICON,
   type CircleIcon,
@@ -57,7 +59,7 @@ import { OnboardingProgress } from "../components/OnboardingProgress";
 
 const BRAND_PURPLE = "#240047"; // matches native splash / BootSplash background
 
-type Step = "login" | "name" | "create-circle" | "join-circle";
+type Step = "login" | "name" | "create-circle" | "join-circle" | "permissions";
 
 export default function OnboardingScreen() {
   const router = useRouter();
@@ -77,11 +79,14 @@ export default function OnboardingScreen() {
   const [circleName, setCircleName] = useState("");
   const [circleIcon, setCircleIcon] = useState<CircleIcon>(DEFAULT_CIRCLE_ICON);
   const [inviteCode, setInviteCode] = useState("");
+  const [onboardingCircleId, setOnboardingCircleId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   const isJoinStep = step === "join-circle";
   const isCircleStep = step === "create-circle" || isJoinStep;
+  const isPermissionsStep = step === "permissions";
+  const isCompactStep = isCircleStep || isPermissionsStep;
   const trimmedInviteCode = inviteCode.trim().toUpperCase();
   const inviteCodeValid =
     trimmedInviteCode.length >= 6 && trimmedInviteCode.length <= 8;
@@ -104,9 +109,9 @@ export default function OnboardingScreen() {
   }, []);
 
   // Soft breathing pulse behind the full brand mark (login / name steps).
-  const ringPulse = useSharedValue(reduceMotion || isCircleStep ? 1 : 0);
+  const ringPulse = useSharedValue(reduceMotion || isCompactStep ? 1 : 0);
   useEffect(() => {
-    if (reduceMotion || isCircleStep) {
+    if (reduceMotion || isCompactStep) {
       ringPulse.value = 1;
       return;
     }
@@ -117,7 +122,7 @@ export default function OnboardingScreen() {
       true
     );
     return () => cancelAnimation(ringPulse);
-  }, [isCircleStep, reduceMotion, ringPulse]);
+  }, [isCompactStep, reduceMotion, ringPulse]);
   const ringStyle = useAnimatedStyle(() => ({
     transform: [{ scale: 1 + ringPulse.value * 0.05 }],
     opacity: 0.82 + ringPulse.value * 0.18,
@@ -207,6 +212,25 @@ export default function OnboardingScreen() {
     }
   }
 
+  async function continueAfterCircle(circleId: string) {
+    await setCircleId(circleId);
+    if (usePermissionStore.getState().setupDone) {
+      setActiveCircleId(circleId);
+      router.replace("/map");
+      return;
+    }
+    setOnboardingCircleId(circleId);
+    Keyboard.dismiss();
+    setError("");
+    setStep("permissions");
+  }
+
+  async function handlePermissionsFinished() {
+    if (!onboardingCircleId) return;
+    setActiveCircleId(onboardingCircleId);
+    router.replace("/map");
+  }
+
   async function handleCreateCircle() {
     if (!circleName.trim()) {
       setError("Please enter a circle name.");
@@ -228,9 +252,7 @@ export default function OnboardingScreen() {
       if (circleIcon !== DEFAULT_CIRCLE_ICON) {
         await updateCircleIcon(circle.id, circleIcon).catch(() => undefined);
       }
-      await setCircleId(circle.id);
-      setActiveCircleId(circle.id);
-      router.replace("/map");
+      await continueAfterCircle(circle.id);
     } catch (err: any) {
       setError(err?.message || "Could not create circle. Try again.");
     } finally {
@@ -262,9 +284,7 @@ export default function OnboardingScreen() {
         setError("Invalid invite code.");
         return;
       }
-      await setCircleId(circle.id);
-      setActiveCircleId(circle.id);
-      router.replace("/map");
+      await continueAfterCircle(circle.id);
     } catch (err: any) {
       setError(err?.message || "Could not join circle. Try again.");
     } finally {
@@ -289,11 +309,11 @@ export default function OnboardingScreen() {
             <View
               style={[
                 styles.brandArea,
-                isCircleStep && styles.brandAreaCompact,
-                { paddingTop: topPadding + (isCircleStep ? 8 : 24) },
+                isCompactStep && styles.brandAreaCompact,
+                { paddingTop: topPadding + (isCompactStep ? 8 : 24) },
               ]}
             >
-              {!isCircleStep && (
+              {!isCompactStep && (
                 <>
                   <Animated.View
                     style={[styles.glowRingOuter, ringStyle]}
@@ -304,15 +324,15 @@ export default function OnboardingScreen() {
                 </>
               )}
               <Reveal
-                key={isCircleStep ? "compact" : "full"}
+                key={isCompactStep ? "compact" : "full"}
                 reduceMotion={reduceMotion}
                 initialScale={0.92}
                 offsetY={10}
                 duration={420}
               >
-                <BrandMark compact={isCircleStep} onDark />
+                <BrandMark compact={isCompactStep} onDark />
               </Reveal>
-              {!isCircleStep && (
+              {!isCompactStep && (
                 <>
                   <FloatingPin
                     style={styles.decoPin1}
@@ -342,11 +362,16 @@ export default function OnboardingScreen() {
             <View style={glassSheet()}>
               <View style={styles.sheetContent}>
                 <OnboardingProgress
-                  activeIndex={isCircleStep ? 2 : 1}
+                  activeIndex={isPermissionsStep ? 3 : isCircleStep ? 2 : 1}
                   reduceMotion={reduceMotion}
                 />
 
-                {step === "login" ? (
+                {isPermissionsStep && onboardingCircleId ? (
+                  <PermissionStepper
+                    reduceMotion={reduceMotion}
+                    onFinish={handlePermissionsFinished}
+                  />
+                ) : step === "login" ? (
                   <>
                     <Reveal reduceMotion={reduceMotion} delay={20}>
                       <Text style={styles.headline}>Welcome to SafeCordon</Text>

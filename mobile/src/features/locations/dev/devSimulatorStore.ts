@@ -308,28 +308,75 @@ export function getDevDummyPresence(userId: string): MemberPresence | null {
   };
 }
 
-export function getDevDummyHistory(userId: string): HistoryPoint[] {
+type DummyStop = { east: number; north: number };
+
+const DUMMY_HOME: DummyStop = { east: 0, north: 0 };
+const DUMMY_GYM: DummyStop = { east: 1600, north: -700 };
+const DUMMY_OFFICE: DummyStop = { east: -2100, north: 1500 };
+
+export function getDevDummyHistory(userId: string, dayOffset = 0): HistoryPoint[] {
   if (!__DEV__ || !isDevDummyUserId(userId)) return [];
   const member = useLocationStore.getState().members[userId];
   const base: DevCoords = member
     ? { lat: member.lat, lng: member.lng }
     : useDevSimulatorStore.getState().anchor ?? DEV_FALLBACK_ANCHOR;
-  const offsets: [number, number][] = [
-    [-180, -120],
-    [-80, -45],
-    [-20, -10],
-    [0, 0],
-  ];
-  const now = Date.now();
-  return offsets.map(([east, north], i) => {
-    const pos = offsetMetersToCoords(base, east, north);
-    return {
-      id: 90_000 + i,
+
+  const now = new Date();
+  const dayStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - Math.max(0, Math.round(dayOffset)),
+  );
+  const nowMs = now.getTime();
+  const isToday = dayOffset === 0;
+
+  const raw: { minutes: number; east: number; north: number }[] = [];
+  const addStay = (fromMin: number, toMin: number, stop: DummyStop, stepMin = 10) => {
+    for (let m = fromMin; m <= toMin; m += stepMin) {
+      const jitter = m === fromMin || m === toMin ? 0 : ((m / stepMin) % 2 === 0 ? 9 : -9);
+      raw.push({ minutes: m, east: stop.east + jitter, north: stop.north - jitter });
+    }
+  };
+  const addMove = (
+    fromMin: number,
+    toMin: number,
+    from: DummyStop,
+    to: DummyStop,
+    stepMin = 2,
+  ) => {
+    for (let m = fromMin + stepMin; m < toMin; m += stepMin) {
+      const ratio = (m - fromMin) / (toMin - fromMin);
+      raw.push({
+        minutes: m,
+        east: from.east + (to.east - from.east) * ratio,
+        north: from.north + (to.north - from.north) * ratio,
+      });
+    }
+  };
+
+  // A normal-looking day: home, gym, office, home.
+  addStay(6 * 60 + 30, 8 * 60 + 30, DUMMY_HOME);
+  addMove(8 * 60 + 30, 8 * 60 + 50, DUMMY_HOME, DUMMY_GYM);
+  addStay(8 * 60 + 50, 9 * 60 + 50, DUMMY_GYM);
+  addMove(9 * 60 + 50, 10 * 60 + 15, DUMMY_GYM, DUMMY_OFFICE);
+  addStay(10 * 60 + 15, 18 * 60, DUMMY_OFFICE);
+  addMove(18 * 60, 18 * 60 + 25, DUMMY_OFFICE, DUMMY_HOME);
+  addStay(18 * 60 + 25, 22 * 60, DUMMY_HOME);
+
+  const points: HistoryPoint[] = [];
+  const baseId = 90_000 + Math.max(0, Math.round(dayOffset)) * 1000;
+  for (const entry of raw) {
+    const ms = dayStart.getTime() + entry.minutes * 60_000;
+    if (isToday && ms > nowMs) continue;
+    const pos = offsetMetersToCoords(base, entry.east, entry.north);
+    points.push({
+      id: baseId + points.length,
       userId,
       lat: pos.lat,
       lng: pos.lng,
       batteryLevel: member?.batteryLevel ?? 80,
-      recordedAt: new Date(now - (offsets.length - 1 - i) * 35 * 60_000).toISOString(),
-    };
-  });
+      recordedAt: new Date(ms).toISOString(),
+    });
+  }
+  return points;
 }

@@ -11,6 +11,12 @@ const INVITE_BASE_URL =
   process.env.EXPO_PUBLIC_INVITE_BASE_URL ||
   (SUPABASE_URL ? `${SUPABASE_URL.replace(/\/+$/, "")}/functions/v1/invite` : "");
 
+// Reverse geocoding for location history uses Photon's /reverse endpoint with
+// the device geocoder as fallback. Override with
+// EXPO_PUBLIC_PLACE_REVERSE_URL to point at a self-hosted instance.
+const PLACE_REVERSE_URL =
+  process.env.EXPO_PUBLIC_PLACE_REVERSE_URL || "https://photon.komoot.io/reverse";
+
 export const APP_CONFIG = {
   supabaseUrl: SUPABASE_URL,
   supabasePublishableKey: SUPABASE_PUBLISHABLE_KEY,
@@ -38,6 +44,8 @@ export const APP_CONFIG = {
   mapStyleUrl:
     process.env.EXPO_PUBLIC_MAP_STYLE_URL ||
     "https://tiles.openfreemap.org/styles/liberty",
+  // Reverse geocoding for location history (device geocoder is the fallback).
+  placeReverseUrl: PLACE_REVERSE_URL,
   defaultMapZoom: 15,
   minMapZoom: 1,
   maxMapZoom: 19,

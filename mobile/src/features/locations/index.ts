@@ -5,6 +5,7 @@ export type {
   HistoryPoint,
   LiveLocationRow,
   MemberPresence,
+  PlaceEvent,
 } from "./types";
 export {
   applySharingPaused,
@@ -17,6 +18,8 @@ export {
   sendSOS,
   getUserHistory,
   getUserDayHistory,
+  getMemberDayHistory,
+  getPlaceEvents,
   getUserPresence,
   getCirclePresence,
 } from "./services/locations";

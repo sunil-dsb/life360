@@ -51,10 +51,13 @@ import {
   PinFanOverlay,
 } from "@/features/locations/components";
 import { PlaceCircles, PlaceMarkers } from "../components/PlaceLayers";
+import { PlaceSearchBar } from "../components/PlaceSearchBar";
+import { PlacesHeader, PLACES_HEADER_HEIGHT } from "../components/PlacesHeader";
+import { usePlaceSearch } from "../hooks/usePlaceSearch";
+import type { PlaceSearchResult } from "../services/placeSearch";
 import { getCircleId } from "@/lib/db";
 import {
   GlassButton,
-  GlassIconButton,
   GlassSurface,
   GlassTextField,
   useKeyboardOverlap,
@@ -67,7 +70,6 @@ import {
   GLASS_INK_MUTED,
   GLASS_PURPLE,
   GLASS_RED,
-  GLASS_SHEET_WASH,
   glassSheet,
   handleDot,
 } from "@/shared/theme/glass";
@@ -100,6 +102,10 @@ const NAME_PRESETS: { label: string; icon: keyof typeof Ionicons.glyphMap }[] = 
   { label: "Work", icon: "briefcase-outline" },
   { label: "Other", icon: "location-outline" },
 ];
+
+/** Deeper, nearly opaque lavender wash so the map stops bleeding through the
+ *  places sheet and it reads as solid ground for flat, shadowless rows. */
+const PLACES_SHEET_WASH = "rgba(236, 233, 245, 0.97)";
 
 function sizeLabel(radiusMeters: number): string {
   const option = SIZE_OPTIONS.find((o) => o.radius === radiusMeters);
@@ -368,7 +374,22 @@ export default function PlacesScreen() {
   const [saving, setSaving] = useState(false);
   /** Step 1 "My location" search in progress (spinner + disabled button). */
   const [findingYou, setFindingYou] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  /** True while the Step 1 search input is active (results open, sheet hidden). */
+  const [searchOpen, setSearchOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const {
+    results: searchResults,
+    loading: searchLoading,
+    error: searchError,
+    hasSearched: searchHasSearched,
+  } = usePlaceSearch({
+    query: searchQuery,
+    enabled: mode === "wizard" && wizardStep === 1 && searchOpen,
+    biasLat: debouncedCoords?.lat ?? null,
+    biasLng: debouncedCoords?.lng ?? null,
+  });
 
   const [myCoords, setMyCoords] = useState<Coords | null>(null);
   const containerRef = useRef<React.ComponentRef<typeof View>>(null);
@@ -402,11 +423,25 @@ export default function PlacesScreen() {
   // keyboard is open it covers that area, so a plain padding is enough.
   const panelBottomPadding = keyboardHeight > 0 ? 16 : Math.max(insets.bottom, 20) + 16;
 
-  // The sheet glides between heights (steps, preset <-> Other) and lifts
-  // smoothly over the keyboard instead of snapping. withTiming retargets
-  // from the sheet's current value, so rapid step changes never jump.
+  // While the Step 1 search is active, slide the sheet out of the way so its
+  // suggestions and the keyboard have room. It glides between heights (steps,
+  // preset <-> Other), lifts smoothly over the keyboard on Step 2, and hides
+  // for search instead of snapping. withTiming retargets from the current
+  // value, so rapid transitions never jump.
   const reduceMotionPanel = useReduceMotionEnabled();
+  const hidePanelForSearch = mode === "wizard" && wizardStep === 1 && searchOpen;
   const panelBottom = mode === "wizard" ? keyboardHeight : 0;
+  const targetPanelHeight = hidePanelForSearch ? 0 : panelHeight;
+  const targetPanelBottom = hidePanelForSearch ? 0 : panelBottom;
+  const searchListMaxHeight = Math.max(
+    140,
+    Math.min(
+      340,
+      windowHeight -
+        keyboardHeight -
+        (insets.top + 8 + PLACES_HEADER_HEIGHT + 8 + 50 + 20)
+    )
+  );
   const panelHeightAnim = useSharedValue(basePanelHeight);
   const panelBottomAnim = useSharedValue(0);
   const animatedPanelStyle = useAnimatedStyle(() => ({
@@ -420,13 +455,19 @@ export default function PlacesScreen() {
     // immutability rule cannot see that (same pattern as GlassSheet).
     // eslint-disable-next-line react-hooks/immutability
     panelHeightAnim.value = reduceMotionPanel
-      ? panelHeight
-      : withTiming(panelHeight, { duration: 320, easing });
+      ? targetPanelHeight
+      : withTiming(targetPanelHeight, { duration: 300, easing });
     // eslint-disable-next-line react-hooks/immutability
     panelBottomAnim.value = reduceMotionPanel
-      ? panelBottom
-      : withTiming(panelBottom, { duration: 250, easing });
-  }, [panelHeight, panelBottom, reduceMotionPanel, panelHeightAnim, panelBottomAnim]);
+      ? targetPanelBottom
+      : withTiming(targetPanelBottom, { duration: 250, easing });
+  }, [
+    targetPanelHeight,
+    targetPanelBottom,
+    reduceMotionPanel,
+    panelHeightAnim,
+    panelBottomAnim,
+  ]);
 
   const cameraRef = useRef<React.ComponentRef<typeof Camera>>(null);
   const mapRef = useRef<MapRef | null>(null);
@@ -546,12 +587,17 @@ export default function PlacesScreen() {
     return [77.209, 28.6139]; // fallback: New Delhi
   })();
 
-  function flyToCoords(lat: number, lng: number, zoom = 15) {
+  function flyToCoords(
+    lat: number,
+    lng: number,
+    zoom = 15,
+    paddingBottom = panelHeight
+  ) {
     cameraRef.current?.flyTo({
       center: [lng, lat],
       zoom,
       duration: 650,
-      padding: { bottom: panelHeight },
+      padding: { bottom: paddingBottom },
     });
   }
 
@@ -714,6 +760,9 @@ export default function PlacesScreen() {
       );
       return;
     }
+    Keyboard.dismiss();
+    setSearchQuery("");
+    setSearchOpen(false);
     setError(null);
     setEditingPlaceId(null);
     setDraftName("");
@@ -731,6 +780,9 @@ export default function PlacesScreen() {
 
   function editPressHandler(place: PlaceRow) {
     return () => {
+      Keyboard.dismiss();
+      setSearchQuery("");
+      setSearchOpen(false);
       setError(null);
       setEditingPlaceId(place.id);
       setDraftName(place.name);
@@ -754,6 +806,8 @@ export default function PlacesScreen() {
 
   function closeWizard() {
     Keyboard.dismiss();
+    setSearchQuery("");
+    setSearchOpen(false);
     const wasEditingId = editingPlaceId;
     setEditingPlaceId(null);
     setDraftName("");
@@ -797,13 +851,18 @@ export default function PlacesScreen() {
 
   function wizardBack() {
     Keyboard.dismiss();
+    setSearchOpen(false);
     if (wizardStep === 2) setWizardStep(1);
     else if (wizardStep === 3) setWizardStep(2);
   }
 
   function wizardNext() {
     if (wizardStep === 1) {
-      if (draftCoords) setWizardStep(2);
+      if (draftCoords) {
+        Keyboard.dismiss();
+        setSearchOpen(false);
+        setWizardStep(2);
+      }
       return;
     }
     if (wizardStep === 2) {
@@ -848,6 +907,9 @@ export default function PlacesScreen() {
       setMyCoords(coords);
       setDraftCoords(coords);
       setDebouncedCoords(coords);
+      setSearchQuery("");
+      setSearchOpen(false);
+      Keyboard.dismiss();
       flyToCoords(coords.lat, coords.lng, 16);
     } catch {
       if (modeRef.current === "wizard" && wizardStepRef.current === 1) {
@@ -895,11 +957,13 @@ export default function PlacesScreen() {
       setEditingPlaceId(null);
       setDraftName("");
       setNameIsCustom(false);
-    setNameError(null);
-    setSelectedPreset(null);
+      setNameError(null);
+      setSelectedPreset(null);
       setDraftRadius(150);
       setDraftCoords(null);
       setDebouncedCoords(null);
+      setSearchQuery("");
+      setSearchOpen(false);
       setWizardStep(1);
       setInitialSnapshot("");
       setSelectedPlaceId(saved.id);
@@ -937,9 +1001,15 @@ export default function PlacesScreen() {
     );
   }
 
-  // Hardware back: wizard steps back -> cancel, detail -> list, list -> exit.
+  // Hardware back: close search first, then wizard steps back -> cancel,
+  // detail -> list, list -> exit.
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (mode === "wizard" && wizardStep === 1 && searchOpen) {
+        setSearchOpen(false);
+        Keyboard.dismiss();
+        return true;
+      }
       if (mode === "wizard") {
         if (wizardStep > 1) {
           wizardBack();
@@ -956,7 +1026,17 @@ export default function PlacesScreen() {
     });
     return () => sub.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, wizardStep, draftName, draftCoords, draftRadius, editingPlaceId]);
+  }, [mode, wizardStep, draftName, draftCoords, draftRadius, editingPlaceId, searchOpen]);
+
+  // If the OS hides the keyboard (back gesture, keyboard dismiss button),
+  // leave search mode and restore the sheet while keeping any typed text.
+  useEffect(() => {
+    if (!(mode === "wizard" && wizardStep === 1 && searchOpen)) return;
+    const sub = Keyboard.addListener("keyboardDidHide", () => {
+      setSearchOpen(false);
+    });
+    return () => sub.remove();
+  }, [mode, wizardStep, searchOpen]);
 
   // ---- Map layers ---------------------------------------------------------
   const selectedPlaceMapId = mode === "detail" ? selectedPlaceId : null;
@@ -1242,7 +1322,7 @@ export default function PlacesScreen() {
       <>
         <Text style={styles.wizardTitle}>Where is it?</Text>
         <Text style={styles.wizardSubtitle}>
-          Drag the map until the big pin is exactly on the place, like your front door.
+          Search for a place, or drag the map until the big pin is on it, like your front door.
         </Text>
         <View style={styles.infoBox}>
           <Ionicons name="location-outline" size={20} color={GLASS_PURPLE} style={styles.infoIcon} />
@@ -1441,11 +1521,6 @@ export default function PlacesScreen() {
       <View style={[styles.panelInner, { paddingBottom: panelBottomPadding }]}>
         <View style={styles.handle} />
         {progressBars}
-        <View style={styles.stepLabelRow}>
-          <Text style={styles.stepLabel}>
-            Step {wizardStep} of 3 · {wizardStep === 1 ? "Place it" : wizardStep === 2 ? "Name it" : "Size"}
-          </Text>
-        </View>
         {errorBanner}
         <StepSlideTransition step={wizardStep} reduceMotion={reduceMotionPanel}>
           {(step) =>
@@ -1456,20 +1531,54 @@ export default function PlacesScreen() {
     );
   }
 
-  // ---- Header ---------------------------------------------------------------
-  const headerTitle = mode === "wizard" ? (editingPlaceId ? "Edit place" : "Add a place") : "Places";
-  const headerLeftIcon =
-    mode === "wizard" && wizardStep === 1 ? "close-outline" : "arrow-back";
-  const onHeaderLeftPress = () => {
-    if (mode === "wizard") {
-      if (wizardStep > 1) wizardBack();
-      else requestCancelWizard();
-    } else if (mode === "detail") {
-      goToList();
-    } else {
-      router.back();
+  // ---- Search ---------------------------------------------------------------
+  function closeSearch() {
+    setSearchOpen(false);
+    Keyboard.dismiss();
+  }
+
+  function handleSelectSearchResult(result: PlaceSearchResult) {
+    const coords = { lat: result.lat, lng: result.lng };
+    setSearchQuery(result.name);
+    setDraftCoords(coords);
+    setDebouncedCoords(coords);
+    closeSearch();
+    flyToCoords(result.lat, result.lng, 17, basePanelHeight);
+  }
+
+  function handleSearchSubmit() {
+    if (searchResults.length > 0) {
+      handleSelectSearchResult(searchResults[0]);
+      return;
     }
+    Keyboard.dismiss();
+  }
+
+  // ---- Header ---------------------------------------------------------------
+  const headerTitle =
+    mode === "wizard" ? (editingPlaceId ? "Edit place" : "Add a place") : "Places";
+  const stepName =
+    wizardStep === 1 ? "Place it" : wizardStep === 2 ? "Name it" : "Size";
+  const headerSubtitle =
+    mode === "wizard"
+      ? `Step ${wizardStep} of 3 · ${stepName}`
+      : mode === "detail"
+        ? "Place details"
+        : "Your circle's saved places";
+  const showHeaderBack = !(mode === "wizard" && wizardStep === 1);
+  const headerBackLabel =
+    mode === "wizard"
+      ? "Go back one step"
+      : mode === "detail"
+        ? "Back to all places"
+        : "Back";
+  const onHeaderBackPress = () => {
+    if (mode === "wizard") wizardBack();
+    else if (mode === "detail") goToList();
+    else router.back();
   };
+  const headerTop = insets.top + 8;
+  const searchTop = headerTop + PLACES_HEADER_HEIGHT + 8;
 
   return (
     <View ref={containerRef} style={styles.container}>
@@ -1487,8 +1596,14 @@ export default function PlacesScreen() {
           onFanRegionWillChange(event.nativeEvent.userInteraction);
         }}
         onRegionIsChanging={(event) => {
-          onFanRegionIsChanging(event.nativeEvent.userInteraction);
+          const userInteracting = event.nativeEvent.userInteraction;
+          onFanRegionIsChanging(userInteracting);
           if (mode !== "wizard" || wizardStep !== 1) return;
+          if (userInteracting && (searchOpen || searchQuery.length > 0)) {
+            setSearchQuery("");
+            setSearchOpen(false);
+            Keyboard.dismiss();
+          }
           const [lng, lat] = event.nativeEvent.center;
           if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
           setDraftCoords((prev) => {
@@ -1500,6 +1615,9 @@ export default function PlacesScreen() {
           onFanRegionDidChange();
         }}
         onPress={() => {
+          if (mode === "wizard" && wizardStep === 1 && searchOpen) {
+            closeSearch();
+          }
           if (!dismissFan()) {
             setSelectedMemberFocus(null);
           }
@@ -1543,64 +1661,53 @@ export default function PlacesScreen() {
         />
       )}
 
-      {/* Floating header. The only header on this screen. */}
-      <View
-        style={[styles.headerRow, { top: insets.top + 8 }]}
-        pointerEvents="box-none"
-      >
-        <GlassIconButton
-          icon={headerLeftIcon as keyof typeof Ionicons.glyphMap}
-          size={22}
-          tint={GLASS_INK}
-          buttonSize={44}
-          accessibilityLabel={
-            mode === "wizard" && wizardStep === 1
-              ? "Cancel adding this place"
-              : mode === "wizard"
-                ? "Go back one step"
-                : mode === "detail"
-                  ? "Back to all places"
-                  : "Back"
-          }
-          onPress={onHeaderLeftPress}
-        />
-        <View style={styles.headerPill}>
-          <Ionicons name="location" size={16} color={GLASS_PURPLE} style={styles.headerPillIcon} />
-          <Text style={styles.headerPillText}>{headerTitle}</Text>
-        </View>
-        {mode === "wizard" ? (
-          <TouchableOpacity
-            style={styles.headerCancel}
-            activeOpacity={0.75}
-            accessibilityRole="button"
-            accessibilityLabel="Cancel"
-            onPress={requestCancelWizard}
-          >
-            <Text style={styles.headerCancelText}>Cancel</Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={styles.headerSpacer} />
-        )}
-      </View>
+      {/* Compact frosted header: title + step subtitle, quiet Cancel, back
+          chevron only when there is somewhere to go back to. */}
+      <PlacesHeader
+        top={headerTop}
+        title={headerTitle}
+        subtitle={headerSubtitle}
+        showBack={showHeaderBack}
+        onBack={onHeaderBackPress}
+        backAccessibilityLabel={headerBackLabel}
+        onCancel={mode === "wizard" ? requestCancelWizard : undefined}
+        cancelAccessibilityLabel="Cancel"
+      />
 
-      {/* Step-1 hint floating just above the panel, on the map */}
-      {mode === "wizard" && wizardStep === 1 && (
+      {/* Step 1 place/address search sits directly below the header. */}
+      {mode === "wizard" && wizardStep === 1 ? (
         <View
-          style={[styles.hintWrap, { bottom: panelBottom + panelHeight + 12 }]}
-          pointerEvents="none"
+          style={[styles.searchOverlay, { top: searchTop }]}
+          pointerEvents="box-none"
         >
-          <View style={styles.hintPill}>
-            <Ionicons name="move-outline" size={15} color={GLASS_PURPLE} style={styles.hintIcon} />
-            <Text style={styles.hintText}>Drag the map. The pin stays in the middle.</Text>
-          </View>
+          <PlaceSearchBar
+            value={searchQuery}
+            active={searchOpen}
+            results={searchResults}
+            loading={searchLoading}
+            error={searchError}
+            hasSearched={searchHasSearched}
+            maxListHeight={searchListMaxHeight}
+            onChangeText={setSearchQuery}
+            onFocus={() => setSearchOpen(true)}
+            onClear={() => setSearchQuery("")}
+            onSubmit={handleSearchSubmit}
+            onSelect={handleSelectSearchResult}
+          />
         </View>
-      )}
+      ) : null}
 
       {/* Bottom panel: list / detail / wizard share this sheet. The wrapper
-          animates height/bottom so step changes and the keyboard lift glide
-          instead of snapping. */}
-      <Animated.View style={[styles.panelWrap, animatedPanelStyle]}>
-        <GlassSurface style={[styles.panelFill, glassSheet()]} washColor={GLASS_SHEET_WASH}>
+          animates height/bottom so step changes, keyboard lift, and hiding
+          during search glide instead of snapping. */}
+      <Animated.View
+        style={[styles.panelWrap, animatedPanelStyle]}
+        pointerEvents={hidePanelForSearch ? "none" : "auto"}
+      >
+        <GlassSurface
+          style={[styles.panelFill, glassSheet(), { backgroundColor: PLACES_SHEET_WASH }]}
+          washColor={PLACES_SHEET_WASH}
+        >
           {mode === "list"
             ? renderListPanel()
             : mode === "detail"
@@ -1625,57 +1732,12 @@ const styles = StyleSheet.create({
     bottom: 0,
   },
 
-  // Header
-  headerRow: {
+  // Search (Step 1 only)
+  searchOverlay: {
     position: "absolute",
-    left: 16,
-    right: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  headerPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "rgba(255, 255, 255, 0.92)",
-    borderRadius: 999,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.14,
-    shadowRadius: 8,
-    elevation: 5,
-  },
-  headerPillIcon: {
-    marginRight: 6,
-  },
-  headerPillText: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: GLASS_INK,
-  },
-  headerSpacer: {
-    width: 44,
-    height: 44,
-  },
-  headerCancel: {
-    backgroundColor: "rgba(255, 255, 255, 0.92)",
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    height: 44,
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.14,
-    shadowRadius: 8,
-    elevation: 5,
-  },
-  headerCancelText: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: GLASS_RED,
+    left: 14,
+    right: 14,
+    zIndex: 30,
   },
 
   // Map pins
@@ -1707,35 +1769,6 @@ const styles = StyleSheet.create({
     borderLeftColor: "transparent",
     borderRightColor: "transparent",
     borderTopColor: GLASS_PURPLE,
-  },
-
-  // Step-1 hint on the map
-  hintWrap: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    alignItems: "center",
-  },
-  hintPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "rgba(255, 255, 255, 0.94)",
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.16,
-    shadowRadius: 8,
-    elevation: 5,
-  },
-  hintIcon: {
-    marginRight: 6,
-  },
-  hintText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: GLASS_INK,
   },
 
   // Bottom panel
@@ -1827,15 +1860,10 @@ const styles = StyleSheet.create({
   placeRow: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(255, 255, 255, 0.95)",
+    backgroundColor: "rgba(255, 255, 255, 0.72)",
     borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 12,
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 6,
-    elevation: 2,
   },
   placeRowText: {
     flex: 1,
@@ -1930,16 +1958,11 @@ const styles = StyleSheet.create({
   infoBox: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(255, 255, 255, 0.95)",
+    backgroundColor: "rgba(255, 255, 255, 0.68)",
     borderRadius: 14,
     paddingHorizontal: 14,
     paddingVertical: 12,
     marginBottom: 10,
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 6,
-    elevation: 2,
   },
   infoIcon: {
     marginRight: 10,
@@ -1983,16 +2006,6 @@ const styles = StyleSheet.create({
   progressBarIdle: {
     backgroundColor: "rgba(124, 58, 237, 0.18)",
   },
-  stepLabelRow: {
-    marginBottom: 10,
-  },
-  stepLabel: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: GLASS_PURPLE,
-    letterSpacing: 0.4,
-    textTransform: "uppercase",
-  },
   wizardTitle: {
     fontSize: 22,
     fontWeight: "800",
@@ -2026,12 +2039,7 @@ const styles = StyleSheet.create({
     height: 48,
     paddingHorizontal: 16,
     borderRadius: 999,
-    backgroundColor: "rgba(255, 255, 255, 0.95)",
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 6,
-    elevation: 2,
+    backgroundColor: "rgba(255, 255, 255, 0.74)",
   },
   nameChipSelected: {
     backgroundColor: GLASS_PURPLE,

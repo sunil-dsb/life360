@@ -1,29 +1,15 @@
-import { View } from "react-native";
+import { ScrollView, StyleSheet, View } from "react-native";
 import React, { useCallback } from "react";
+import { StatusBar } from "expo-status-bar";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { BrandMark } from "@/features/auth/components/BrandMark";
+import { OnboardingProgress } from "@/features/auth/components/OnboardingProgress";
+import { useReduceMotionEnabled } from "@/shared/hooks/useReduceMotionEnabled";
+import { glassSheet } from "@/shared/theme/glass";
 
 import { usePermissionStore } from "../store/permissionStore";
-import {
-  getBackgroundLocationStatus,
-  getDndAccessStatus,
-  getForegroundLocationStatus,
-  getNotificationStatus,
-  isBatteryOptimizationExempt,
-  openBatteryOptimizationSettings,
-  openDndAccessSettings,
-  requestBackgroundLocation,
-  requestBackgroundLocationOrSettings,
-  requestBatteryOptimizationExemption,
-  requestDndAccessViaSettings,
-  requestForegroundLocation,
-  requestForegroundLocationOrSettings,
-  requestNotifications,
-  requestNotificationsOrSettings,
-} from "../services/permissions";
-import {
-  PermissionRationaleSheet,
-  type PermissionOutcome,
-  type Step,
-} from "./PermissionRationaleSheet";
+import { PermissionStepper } from "./PermissionStepper";
 
 type PermissionSetupProps = {
   /** Whether the setup flow is currently visible. */
@@ -34,120 +20,82 @@ type PermissionSetupProps = {
   once?: boolean;
 };
 
-function outcomeFromResponse(res: {
-  granted?: boolean;
-  status?: string;
-  canAskAgain?: boolean;
-}): PermissionOutcome {
-  return {
-    granted: res.granted ?? res.status === "granted",
-    canAskAgain: res.canAskAgain ?? true,
-  };
-}
+const BRAND_PURPLE = "#240047";
 
 /**
- * Manages the first-run permission rationale flow. Shows each permission
- * step with an explanation, then requests the OS permission. Steps can be
- * skipped. When finished, marks setup as done in the store.
+ * Fallback first-run permission screen for users who reach the map without
+ * going through the onboarding stepper (invite links, restored sessions, or
+ * upgrading from a build without the permissions step). It mirrors the final
+ * onboarding step visually instead of opening a modal over the map.
  */
 export function PermissionSetup({
   visible,
   onFinish,
   once = true,
 }: PermissionSetupProps) {
-  const { setupDone, markSetupDone, setShowReminder } = usePermissionStore();
+  const insets = useSafeAreaInsets();
+  const reduceMotion = useReduceMotionEnabled();
+  const setupDone = usePermissionStore((s) => s.setupDone);
 
-  const handleAllow = useCallback(async (step: Step): Promise<PermissionOutcome> => {
-    switch (step) {
-      case "locationForeground": {
-        return outcomeFromResponse(await requestForegroundLocation());
-      }
-      case "locationBackground": {
-        return outcomeFromResponse(await requestBackgroundLocation());
-      }
-      case "notifications": {
-        return outcomeFromResponse(await requestNotifications());
-      }
-      case "batteryOptimization": {
-        const granted = await requestBatteryOptimizationExemption();
-        return { granted, canAskAgain: true };
-      }
-      case "dndAccess": {
-        return await requestDndAccessViaSettings();
-      }
-      default: {
-        return { granted: true, canAskAgain: true };
-      }
-    }
-  }, []);
-
-  const handleOpenSettings = useCallback(async (step: Step) => {
-    if (step === "batteryOptimization") {
-      await openBatteryOptimizationSettings();
-    } else if (step === "dndAccess") {
-      await openDndAccessSettings();
-    } else if (step === "notifications") {
-      await requestNotificationsOrSettings();
-    } else if (step === "locationBackground") {
-      await requestBackgroundLocationOrSettings();
-    } else {
-      await requestForegroundLocationOrSettings();
-    }
-  }, []);
-
-  const handleCheck = useCallback(async (step: Step): Promise<PermissionOutcome> => {
-    switch (step) {
-      case "locationForeground": {
-        return outcomeFromResponse(await getForegroundLocationStatus());
-      }
-      case "locationBackground": {
-        return outcomeFromResponse(await getBackgroundLocationStatus());
-      }
-      case "notifications": {
-        return outcomeFromResponse(await getNotificationStatus());
-      }
-      case "batteryOptimization": {
-        return {
-          granted: await isBatteryOptimizationExempt(),
-          canAskAgain: true,
-        };
-      }
-      case "dndAccess": {
-        return {
-          granted: (await getDndAccessStatus()).granted,
-          canAskAgain: true,
-        };
-      }
-      default: {
-        return { granted: true, canAskAgain: true };
-      }
-    }
-  }, []);
-
-  const handleFinish = useCallback(async () => {
-    await markSetupDone();
-    setShowReminder(true);
+  const handleFinish = useCallback(() => {
     onFinish();
-  }, [markSetupDone, setShowReminder, onFinish]);
+  }, [onFinish]);
 
   if (!visible || (once && setupDone)) return null;
 
   return (
-    <View style={{ flex: 1 }}>
-      <PermissionRationaleSheet
-        visible={true}
-        onClose={() => {
-          // Hardware back / modal dismiss: treat as done so we don't loop.
-          void handleFinish();
-        }}
-        onFinish={handleFinish}
-        onAllow={handleAllow}
-        onOpenSettings={handleOpenSettings}
-        onCheck={handleCheck}
-        onNotNow={() => {
-          // Skip: just advance (handled by sheet internally)
-        }}
-      />
+    <View style={styles.container}>
+      <StatusBar style="light" />
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.contentInner}>
+          <View
+            style={[
+              styles.brandArea,
+              { paddingTop: Math.max(insets.top, 24) + 8 },
+            ]}
+          >
+            <BrandMark compact onDark />
+          </View>
+          <View style={glassSheet()}>
+            <View style={styles.sheetContent}>
+              <OnboardingProgress activeIndex={3} reduceMotion={reduceMotion} />
+              <PermissionStepper
+                reduceMotion={reduceMotion}
+                onFinish={handleFinish}
+              />
+            </View>
+          </View>
+        </View>
+      </ScrollView>
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: BRAND_PURPLE,
+  },
+  scrollContent: {
+    flexGrow: 1,
+  },
+  contentInner: {
+    flex: 1,
+    width: "100%",
+  },
+  brandArea: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingBottom: 16,
+  },
+  sheetContent: {
+    paddingHorizontal: 24,
+    paddingTop: 20,
+    paddingBottom: 32,
+    gap: 16,
+  },
+});

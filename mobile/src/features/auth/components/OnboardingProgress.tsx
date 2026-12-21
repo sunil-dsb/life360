@@ -11,14 +11,15 @@ import Animated, {
 import { GLASS_PURPLE } from "@/shared/theme/glass";
 
 type OnboardingProgressProps = {
-  /** 1 = account steps (login/name), 2 = circle step (create/join). */
-  activeIndex: 1 | 2;
+  /** 1 = account, 2 = circle, 3 = permissions. */
+  activeIndex: 1 | 2 | 3;
   reduceMotion?: boolean;
 };
 
 /**
- * Two-segment onboarding progress indicator. The active segments fill from the
- * left with a short timing animation when the step advances or returns.
+ * Three-segment onboarding progress indicator (account, circle, permissions).
+ * The active segments fill from the left with a short timing animation when
+ * the step advances or returns.
  */
 export function OnboardingProgress({
   activeIndex,
@@ -26,34 +27,46 @@ export function OnboardingProgress({
 }: OnboardingProgressProps) {
   const first = useSharedValue(reduceMotion ? 1 : 0);
   const second = useSharedValue(
-    reduceMotion ? (activeIndex === 2 ? 1 : 0) : 0
+    reduceMotion ? (activeIndex >= 2 ? 1 : 0) : 0
+  );
+  const third = useSharedValue(
+    reduceMotion ? (activeIndex >= 3 ? 1 : 0) : 0
   );
 
   useEffect(() => {
     if (reduceMotion) {
       first.value = 1;
-      second.value = activeIndex === 2 ? 1 : 0;
+      second.value = activeIndex >= 2 ? 1 : 0;
+      third.value = activeIndex >= 3 ? 1 : 0;
       return;
     }
     first.value = withTiming(1, {
       duration: 420,
       easing: Easing.out(Easing.cubic),
     });
-    second.value = withTiming(activeIndex === 2 ? 1 : 0, {
+    second.value = withTiming(activeIndex >= 2 ? 1 : 0, {
+      duration: 320,
+      easing: Easing.out(Easing.cubic),
+    });
+    third.value = withTiming(activeIndex >= 3 ? 1 : 0, {
       duration: 320,
       easing: Easing.out(Easing.cubic),
     });
     return () => {
       cancelAnimation(first);
       cancelAnimation(second);
+      cancelAnimation(third);
     };
-  }, [activeIndex, first, reduceMotion, second]);
+  }, [activeIndex, first, reduceMotion, second, third]);
 
   const firstStyle = useAnimatedStyle(() => ({
     transform: [{ scaleX: first.value }],
   }));
   const secondStyle = useAnimatedStyle(() => ({
     transform: [{ scaleX: second.value }],
+  }));
+  const thirdStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: third.value }],
   }));
 
   return (
@@ -63,6 +76,9 @@ export function OnboardingProgress({
       </View>
       <View style={styles.track}>
         <Animated.View style={[styles.fill, secondStyle]} />
+      </View>
+      <View style={styles.track}>
+        <Animated.View style={[styles.fill, thirdStyle]} />
       </View>
     </View>
   );

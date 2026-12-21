@@ -1,6 +1,6 @@
 export { CircleMenu } from "./CircleMenu";
 export { MembersSheet } from "./MembersSheet";
-export { ActivitySheet } from "./ActivitySheet";
+export { PlaceEventsSheet } from "./PlaceEventsSheet";
 export { SosSheet } from "./SosSheet";
 export { SosAlertDialog } from "./SosAlertDialog";
 export { MemberPin } from "./MemberPin";
@@ -12,4 +12,3 @@ export { ClusterMembersSheet } from "./ClusterMembersSheet";
 export { MemberCallout } from "./MemberCallout";
 export { MemberSheet } from "./MemberSheet";
 export { BackgroundPermissionSheet } from "./BackgroundPermissionSheet";
-export { HistoryPinsLayer } from "./HistoryPinsLayer";

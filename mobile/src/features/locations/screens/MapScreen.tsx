@@ -83,7 +83,7 @@ import {
 import {
   CircleMenu,
   MembersSheet,
-  ActivitySheet,
+  PlaceEventsSheet,
   SosSheet,
   SosAlertDialog,
   MemberPin,
@@ -284,7 +284,7 @@ export default function MapScreen() {
     setOrientationLocked(next);
     if (next) resetMapAlignment();
   }, [orientationLocked, resetMapAlignment]);
-  const [activePanel, setActivePanel] = useState<"members" | "activity" | "sos" | "circle-menu" | "member" | null>(null);
+  const [activePanel, setActivePanel] = useState<"members" | "place-events" | "sos" | "circle-menu" | "member" | null>(null);
   const [sosLockDismiss, setSosLockDismiss] = useState(false);
   const insets = useSafeAreaInsets();
   const [cameraKey, setCameraKey] = useState(0);
@@ -322,6 +322,7 @@ export default function MapScreen() {
 
   // Foreground place arrival/left banner from place_events Realtime.
   const [placeEventBanner, setPlaceEventBanner] = useState<string | null>(null);
+  const [placeEventsReloadKey, setPlaceEventsReloadKey] = useState(0);
   const lastPlaceEventIdRef = useRef<number | null>(null);
   const placeEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -1325,6 +1326,7 @@ export default function MapScreen() {
         (payload: any) => {
           const row = payload?.new;
           if (!row?.id || row.circle_id !== circleId) return;
+          setPlaceEventsReloadKey((k) => k + 1);
           if (!row.user_id || row.user_id === myUserId) return;
           if (!circleMemberIdsRef.current.has(row.user_id)) return;
           if (lastPlaceEventIdRef.current === row.id) return;
@@ -2042,11 +2044,11 @@ export default function MapScreen() {
             <Text style={styles.bottomPillText}>Members</Text>
           </GlassPill>
           <GlassPill
-            onPress={() => setActivePanel("activity")}
-            accessibilityLabel="Activity"
+            onPress={() => setActivePanel("place-events")}
+            accessibilityLabel="Place events"
           >
-            <Ionicons name="time-outline" size={16} color={GLASS_INK} />
-            <Text style={styles.bottomPillText}>Activity</Text>
+            <Ionicons name="footsteps-outline" size={16} color={GLASS_INK} />
+            <Text style={styles.bottomPillText}>Place events</Text>
           </GlassPill>
         </View>
 
@@ -2103,10 +2105,15 @@ export default function MapScreen() {
           />
         </GlassSheet>
         <GlassSheet
-          visible={activePanel === "activity"}
+          visible={activePanel === "place-events"}
           onClose={() => setActivePanel(null)}
         >
-          <ActivitySheet onClose={() => setActivePanel(null)} />
+          <PlaceEventsSheet
+            circleId={circleId}
+            hasPlaces={places.length > 0}
+            reloadKey={placeEventsReloadKey}
+            onClose={() => setActivePanel(null)}
+          />
         </GlassSheet>
         <GlassSheet
           visible={activePanel === "sos"}

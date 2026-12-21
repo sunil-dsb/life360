@@ -1,6 +1,6 @@
 import { getCurrentUserId, requireUserId, supabase, throwIfError } from "@/lib/supabase";
 import { haversineMeters, iconForKind, placeKindFromName } from "@/features/locations/utils/geo";
-import type { HistoryPoint, LiveLocationRow, LocationPoint, MemberPresence, Place } from "../types";
+import type { HistoryPoint, LiveLocationRow, LocationPoint, MemberPresence, Place, PlaceEvent } from "../types";
 
 export type { LocationPoint };
 
@@ -113,6 +113,78 @@ export async function getUserDayHistory(
   dayEnd: Date,
 ): Promise<HistoryPoint[]> {
   return fetchHistoryRange(userId, dayStart, dayEnd);
+}
+
+function isMissingRpcError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  const message = error.message ?? "";
+  return (
+    error.code === "PGRST202" ||
+    /could not find the function|schema cache/i.test(message)
+  );
+}
+
+/**
+ * Fast path for the member history screen (migration 0016).
+ *
+ * One RPC returns the day's points as compact [lat, lng, epoch_ms] tuples,
+ * avoiding PostgREST's 1,000-row pages. Falls back to the paged query when
+ * the migration has not been applied yet, so the screen keeps working during
+ * rollout.
+ */
+export async function getMemberDayHistory(
+  userId: string,
+  dayStart: Date,
+  dayEnd: Date,
+): Promise<HistoryPoint[]> {
+  const startIso = dayStart.toISOString();
+  const endIso = dayEnd.toISOString();
+
+  const { data, error } = await supabase.rpc("get_member_day_history", {
+    p_user_id: userId,
+    p_start: startIso,
+    p_end: endIso,
+  });
+
+  if (error) {
+    if (isMissingRpcError(error)) {
+      return fetchHistoryRange(userId, dayStart, dayEnd);
+    }
+    const err = new Error(error.message) as Error & { code?: string; details?: string };
+    err.code = (error as any).code;
+    err.details = (error as any).details;
+    throw err;
+  }
+
+  const tuples = Array.isArray((data as { points?: unknown } | null)?.points)
+    ? ((data as { points: unknown[] }).points)
+    : [];
+  const points: HistoryPoint[] = [];
+  for (let i = 0; i < tuples.length; i += 1) {
+    const tuple = tuples[i];
+    if (!Array.isArray(tuple) || tuple.length < 3) continue;
+    const lat = Number(tuple[0]);
+    const lng = Number(tuple[1]);
+    const ms = Number(tuple[2]);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      !Number.isFinite(ms) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lng) > 180
+    ) {
+      continue;
+    }
+    points.push({
+      id: i,
+      userId,
+      lat,
+      lng,
+      batteryLevel: null,
+      recordedAt: new Date(ms).toISOString(),
+    });
+  }
+  return points;
 }
 
 function computePresence(args: {
@@ -345,6 +417,25 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
       isStale: presence.isStale || trackingStopped,
     };
   });
+}
+
+/** Confirmed geofence arrivals/departures for a circle, newest first. */
+export async function getPlaceEvents(circleId: string, limit = 50): Promise<PlaceEvent[]> {
+  const { data, error } = await supabase
+    .from("place_events")
+    .select("id,user_id,place_id,place_name,event_type,created_at")
+    .eq("circle_id", circleId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  throwIfError(error);
+  return (data ?? []).map((row: any) => ({
+    id: Number(row.id),
+    userId: String(row.user_id),
+    placeId: String(row.place_id),
+    placeName: String(row.place_name ?? "a place"),
+    eventType: row.event_type === "left" ? "left" : "arrived",
+    createdAt: String(row.created_at),
+  }));
 }
 
 export async function getUserPresence(userId: string, hours = 48): Promise<MemberPresence> {

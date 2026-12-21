@@ -68,6 +68,63 @@ export async function updatePlace(
   return mapPlaceRow(data);
 }
 
+export type MemberHistoryPlaceDto = {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+};
+
+/**
+ * Saved Places the caller and `userId` share. Used to label history stops
+ * ("Home", "School") before falling back to reverse geocoding. Returns an
+ * empty list when the member shares no circle with the caller.
+ */
+export async function getPlacesForMember(
+  userId: string,
+): Promise<MemberHistoryPlaceDto[]> {
+  const me = await requireUserId();
+
+  const { data: mine, error: mineError } = await supabase
+    .from("circle_members")
+    .select("circle_id")
+    .eq("user_id", me);
+  throwIfError(mineError);
+  const myCircleIds = Array.from(
+    new Set((mine ?? []).map((row: any) => String(row.circle_id))),
+  );
+  if (myCircleIds.length === 0) return [];
+
+  let sharedCircleIds = myCircleIds;
+  if (me !== userId) {
+    const { data: theirs, error: theirsError } = await supabase
+      .from("circle_members")
+      .select("circle_id")
+      .eq("user_id", userId)
+      .in("circle_id", myCircleIds);
+    throwIfError(theirsError);
+    sharedCircleIds = Array.from(
+      new Set((theirs ?? []).map((row: any) => String(row.circle_id))),
+    );
+    if (sharedCircleIds.length === 0) return [];
+  }
+
+  const { data, error } = await supabase
+    .from("places")
+    .select("id, name, lat, lng, radius_meters")
+    .in("circle_id", sharedCircleIds);
+  throwIfError(error);
+
+  return (data ?? []).map((row: any) => ({
+    id: String(row.id),
+    name: String(row.name ?? "").trim(),
+    lat: Number(row.lat),
+    lng: Number(row.lng),
+    radiusMeters: Number(row.radius_meters),
+  }));
+}
+
 export async function deletePlace(placeId: string) {
   await requireUserId();
   const { error } = await supabase.rpc("delete_place", { p_place_id: placeId });

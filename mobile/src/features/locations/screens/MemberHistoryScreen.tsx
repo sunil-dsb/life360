@@ -1,576 +1,403 @@
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ActivityIndicator,
+  Pressable,
   StyleSheet,
   Text,
-  TouchableOpacity,
+  useWindowDimensions,
   View,
 } from "react-native";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import {
-  Map,
-  Camera,
-  type CameraRef,
-} from "@maplibre/maplibre-react-native";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
-import { MAP_STYLE_STREETS } from "@/lib/mapStyles";
-import { ErrorNotice } from "@/shared/components/ErrorNotice";
+import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
+import { getLastSentLocation } from "@/lib/db";
+import { useLocationStore } from "../store/locationStore";
+import { buildDayStory, type HistoryItem, type HistoryStopItem } from "../history/dayStory";
+import { buildHistoryPins } from "../history/historyPins";
 import {
-  GLASS_INK,
-  GLASS_INK_MUTED,
-  GLASS_PURPLE,
-} from "@/shared/theme/glass";
-import { getUserDayHistory } from "../services/locations";
-import {
-  getDevDummyHistory,
-  isDevDummyUserId,
-} from "../dev/devSimulatorStore";
-import { HistoryPinsLayer } from "../components/HistoryPinsLayer";
-import type { HistoryPoint } from "../types";
-import { buildHistoryPins, type HistoryPinProps } from "../utils/historyPins";
-import {
-  TIME_OF_DAY,
-  TIME_OF_DAY_ORDER,
-  dayOffsetDateLabel,
-  dayOffsetLabel,
+  clampDayOffset,
   getLocalDayRange,
-} from "../utils/timeOfDay";
+} from "../history/historyDate";
+import {
+  approximateSheetHeights,
+  type HistorySheetHeights,
+  type HistorySheetSnap,
+} from "../history/historyLayout";
+import { useMemberDayHistory } from "../history/useMemberDayHistory";
+import { usePinPlace } from "../history/usePinPlace";
+import { useStopLabels } from "../history/useStopLabels";
+import { HISTORY_COLORS } from "../history/theme";
+import { HistoryMap } from "../history/components/HistoryMap";
+import { HistoryDaySheet } from "../history/components/HistoryDaySheet";
+import { HistoryDatePicker } from "../history/components/HistoryDatePicker";
+import { HistoryPinCard } from "../history/components/HistoryPinCard";
 
-// location_history is retained for 30 days (supabase/migrations/0002).
-const MAX_DAY_OFFSET = 29;
+const EMPTY_STOPS: HistoryStopItem[] = [];
 
-function formatClock(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function formatTimeSpan(firstAt: string, lastAt: string): string {
-  const first = formatClock(firstAt);
-  const last = formatClock(lastAt);
-  return first === last ? first : `${first} – ${last}`;
+function validCenter(lng: number | null | undefined, lat: number | null | undefined): [number, number] | null {
+  if (
+    lng == null ||
+    lat == null ||
+    !Number.isFinite(lng) ||
+    !Number.isFinite(lat) ||
+    (lat === 0 && lng === 0)
+  ) {
+    return null;
+  }
+  return [lng, lat];
 }
 
 export default function MemberHistoryScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const params = useLocalSearchParams<{ userId?: string | string[] }>();
   const userId = Array.isArray(params.userId) ? params.userId[0] : params.userId;
 
-  const cameraRef = useRef<CameraRef | null>(null);
-  const lastFitKey = useRef<string | null>(null);
-  const [mapReady, setMapReady] = useState(false);
+  const member = useLocationStore((state) =>
+    userId ? state.members[userId] : undefined,
+  );
+  const displayName = member?.displayName?.trim() || null;
 
   const [dayOffset, setDayOffset] = useState(0);
-  const [history, setHistory] = useState<HistoryPoint[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
-  const [selectedPin, setSelectedPin] = useState<HistoryPinProps | null>(null);
+  const [snap, setSnap] = useState<HistorySheetSnap>("peek");
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const [fitRequest, setFitRequest] = useState(0);
+  const [localFallback, setLocalFallback] = useState<[number, number] | null>(null);
+  const [sheetHeights, setSheetHeights] = useState<HistorySheetHeights>(() =>
+    approximateSheetHeights(windowHeight, insets),
+  );
 
+  const { history, places, loading, refreshing, error, reload } = useMemberDayHistory(
+    userId,
+    dayOffset,
+  );
+
+  // Last known device location is only a last-resort map center for empty
+  // days when the member and their saved places have no coordinates.
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      setLoading(true);
-      setError(null);
-      if (!userId) {
-        if (!cancelled) {
-          setHistory([]);
-          setLoading(false);
-        }
-        return;
-      }
-      try {
-        if (isDevDummyUserId(userId)) {
-          if (!cancelled) setHistory(getDevDummyHistory(userId));
-          return;
-        }
-        const { start, end } = getLocalDayRange(dayOffset);
-        const result = await getUserDayHistory(userId, start, end);
-        if (!cancelled) setHistory(result);
-      } catch (e) {
-        const err = e instanceof Error ? e : new Error(String(e));
-        console.error("Failed to load history:", err.message);
-        if (!cancelled) {
-          setError(err);
-          setHistory([]);
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
+    getLastSentLocation()
+      .then((last) => {
+        if (cancelled || !last) return;
+        const center = validCenter(last.lng, last.lat);
+        if (center) setLocalFallback(center);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [userId, dayOffset, reloadKey]);
+  }, []);
 
-  const pinData = useMemo(() => buildHistoryPins(history), [history]);
+  const story = useMemo(
+    () => (loading ? null : buildDayStory(history, places)),
+    [loading, history, places],
+  );
+  const pinData = useMemo(
+    () => (loading ? null : buildHistoryPins(history)),
+    [loading, history],
+  );
 
-  // Fit the camera to the day's pins whenever the day's data changes.
-  useEffect(() => {
-    if (!mapReady || loading || error) return;
-    const key = `${dayOffset}:${pinData.fitKey}`;
-    if (lastFitKey.current === key) return;
-    lastFitKey.current = key;
-    if (!pinData.bounds || !pinData.center) return;
+  const stops = story?.stops ?? EMPTY_STOPS;
+  const labels = useStopLabels(stops, places);
 
-    const [west, south, east, north] = pinData.bounds;
-    if (west === east || south === north) {
-      cameraRef.current?.jumpTo({ center: pinData.center, zoom: 16 });
-      return;
+  const selectedItem = useMemo(
+    () => story?.items.find((item) => item.id === selectedItemId) ?? null,
+    [story, selectedItemId],
+  );
+  const selectedPin = useMemo(
+    () => pinData?.pins.find((pin) => pin.id === selectedPinId) ?? null,
+    [pinData, selectedPinId],
+  );
+  const pinPlace = usePinPlace(selectedPin, places);
+
+  const dayKey = useMemo(() => {
+    const start = getLocalDayRange(dayOffset).start;
+    return `${userId ?? "anon"}:${start.getTime()}`;
+  }, [userId, dayOffset]);
+
+  const fallbackCenter = useMemo<[number, number] | null>(() => {
+    const memberCenter = validCenter(member?.lng, member?.lat);
+    if (memberCenter) return memberCenter;
+    for (const place of places) {
+      const placeCenter = validCenter(place.lng, place.lat);
+      if (placeCenter) return placeCenter;
     }
-    cameraRef.current?.fitBounds(pinData.bounds, {
-      padding: {
-        top: insets.top + 140,
-        bottom: insets.bottom + 200,
-        left: 48,
-        right: 48,
-      },
-      duration: 500,
-    });
-  }, [mapReady, loading, error, dayOffset, pinData, insets.top, insets.bottom]);
+    return localFallback;
+  }, [member?.lat, member?.lng, places, localFallback]);
 
-  const changeDay = (next: number) => {
-    const clamped = Math.max(0, Math.min(MAX_DAY_OFFSET, next));
-    if (clamped === dayOffset) return;
-    setHistory([]);
-    setSelectedPin(null);
-    setDayOffset(clamped);
-  };
+  const handleChangeDay = useCallback((next: number) => {
+    const clamped = clampDayOffset(next);
+    setDatePickerOpen(false);
+    setSelectedItemId(null);
+    setSelectedPinId(null);
+    setSnap("peek");
+    setDayOffset((previous) => (previous === clamped ? previous : clamped));
+  }, []);
 
-  const primaryDayLabel =
-    dayOffset <= 1 ? dayOffsetLabel(dayOffset) : dayOffsetDateLabel(dayOffset);
-  const secondaryDayLabel =
-    dayOffset <= 1 ? dayOffsetDateLabel(dayOffset) : null;
+  const handleSelectItem = useCallback((item: HistoryItem) => {
+    setSelectedPinId(null);
+    setSelectedItemId(item.id);
+    setSnap("half");
+  }, []);
 
-  const hasPoints = history.length > 0;
-  const selectedDef = selectedPin ? TIME_OF_DAY[selectedPin.bucket] : null;
+  const handleSelectPin = useCallback((pinId: string) => {
+    setSelectedItemId(null);
+    setSelectedPinId((previous) => (previous === pinId ? null : pinId));
+  }, []);
+
+  const handleMapBackground = useCallback(() => {
+    setSelectedItemId(null);
+    setSelectedPinId(null);
+    setSnap("peek");
+  }, []);
+
+  const handleWholeDay = useCallback(() => {
+    setSelectedItemId(null);
+    setSelectedPinId(null);
+    setSnap("peek");
+    setFitRequest((request) => request + 1);
+  }, []);
+
+  const handleClosePin = useCallback(() => setSelectedPinId(null), []);
+  const openDatePicker = useCallback(() => setDatePickerOpen(true), []);
+  const closeDatePicker = useCallback(() => setDatePickerOpen(false), []);
+
+  const hasMapPins = !loading && !!pinData && pinData.pinCount > 0;
+  const showPinCard = !!selectedPin && snap !== "full";
+  const showWholeDayButton = hasMapPins && snap !== "full" && !showPinCard;
+  const sheetBottom = sheetHeights[snap];
 
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
 
-      <Map
-        style={StyleSheet.absoluteFill}
-        mapStyle={MAP_STYLE_STREETS}
-        logo={false}
-        attribution
-        androidView="texture"
-        onDidFinishLoadingMap={() => setMapReady(true)}
-        onPress={() => setSelectedPin(null)}
-      >
-        <Camera
-          ref={cameraRef}
-          initialViewState={{ center: [0, 0], zoom: 1 }}
-          maxZoom={18}
-        />
+      <HistoryMap
+        pinData={pinData}
+        selectedPinId={selectedPinId}
+        selectedItem={selectedItem}
+        visibleSheetHeight={sheetBottom}
+        halfSheetHeight={sheetHeights.half}
+        dayKey={dayKey}
+        fallbackCenter={fallbackCenter}
+        fitRequest={fitRequest}
+        onSelectPin={handleSelectPin}
+        onPressBackground={handleMapBackground}
+      />
 
-        {hasPoints && (
-          <HistoryPinsLayer
-            id="member-history-pins"
-            data={pinData.collection}
-            onPinPress={(pin) => setSelectedPin(pin)}
-          />
-        )}
-      </Map>
-
-      {/* Header: back + title, then day navigator */}
-      <View
-        style={[styles.headerWrap, { paddingTop: insets.top + 6 }]}
-        pointerEvents="box-none"
-      >
-        <View style={styles.headerCard}>
-          <View style={styles.topRow}>
-            <TouchableOpacity
-              style={styles.iconButton}
-              onPress={() => router.back()}
-              accessibilityRole="button"
-              accessibilityLabel="Go back"
-            >
-              <Ionicons name="chevron-back" size={22} color={GLASS_INK} />
-            </TouchableOpacity>
-            <Text style={styles.title} numberOfLines={1}>
-              Location history
-            </Text>
-          </View>
-
-          <View style={styles.dayRow}>
-            <TouchableOpacity
-              style={styles.dayButton}
-              onPress={() => changeDay(dayOffset + 1)}
-              disabled={dayOffset >= MAX_DAY_OFFSET}
-              accessibilityRole="button"
-              accessibilityLabel="Previous day"
-            >
-              <Ionicons
-                name="chevron-back"
-                size={20}
-                color={dayOffset >= MAX_DAY_OFFSET ? "#C4C4CC" : GLASS_INK}
-              />
-            </TouchableOpacity>
-            <View style={styles.dayCenter}>
-              <Text style={styles.dayLabel}>{primaryDayLabel}</Text>
-              {secondaryDayLabel ? (
-                <Text style={styles.dayDate}>{secondaryDayLabel}</Text>
-              ) : null}
-            </View>
-            <TouchableOpacity
-              style={styles.dayButton}
-              onPress={() => changeDay(dayOffset - 1)}
-              disabled={dayOffset === 0}
-              accessibilityRole="button"
-              accessibilityLabel="Next day"
-            >
-              <Ionicons
-                name="chevron-forward"
-                size={20}
-                color={dayOffset === 0 ? "#C4C4CC" : GLASS_INK}
-              />
-            </TouchableOpacity>
-          </View>
-        </View>
+      {/* Top scrim keeps the minimal header legible over any map tiles. */}
+      <View style={styles.scrimWrap} pointerEvents="none">
+        <Svg width="100%" height="100%">
+          <Defs>
+            <LinearGradient id="historyTopScrim" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor={HISTORY_COLORS.scrim} stopOpacity="0.98" />
+              <Stop offset="0.58" stopColor={HISTORY_COLORS.scrim} stopOpacity="0.82" />
+              <Stop offset="1" stopColor={HISTORY_COLORS.scrim} stopOpacity="0" />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width="100%" height="100%" fill="url(#historyTopScrim)" />
+        </Svg>
       </View>
 
-      {loading && !hasPoints && (
-        <View style={styles.centerNotice} pointerEvents="none">
-          <View style={styles.loadingPill}>
-            <ActivityIndicator size="small" color={GLASS_PURPLE} />
-            <Text style={styles.loadingText}>Loading locations…</Text>
-          </View>
-        </View>
-      )}
+      <View style={[styles.topBar, { top: insets.top + 8 }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+          hitSlop={6}
+          onPress={() => router.back()}
+          style={({ pressed }) => [styles.roundButton, pressed && styles.pressed]}
+        >
+          <Ionicons name="chevron-back" size={22} color={HISTORY_COLORS.ink} />
+        </Pressable>
 
-      {!loading && !error && !hasPoints && (
-        <View style={styles.centerNotice} pointerEvents="box-none">
-          <View style={styles.emptyCard}>
-            <Ionicons name="location-outline" size={26} color={GLASS_INK_MUTED} />
-            <Text style={styles.emptyTitle}>No locations recorded</Text>
-            <Text style={styles.emptyText}>
-              No points were collected on this day.
+        <View style={styles.identity}>
+          {displayName ? (
+            <ProfileAvatar
+              uri={member?.avatarUrl ?? null}
+              name={displayName}
+              size={34}
+            />
+          ) : (
+            <View style={styles.identityIcon}>
+              <Ionicons name="time-outline" size={17} color={HISTORY_COLORS.accentDark} />
+            </View>
+          )}
+          <View style={styles.identityText}>
+            <Text style={styles.identityTitle} numberOfLines={1}>
+              {displayName ?? "Location history"}
+            </Text>
+            <Text style={styles.identitySubtitle} numberOfLines={1}>
+              {displayName ? "Location history" : "Last 30 days"}
             </Text>
           </View>
         </View>
-      )}
 
-      {error && (
-        <View style={styles.errorWrap} pointerEvents="box-none">
-          <View style={styles.errorCard}>
-            <ErrorNotice
-              title="Couldn't load history"
-              message={error.message}
-              onRetry={() => setReloadKey((k) => k + 1)}
-            />
-          </View>
-        </View>
-      )}
-
-      {/* Bottom: selected-pin details + legend / summary */}
-      <View
-        style={[styles.bottomWrap, { paddingBottom: insets.bottom + 10 }]}
-        pointerEvents="box-none"
-      >
-        {selectedPin && selectedDef && (
-          <View style={styles.pinCard}>
-            <View
-              style={[styles.legendDot, { backgroundColor: selectedDef.color }]}
-            />
-            <View style={styles.pinCardBody}>
-              <Text style={styles.pinCardTitle}>
-                {selectedDef.label} · {selectedPin.count}{" "}
-                {selectedPin.count === 1 ? "point" : "points"}
-              </Text>
-              <Text style={styles.pinCardSub}>
-                {formatTimeSpan(selectedPin.firstAt, selectedPin.lastAt)}
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={styles.pinClose}
-              onPress={() => setSelectedPin(null)}
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss pin details"
-            >
-              <Ionicons name="close" size={16} color={GLASS_INK_MUTED} />
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {!error && (loading || hasPoints) && (
-          <View style={styles.legendCard}>
-            <View style={styles.legendHeader}>
-              <Text style={styles.legendTitle}>
-                {loading
-                  ? "Loading…"
-                  : `${pinData.totalPoints} ${
-                      pinData.totalPoints === 1 ? "point" : "points"
-                    } · ${pinData.pinCount} ${
-                      pinData.pinCount === 1 ? "pin" : "pins"
-                    }`}
-              </Text>
-              <Text style={styles.legendHint}>Pin color = time of day</Text>
-            </View>
-            <View style={styles.legendGrid}>
-              {TIME_OF_DAY_ORDER.map((key) => {
-                const def = TIME_OF_DAY[key];
-                return (
-                  <View key={key} style={styles.legendItem}>
-                    <View
-                      style={[styles.legendDot, { backgroundColor: def.color }]}
-                    />
-                    <View style={styles.legendItemText}>
-                      <Text style={styles.legendLabel}>{def.label}</Text>
-                      <Text style={styles.legendRange}>{def.rangeLabel}</Text>
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
-          </View>
-        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Choose a date"
+          hitSlop={6}
+          onPress={openDatePicker}
+          style={({ pressed }) => [styles.roundButton, pressed && styles.pressed]}
+        >
+          <Ionicons name="calendar-outline" size={19} color={HISTORY_COLORS.ink} />
+        </Pressable>
       </View>
+
+      {showPinCard && selectedPin ? (
+        <View
+          pointerEvents="box-none"
+          style={[styles.pinCardWrap, { bottom: sheetBottom + 12 }]}
+        >
+          <HistoryPinCard pin={selectedPin} place={pinPlace} onClose={handleClosePin} />
+        </View>
+      ) : null}
+
+      {showWholeDayButton ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Show the whole day on the map"
+          hitSlop={4}
+          onPress={handleWholeDay}
+          style={({ pressed }) => [
+            styles.wholeDayButton,
+            { bottom: sheetBottom + 14 },
+            pressed && styles.pressed,
+          ]}
+        >
+          <Ionicons name="map-outline" size={15} color={HISTORY_COLORS.ink} />
+          <Text style={styles.wholeDayLabel}>Whole day</Text>
+        </Pressable>
+      ) : null}
+
+      <HistoryDaySheet
+        snap={snap}
+        onSnapChange={setSnap}
+        dayOffset={dayOffset}
+        onChangeDay={handleChangeDay}
+        onOpenDatePicker={openDatePicker}
+        story={story}
+        pinData={pinData}
+        labels={labels}
+        selectedId={selectedItemId}
+        onSelectItem={handleSelectItem}
+        loading={loading}
+        refreshing={refreshing}
+        error={error}
+        onRetry={reload}
+        onHeightsChange={setSheetHeights}
+      />
+
+      <HistoryDatePicker
+        visible={datePickerOpen}
+        dayOffset={dayOffset}
+        onSelect={handleChangeDay}
+        onClose={closeDatePicker}
+      />
     </View>
   );
 }
-
-const cardShadow = {
-  shadowColor: "#000000",
-  shadowOffset: { width: 0, height: 4 },
-  shadowOpacity: 0.14,
-  shadowRadius: 12,
-  elevation: 6,
-} as const;
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: "#EFEEF4",
   },
-  headerWrap: {
+  scrimWrap: {
     position: "absolute",
     top: 0,
     left: 0,
     right: 0,
-    paddingHorizontal: 12,
+    height: 146,
+    zIndex: 15,
   },
-  headerCard: {
-    backgroundColor: "rgba(255, 255, 255, 0.94)",
-    borderRadius: 20,
-    paddingHorizontal: 10,
-    paddingTop: 8,
-    paddingBottom: 8,
-    gap: 6,
-    ...cardShadow,
-  },
-  topRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  iconButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  title: {
-    flex: 1,
-    fontSize: 17,
-    fontWeight: "800",
-    color: GLASS_INK,
-    letterSpacing: -0.2,
-  },
-  dayRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 2,
-  },
-  dayButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(0, 0, 0, 0.04)",
-  },
-  dayCenter: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  dayLabel: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: GLASS_INK,
-  },
-  dayDate: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: GLASS_INK_MUTED,
-    marginTop: 1,
-  },
-  centerNotice: {
-    position: "absolute",
-    top: "42%",
-    left: 0,
-    right: 0,
-    alignItems: "center",
-    paddingHorizontal: 24,
-  },
-  loadingPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 999,
-    backgroundColor: "rgba(255, 255, 255, 0.94)",
-    ...cardShadow,
-  },
-  loadingText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: GLASS_INK,
-  },
-  emptyCard: {
-    alignItems: "center",
-    paddingHorizontal: 24,
-    paddingVertical: 22,
-    borderRadius: 20,
-    backgroundColor: "rgba(255, 255, 255, 0.94)",
-    ...cardShadow,
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: GLASS_INK,
-    marginTop: 8,
-    marginBottom: 4,
-    textAlign: "center",
-  },
-  emptyText: {
-    fontSize: 13,
-    color: GLASS_INK_MUTED,
-    textAlign: "center",
-    lineHeight: 18,
-  },
-  errorWrap: {
-    position: "absolute",
-    top: "28%",
-    left: 0,
-    right: 0,
-    alignItems: "center",
-    paddingHorizontal: 20,
-  },
-  errorCard: {
-    width: "100%",
-    maxWidth: 340,
-    height: 240,
-    borderRadius: 20,
-    backgroundColor: "rgba(255, 255, 255, 0.96)",
-    overflow: "hidden",
-    ...cardShadow,
-  },
-  bottomWrap: {
+  topBar: {
     position: "absolute",
     left: 12,
     right: 12,
-    bottom: 0,
-    gap: 8,
-  },
-  pinCard: {
+    zIndex: 20,
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 16,
-    backgroundColor: "rgba(255, 255, 255, 0.96)",
-    ...cardShadow,
   },
-  pinCardBody: {
-    flex: 1,
-  },
-  pinCardTitle: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: GLASS_INK,
-  },
-  pinCardSub: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: GLASS_INK_MUTED,
-    marginTop: 2,
-    fontVariant: ["tabular-nums"],
-  },
-  pinClose: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+  roundButton: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "rgba(255, 255, 255, 0.92)",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(0, 0, 0, 0.05)",
+    shadowColor: "#1B0B3A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 7,
+    elevation: 4,
   },
-  legendCard: {
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 20,
-    backgroundColor: "rgba(255, 255, 255, 0.94)",
-    ...cardShadow,
+  pressed: {
+    opacity: 0.78,
   },
-  legendHeader: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    justifyContent: "space-between",
-    gap: 10,
-  },
-  legendTitle: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: GLASS_INK,
-    fontVariant: ["tabular-nums"],
-  },
-  legendHint: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: GLASS_INK_MUTED,
-  },
-  legendGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    marginTop: 10,
-    rowGap: 10,
-  },
-  legendItem: {
-    width: "50%",
+  identity: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    paddingRight: 8,
+    marginHorizontal: 10,
   },
-  legendItemText: {
+  identityIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: HISTORY_COLORS.accentWash,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  identityText: {
     flex: 1,
+    marginLeft: 9,
   },
-  legendDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    marginRight: 8,
-  },
-  legendLabel: {
-    fontSize: 13,
+  identityTitle: {
+    fontSize: 17,
+    lineHeight: 21,
     fontWeight: "700",
-    color: GLASS_INK,
-    lineHeight: 16,
+    letterSpacing: -0.2,
+    color: HISTORY_COLORS.ink,
   },
-  legendRange: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: GLASS_INK_MUTED,
-    lineHeight: 14,
+  identitySubtitle: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: "500",
+    color: HISTORY_COLORS.muted,
     marginTop: 1,
+  },
+  wholeDayButton: {
+    position: "absolute",
+    right: 14,
+    zIndex: 18,
+    height: 40,
+    paddingHorizontal: 13,
+    borderRadius: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(255, 255, 255, 0.95)",
+    shadowColor: "#1B0B3A",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.14,
+    shadowRadius: 9,
+    elevation: 5,
+  },
+  pinCardWrap: {
+    position: "absolute",
+    left: 12,
+    right: 12,
+    zIndex: 19,
+  },
+  wholeDayLabel: {
+    fontSize: 13,
+    lineHeight: 17,
+    fontWeight: "700",
+    color: HISTORY_COLORS.ink,
   },
 });

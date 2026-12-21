@@ -49,6 +49,15 @@ export interface HistoryPoint {
   recordedAt: string;
 }
 
+export interface PlaceEvent {
+  id: number;
+  userId: string;
+  placeId: string;
+  placeName: string;
+  eventType: "arrived" | "left";
+  createdAt: string;
+}
+
 export interface LiveLocationRow {
   user_id: string;
   lat: number;

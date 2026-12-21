@@ -48,7 +48,7 @@
           "defaultChannel": "default",
           "enableRemoteNotifications": true,
           "sounds": [
-            "./assets/sounds/sos_alarm.wav"
+            "./assets/sounds/sos_alarm.mp3"
           ]
         }
       ],

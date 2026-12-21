@@ -44,7 +44,7 @@ export async function ensurePushNotificationChannels(): Promise<void> {
       name: "SOS alarm",
       description: "Loud emergency alarm from circle members",
       importance: AndroidImportance?.MAX ?? 7,
-      sound: "sos_alarm.wav",
+      sound: "sos_alarm.mp3",
       audioAttributes: {
         usage: AndroidAudioUsage?.ALARM ?? 4,
         contentType: AndroidAudioContentType?.SONIFICATION ?? 4,

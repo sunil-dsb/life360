@@ -481,7 +481,7 @@ export async function postPermissionReminderNotification(
     await Notifications.scheduleNotificationAsync({
       content: {
         title: "SafeCordon needs permissions",
-        body: `${missingCount} permission(s) are off - location, notifications, battery, or SOS alarm access.`,
+        body: `${missingCount} permission(s) are off: location, notifications, battery, or SOS alarm access.`,
         sound: false,
       },
       trigger: null,

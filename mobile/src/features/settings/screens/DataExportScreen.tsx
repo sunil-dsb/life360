@@ -30,9 +30,9 @@ import {
 import type { AccountDataExport } from "../types";
 
 function formatDateTime(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return "N/A";
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "N/A";
   return date.toLocaleString(undefined, {
     month: "short",
     day: "numeric",
@@ -43,9 +43,9 @@ function formatDateTime(iso: string | null): string {
 }
 
 function formatDate(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return "N/A";
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "N/A";
   return date.toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",

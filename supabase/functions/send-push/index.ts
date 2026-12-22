@@ -453,9 +453,10 @@ function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unk
     data.event_type = event.event_type ?? "";
   }
 
-  // Include the display text in `data` too: the Android app's native FCM
-  // handler builds the SOS alarm notification from these fields.
+  // Include the display text and sender name in `data`: the Android app's
+  // native FCM handler uses these for the notification and spoken SOS alert.
   if (isSos) {
+    data.display_name = name;
     data.title = clip(title, 100);
     data.body = clip(body, 220);
   }
@@ -556,6 +557,132 @@ async function sendFcmMessage(
   }
 }
 
+function buildInboxEntry(
+  event: ClaimedEvent,
+  recipientUserId: string,
+): Record<string, unknown> | null {
+  if (event.kind === "sos") {
+    const name = clip(event.display_name || "Someone", 80);
+    return {
+      user_id: recipientUserId,
+      circle_id: event.circle_id,
+      kind: "sos",
+      category: "sos",
+      title: clip(`SOS from ${name}`, 100),
+      body: clip(`${name} needs help. Tap to see their location.`, 220),
+      actor_user_id: event.user_id,
+      actor_name: name,
+      event_ref: event.id,
+      action_url: "safecordon://map",
+      dedupe_key: `sos:${event.id}`,
+      payload: {
+        event_id: event.id,
+        circle_id: event.circle_id,
+        user_id: event.user_id,
+        lat: event.lat ?? null,
+        lng: event.lng ?? null,
+      },
+      created_at: event.created_at ?? new Date().toISOString(),
+    };
+  }
+
+  if (event.kind === "sos_cancel") {
+    if (event.actor_id && event.actor_id === recipientUserId) {
+      return null;
+    }
+    const name = clip(event.actor_name || "Someone", 80);
+    return {
+      user_id: recipientUserId,
+      circle_id: event.circle_id,
+      kind: "sos_cancel",
+      category: "sos",
+      title: "SOS cancelled",
+      body: clip(`${name} cancelled the SOS alert.`, 220),
+      actor_user_id: event.actor_id ?? event.user_id,
+      actor_name: name,
+      event_ref: event.id,
+      action_url: "safecordon://map",
+      dedupe_key: `sos_cancel:${event.id}`,
+      payload: {
+        event_id: event.id,
+        circle_id: event.circle_id,
+        user_id: event.user_id,
+        actor_id: event.actor_id ?? null,
+      },
+      created_at: event.created_at ?? new Date().toISOString(),
+    };
+  }
+
+  if (event.kind === "place_event") {
+    const name = clip(event.actor_name || "Someone", 80);
+    const place = clip(event.place_name || "a place", 120);
+    const eventType = event.event_type === "left" ? "left" : "arrived";
+    return {
+      user_id: recipientUserId,
+      circle_id: event.circle_id,
+      kind: "place_event",
+      category: "places",
+      title: "Place alert",
+      body: clip(
+        eventType === "left" ? `${name} left ${place}` : `${name} arrived at ${place}`,
+        220,
+      ),
+      actor_user_id: event.user_id,
+      actor_name: name,
+      event_ref: event.id,
+      action_url: "safecordon://map",
+      dedupe_key: `place_event:${event.id}`,
+      payload: {
+        event_id: event.id,
+        circle_id: event.circle_id,
+        user_id: event.user_id,
+        place_name: place,
+        event_type: eventType,
+      },
+      created_at: event.created_at ?? new Date().toISOString(),
+    };
+  }
+
+  return null;
+}
+
+async function recordUserNotifications(
+  event: ClaimedEvent,
+  recipients: TokenRow[],
+): Promise<void> {
+  const uniqueUserIds = Array.from(new Set(recipients.map((r) => r.user_id)));
+  const rows = uniqueUserIds
+    .map((userId) => buildInboxEntry(event, userId))
+    .filter((row): row is Record<string, unknown> => row !== null);
+
+  if (rows.length === 0) return;
+
+  try {
+    const response = await restFetch(
+      "user_notifications?on_conflict=user_id,dedupe_key",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Prefer: "resolution=ignore-duplicates,return=minimal",
+        },
+        body: JSON.stringify(rows),
+      },
+    );
+    if (!response.ok) {
+      const text = await response.text();
+      console.warn(
+        `Recording user notifications skipped (${response.status}): ${clip(text, 200)}`,
+      );
+    }
+  } catch (error) {
+    console.warn(
+      "Recording user notifications failed:",
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
 async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
   // Cancel messages go to every circle member (including the canceller's
   // other devices) so any ringing alarm stops. Normal events exclude sender.
@@ -605,10 +732,10 @@ async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
       }),
     );
 
-    const successfulTokens: string[] = [];
+    const successfulRecipients: TokenRow[] = [];
     for (const { recipient, result } of results) {
       if (result.ok) {
-        successfulTokens.push(recipient.token);
+        successfulRecipients.push(recipient);
         continue;
       }
 
@@ -623,9 +750,14 @@ async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
       }
     }
 
-    if (successfulTokens.length > 0) {
-      await recordDeliveries(event.kind, event.id, successfulTokens);
-      sent += successfulTokens.length;
+    if (successfulRecipients.length > 0) {
+      await recordDeliveries(
+        event.kind,
+        event.id,
+        successfulRecipients.map((r) => r.token),
+      );
+      await recordUserNotifications(event, successfulRecipients);
+      sent += successfulRecipients.length;
     }
   }
 

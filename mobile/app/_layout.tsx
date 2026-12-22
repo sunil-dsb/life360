@@ -223,6 +223,10 @@ export default function RootLayout() {
             options={{ headerTitle: "Notifications" }}
           />
           <Stack.Screen
+            name="notifications"
+            options={{ headerTitle: "Notifications" }}
+          />
+          <Stack.Screen
             name="data-export"
             options={{ headerTitle: "Data Export" }}
           />

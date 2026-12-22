@@ -1,6 +1,6 @@
 export { CircleMenu } from "./CircleMenu";
 export { MembersSheet } from "./MembersSheet";
-export { PlaceEventsSheet } from "./PlaceEventsSheet";
+export { PlaceActivitySheet } from "./PlaceActivitySheet";
 export { SosSheet } from "./SosSheet";
 export { SosAlertDialog } from "./SosAlertDialog";
 export { MemberPin } from "./MemberPin";

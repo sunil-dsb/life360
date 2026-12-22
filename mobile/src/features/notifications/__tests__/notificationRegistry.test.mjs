@@ -122,7 +122,23 @@ test("extracts map focus target from payload or top-level notification fields", 
     userId: "u-2",
     lat: 30.7046,
     lng: 76.7179,
+    kind: "sos",
   });
+
+  const sosEventFocus = resolveNotificationMapFocus(
+    makeNotification({
+      kind: "sos",
+      payload: {
+        event_id: "e-sos",
+        circle_id: "c-2",
+        user_id: "u-2",
+        lat: 30.7046,
+        lng: 76.7179,
+      },
+    })
+  );
+  assert.equal(sosEventFocus?.eventId, "e-sos");
+  assert.equal(sosEventFocus?.kind, "sos");
 
   const emptyFocus = resolveNotificationMapFocus(
     makeNotification({

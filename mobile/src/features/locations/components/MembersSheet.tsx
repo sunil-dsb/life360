@@ -18,6 +18,7 @@ import { useAuthStore } from "@/features/auth/store/authStore";
 import { leaveCircle, removeMember } from "@/features/circles/services/circles";
 import { formatDuration, sinceLabel } from "@/features/locations/utils/geo";
 import { isSharingPaused } from "@/features/locations/utils/sharing";
+import { describeTrackingStatus } from "@/features/locations/utils/trackingStatus";
 import { useCirclePresence } from "@/features/locations/hooks/useCirclePresence";
 
 type MembersSheetProps = {
@@ -179,6 +180,7 @@ export function MembersSheet({
             const since = p?.since ?? m.lastSeenAt;
             const lastSeen = p?.lastSeenAt ?? m.lastSeenAt;
             const paused = isSharingPaused(m, p);
+            const trackingCopy = describeTrackingStatus(trackingStatus, trackingReason);
             const battery = p?.batteryLevel ?? m.batteryLevel ?? null;
             const isCharging = p?.isCharging ?? m.isCharging;
             let dotColor = presenceColor(status, paused);
@@ -190,23 +192,22 @@ export function MembersSheet({
             let statusSub: string;
             if (paused) {
               statusText = "Sharing paused";
-              statusSub = lastSeen ? `Last seen ${sinceLabel(lastSeen)}` : "Location hidden";
+              statusSub = lastSeen
+                ? `Location sharing is off · Last seen ${sinceLabel(lastSeen)}`
+                : "Location sharing is off";
             } else if (!p && presenceLoading) {
               statusText = "Checking location…";
               statusSub = battery != null ? `${Math.round(battery)}%` : ",";
-            } else if (trackingStatus === "stopped_updating") {
+            } else if (trackingCopy) {
+              dotColor = trackingCopy.stopped ? "#9CA3AF" : dotColor;
+              statusText = trackingCopy.title;
+              statusSub = lastSeen
+                ? `Last seen ${sinceLabel(lastSeen)}`
+                : trackingCopy.detail;
+            } else if (isStale || status === "offline") {
               dotColor = "#9CA3AF";
-              statusText =
-                trackingReason === "sharing_paused"
-                  ? "Sharing paused"
-                  : trackingReason === "permission_denied"
-                    ? "Location permission off"
-                    : "Location stopped updating";
-              statusSub = since ? `Last seen ${sinceLabel(since)}` : ",";
-            } else if (trackingStatus === "offline" || isStale || status === "offline") {
-              dotColor = "#9CA3AF";
-              statusText = "Offline";
-              statusSub = since ? `Last seen ${sinceLabel(since)}` : ",";
+              statusText = "Offline or app closed";
+              statusSub = lastSeen ? `Last seen ${sinceLabel(lastSeen)}` : ",";
             } else if (status === "at_place" && place) {
               statusText = `At ${place.name}`;
               statusSub = `Here for ${formatDuration(duration)}`;
@@ -244,7 +245,7 @@ export function MembersSheet({
                 ]}
                 activeOpacity={0.7}
                 accessibilityRole="button"
-                accessibilityLabel={`${m.displayName}, ${statusText}`}
+                accessibilityLabel={`${m.displayName}, ${statusText}. ${statusSub}`}
                 onPress={() => handleRowPress(m.userId)}
               >
                 <View style={styles.avatarWrap}>

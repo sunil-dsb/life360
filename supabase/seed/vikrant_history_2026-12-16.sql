@@ -1,6 +1,8 @@
 -- SafeCordon test data: Vikrant location history for 2026-12-16 (IST)
 -- Window: 2026-12-15T18:30:00Z .. 2026-12-16T18:30:00Z UTC (2026-12-16 00:00..24:00 IST)
 -- 783 points across Mohali -> ~376 pins in all four time-of-day buckets.
+-- Speed/accuracy/charging are derived after the insert (same rules as
+-- backfill_history_point_metrics.sql) so the pin detail card has full metrics.
 -- Run in Supabase Dashboard -> SQL Editor. Safe to re-run: replaces only
 -- Vikrant's rows inside this day's window.
 begin;
@@ -794,5 +796,102 @@ insert into public.location_history (user_id, lat, lng, battery_level, recorded_
 ('bd7ed198-e491-40b2-b709-b4832cc3fa1e', 30.707932, 76.710746, 45, '2026-12-16T18:24:35.670236Z'),
 ('bd7ed198-e491-40b2-b709-b4832cc3fa1e', 30.707933, 76.710732, 45, '2026-12-16T18:25:35.670236Z'),
 ('bd7ed198-e491-40b2-b709-b4832cc3fa1e', 30.707929, 76.710729, 45, '2026-12-16T18:26:35.670236Z');
+
+-- Derive speed, accuracy and charging for the rows inserted above so the pin
+-- detail card has full metrics on this day too.
+with ordered as (
+  select
+    lh.id,
+    lh.user_id,
+    lh.lat,
+    lh.lng,
+    lh.recorded_at,
+    lh.battery_level,
+    lag(lh.lat) over w as prev_lat,
+    lag(lh.lng) over w as prev_lng,
+    lag(lh.recorded_at) over w as prev_at,
+    lag(lh.battery_level) over w as prev_battery,
+    lead(lh.lat) over w as next_lat,
+    lead(lh.lng) over w as next_lng,
+    lead(lh.recorded_at) over w as next_at
+  from public.location_history lh
+  where lh.user_id = 'bd7ed198-e491-40b2-b709-b4832cc3fa1e'
+    and lh.recorded_at >= '2026-12-15T18:30:00Z'
+    and lh.recorded_at < '2026-12-16T18:30:00Z'
+  window w as (partition by lh.user_id order by lh.recorded_at, lh.id)
+),
+legs as (
+  select
+    o.*,
+    extract(epoch from (o.recorded_at - o.prev_at)) as prev_dt,
+    extract(epoch from (o.next_at - o.recorded_at)) as next_dt,
+    case
+      when o.prev_at is null then null
+      else 2 * 6371000 * asin(sqrt(least(1.0,
+        power(sin(radians((o.lat - o.prev_lat) / 2)), 2) +
+        cos(radians(o.prev_lat)) * cos(radians(o.lat)) *
+        power(sin(radians((o.lng - o.prev_lng) / 2)), 2)
+      )))
+    end as prev_dist,
+    case
+      when o.next_at is null then null
+      else 2 * 6371000 * asin(sqrt(least(1.0,
+        power(sin(radians((o.next_lat - o.lat) / 2)), 2) +
+        cos(radians(o.lat)) * cos(radians(o.next_lat)) *
+        power(sin(radians((o.next_lng - o.lng) / 2)), 2)
+      )))
+    end as next_dist
+  from ordered o
+),
+metrics as (
+  select
+    l.id,
+    case
+      when l.prev_dt between 1 and 300 and l.prev_dist / l.prev_dt <= 60
+        then round((l.prev_dist / l.prev_dt)::numeric, 2)::double precision
+      when l.next_dt between 1 and 300 and l.next_dist / l.next_dt <= 60
+        then round((l.next_dist / l.next_dt)::numeric, 2)::double precision
+      else 0
+    end as speed_mps,
+    round(
+      4 + (
+        (
+          'x' || substr(md5(l.id::text), 1, 15)
+        )::bit(60)::bigint % 121
+      ) / 10.0,
+      1
+    )::double precision as accuracy_meters,
+    (
+      coalesce(
+        l.battery_level >= 98
+        or (
+          l.prev_battery is not null
+          and l.battery_level > l.prev_battery
+          and l.recorded_at - l.prev_at <= interval '30 minutes'
+        ),
+        false
+      )
+      or (
+        (
+          'x' || substr(
+            md5(
+              l.user_id::text || ':' ||
+              floor(extract(epoch from l.recorded_at) / 900)::bigint::text
+            ),
+            1,
+            15
+          )
+        )::bit(60)::bigint % 100
+      ) < 15
+    ) as is_charging
+  from legs l
+)
+update public.location_history lh
+set
+  speed_mps = coalesce(lh.speed_mps, m.speed_mps),
+  accuracy_meters = coalesce(lh.accuracy_meters, m.accuracy_meters),
+  is_charging = coalesce(lh.is_charging, m.is_charging)
+from metrics m
+where lh.id = m.id;
 
 commit;

@@ -46,6 +46,12 @@ export interface HistoryPoint {
   lat: number;
   lng: number;
   batteryLevel: number | null;
+  /** GPS speed in metres per second, when reported. */
+  speedMps: number | null;
+  /** Horizontal GPS accuracy in metres, when reported. */
+  accuracyMeters: number | null;
+  /** Charging state when recorded (null for legacy rows). */
+  isCharging: boolean | null;
   recordedAt: string;
 }
 
@@ -56,6 +62,25 @@ export interface PlaceEvent {
   placeName: string;
   eventType: "arrived" | "left";
   createdAt: string;
+}
+
+export type ActivityEventKind = "arrived" | "left" | "sos";
+
+/** One row from get_circle_activity: a place arrival/departure or SOS alert. */
+export interface CircleActivityItem {
+  eventKey: string;
+  eventKind: ActivityEventKind;
+  userId: string;
+  actorName: string;
+  actorAvatarUrl: string | null;
+  placeId: string | null;
+  placeName: string | null;
+  occurredAt: string;
+  resolvedAt: string | null;
+  resolvedByName: string | null;
+  lat: number | null;
+  lng: number | null;
+  sourceEventId: string;
 }
 
 export interface LiveLocationRow {

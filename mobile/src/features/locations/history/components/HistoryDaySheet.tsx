@@ -28,6 +28,10 @@ import {
   formatDayDate,
   formatDayHeading,
 } from "../historyDate";
+import {
+  formatTimeFilterLabel,
+  type HistoryTimeFilter,
+} from "../historyTimeFilter";
 import { buildDaySummary } from "../historyFormat";
 import {
   SHEET_TOP_GAP_BASE,
@@ -37,7 +41,7 @@ import {
 import { HISTORY_COLORS, sheetShadow } from "../theme";
 import type { StopLabel } from "../useStopLabels";
 import { HistoryPinLegend, HistoryPinLegendSkeleton } from "./HistoryPinLegend";
-import { HistoryWeekStrip } from "./HistoryWeekStrip";
+import { HistoryDateStrip } from "./HistoryDateStrip";
 import { TimelineRow, TimelineSkeleton } from "./HistoryTimeline";
 
 type HistoryDaySheetProps = {
@@ -45,7 +49,10 @@ type HistoryDaySheetProps = {
   onSnapChange: (snap: HistorySheetSnap) => void;
   dayOffset: number;
   onChangeDay: (dayOffset: number) => void;
+  timeFilter: HistoryTimeFilter | null;
   onOpenDatePicker: () => void;
+  onOpenTimeFilter: () => void;
+  onClearTimeFilter: () => void;
   story: DayStory | null;
   pinData: HistoryPinData | null;
   labels: Record<string, StopLabel>;
@@ -84,39 +91,71 @@ function ErrorState({ onRetry }: { onRetry: () => void }) {
 
 function EmptyState({
   dayOffset,
+  timeFilter,
   onPreviousDay,
   onOpenDatePicker,
+  onOpenTimeFilter,
+  onClearTimeFilter,
 }: {
   dayOffset: number;
+  timeFilter: HistoryTimeFilter | null;
   onPreviousDay: (() => void) | null;
   onOpenDatePicker: () => void;
+  onOpenTimeFilter: () => void;
+  onClearTimeFilter: () => void;
 }) {
+  const rangeLabel = timeFilter ? formatTimeFilterLabel(timeFilter) : null;
   return (
     <View style={styles.stateCard}>
       <View style={styles.stateIcon}>
         <Ionicons name="calendar-outline" size={22} color={HISTORY_COLORS.accent} />
       </View>
-      <Text style={styles.stateTitle}>No places recorded</Text>
+      <Text style={styles.stateTitle}>
+        {rangeLabel ? "No places in this time range" : "No places recorded"}
+      </Text>
       <Text style={styles.stateBody}>
-        Nothing was recorded on {formatDayDate(dayOffset)}. Try another day.
+        {rangeLabel
+          ? `Nothing was recorded between ${rangeLabel}. Try another time range.`
+          : `Nothing was recorded on ${formatDayDate(dayOffset)}. Try another day.`}
       </Text>
       <View style={styles.emptyActions}>
-        {onPreviousDay ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={onPreviousDay}
-            style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.secondaryButtonLabel}>Previous day</Text>
-          </Pressable>
-        ) : null}
-        <Pressable
-          accessibilityRole="button"
-          onPress={onOpenDatePicker}
-          style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
-        >
-          <Text style={styles.primaryButtonLabel}>Choose a date</Text>
-        </Pressable>
+        {rangeLabel ? (
+          <>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onClearTimeFilter}
+              style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
+            >
+              <Text style={styles.secondaryButtonLabel}>Whole day</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenTimeFilter}
+              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
+            >
+              <Text style={styles.primaryButtonLabel}>Change time</Text>
+            </Pressable>
+          </>
+        ) : (
+          <>
+            {onPreviousDay ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={onPreviousDay}
+                style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
+              >
+                <Text style={styles.secondaryButtonLabel}>Previous day</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              onPress={onOpenDatePicker}
+              style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
+            >
+              <Text style={styles.primaryButtonLabel}>Choose a date</Text>
+            </Pressable>
+          </>
+        )}
       </View>
     </View>
   );
@@ -144,7 +183,10 @@ export function HistoryDaySheet({
   onSnapChange,
   dayOffset,
   onChangeDay,
+  timeFilter,
   onOpenDatePicker,
+  onOpenTimeFilter,
+  onClearTimeFilter,
   story,
   pinData,
   labels,
@@ -164,6 +206,9 @@ export function HistoryDaySheet({
   const lastScrolledRef = useRef<string | null>(null);
 
   const [headerHeight, setHeaderHeight] = useState(0);
+  const timeFilterKey = timeFilter
+    ? `${timeFilter.startMinutes}:${timeFilter.endMinutes}`
+    : "all";
 
   const fullHeight = Math.max(
     SHEET_MIN_HEIGHT,
@@ -265,7 +310,7 @@ export function HistoryDaySheet({
     rowOffsetsRef.current = {};
     lastScrolledRef.current = null;
     scrollRef.current?.scrollTo({ y: 0, animated: false });
-  }, [dayOffset, story?.fitKey]);
+  }, [dayOffset, story?.fitKey, timeFilterKey]);
 
   // Bring a newly selected row into view once the sheet opens to half/full.
   useEffect(() => {
@@ -297,11 +342,11 @@ export function HistoryDaySheet({
     const problem =
       error && !hasPoints ? "error" : story && story.pointCount === 0 ? "empty" : null;
     if (!problem || snap !== "peek") return;
-    const key = `${dayOffset}:${problem}`;
+    const key = `${dayOffset}:${timeFilterKey}:${problem}`;
     if (lastAutoOpenedRef.current === key) return;
     lastAutoOpenedRef.current = key;
     onSnapChange("half");
-  }, [loading, error, story, snap, dayOffset, onSnapChange]);
+  }, [loading, error, story, snap, dayOffset, timeFilterKey, onSnapChange]);
 
   const summary = useMemo(() => {
     if (!story) return "";
@@ -328,12 +373,15 @@ export function HistoryDaySheet({
     content = (
       <EmptyState
         dayOffset={dayOffset}
+        timeFilter={timeFilter}
         onPreviousDay={
           dayOffset < MAX_HISTORY_DAY_OFFSET
             ? () => onChangeDay(clampDayOffset(dayOffset + 1))
             : null
         }
         onOpenDatePicker={onOpenDatePicker}
+        onOpenTimeFilter={onOpenTimeFilter}
+        onClearTimeFilter={onClearTimeFilter}
       />
     );
   } else if (hasPoints && story && story.items.length === 0) {
@@ -391,7 +439,7 @@ export function HistoryDaySheet({
             </View>
 
             <View style={styles.weekWrap}>
-              <HistoryWeekStrip dayOffset={dayOffset} onChangeDay={onChangeDay} />
+              <HistoryDateStrip dayOffset={dayOffset} onChangeDay={onChangeDay} />
             </View>
 
             <Text style={styles.dayHeading} numberOfLines={1}>

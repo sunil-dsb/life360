@@ -3,6 +3,11 @@ import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 
 import { formatClock } from "../historyDate";
+import {
+  formatAccuracyMeters,
+  formatDuration,
+  formatSpeedKmh,
+} from "../historyFormat";
 import type { HistoryPin } from "../historyPins";
 import { PIN_ART } from "../pinArt";
 import { HISTORY_COLORS } from "../theme";
@@ -22,73 +27,154 @@ function pinTimeText(pin: HistoryPin): string {
   return first === last ? first : `${first} – ${last}`;
 }
 
+function MetricCell({
+  icon,
+  label,
+  value,
+  accent = false,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  value: string;
+  accent?: boolean;
+}) {
+  return (
+    <View style={styles.metric}>
+      <View style={styles.metricLabelRow}>
+        <Ionicons
+          name={icon}
+          size={12}
+          color={accent ? HISTORY_COLORS.accent : HISTORY_COLORS.muted}
+        />
+        <Text style={styles.metricLabel} numberOfLines={1}>
+          {label}
+        </Text>
+      </View>
+      <Text style={styles.metricValue} numberOfLines={1}>
+        {value}
+      </Text>
+    </View>
+  );
+}
+
 /**
- * Detail card for a tapped pin: time-of-day period, place, time span and how
- * many raw points the pin stands for.
+ * Detail card for a selected pin: time-of-day period, place, time span plus
+ * the sensor metrics collapsed into the pin (speed, battery, GPS accuracy).
  */
 export function HistoryPinCard({ pin, place, onClose }: HistoryPinCardProps) {
   const period = TIME_OF_DAY[pin.bucket];
   const timeText = pinTimeText(pin);
   const pointsLabel = `${pin.count} ${pin.count === 1 ? "point" : "points"}`;
+  const durationMs = Math.max(0, pin.lastMs - pin.firstMs);
+  const durationLabel = durationMs >= 60_000 ? formatDuration(durationMs) : null;
   const title = place.title ?? (place.loading ? "Finding place…" : "Recorded location");
-  const summary = `${period.label}, ${timeText}, ${pointsLabel}${
-    place.title ? `, ${place.title}` : ""
-  }${place.subtitle ? `, ${place.subtitle}` : ""}`;
+  const speedText = formatSpeedKmh(pin.avgSpeedMps);
+  const accuracyText = formatAccuracyMeters(pin.avgAccuracyMeters);
+  const batteryText =
+    pin.batteryLevel != null ? `${Math.round(pin.batteryLevel)}%` : null;
+  const hasMetrics = speedText != null || accuracyText != null || batteryText != null;
+
+  const metaText = [place.subtitle, durationLabel, pointsLabel]
+    .filter((part): part is string => Boolean(part))
+    .join(" · ");
+  const summary = [
+    period.label,
+    timeText,
+    durationLabel,
+    title,
+    place.subtitle,
+    pointsLabel,
+    speedText,
+    batteryText
+      ? `battery ${batteryText}${pin.isCharging ? ", charging" : ""}`
+      : null,
+    accuracyText ? `accuracy ${accuracyText}` : null,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(", ");
 
   return (
     <View style={styles.card}>
-      <Image
-        source={PIN_ART[pin.bucket]}
-        style={styles.pin}
-        resizeMode="contain"
-        accessible={false}
-      />
-      <View
-        style={styles.body}
-        accessible
-        accessibilityLabel={summary}
-      >
-        <Text style={[styles.kicker, { color: period.ink }]} numberOfLines={1}>
-          {period.label} · {timeText}
-        </Text>
-        <Text
-          style={[
-            styles.title,
-            place.title == null && styles.titlePending,
-          ]}
-          numberOfLines={1}
+      <View style={styles.topRow}>
+        <Image
+          source={PIN_ART[pin.bucket]}
+          style={styles.pin}
+          resizeMode="contain"
+          accessible={false}
+        />
+        <View style={styles.body} accessible accessibilityLabel={summary}>
+          <Text style={[styles.kicker, { color: period.ink }]} numberOfLines={1}>
+            {period.label} · {timeText}
+          </Text>
+          <Text
+            style={[
+              styles.title,
+              place.title == null && styles.titlePending,
+            ]}
+            numberOfLines={1}
+          >
+            {title}
+          </Text>
+          <Text style={styles.meta} numberOfLines={2}>
+            {metaText}
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss pin details"
+          hitSlop={8}
+          onPress={onClose}
+          style={({ pressed }) => [styles.close, pressed && styles.pressed]}
         >
-          {title}
-        </Text>
-        <Text
-          style={styles.meta}
-          numberOfLines={2}
-        >
-          {place.subtitle ? `${place.subtitle} · ` : ""}
-          {pointsLabel}
-        </Text>
+          <Ionicons name="close" size={16} color={HISTORY_COLORS.muted} />
+        </Pressable>
       </View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Dismiss pin details"
-        hitSlop={8}
-        onPress={onClose}
-        style={({ pressed }) => [styles.close, pressed && styles.pressed]}
-      >
-        <Ionicons name="close" size={16} color={HISTORY_COLORS.muted} />
-      </Pressable>
+
+      {hasMetrics ? (
+        <View
+          style={styles.metricsRow}
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          {speedText ? (
+            <MetricCell
+              icon="speedometer-outline"
+              label="Speed"
+              value={speedText}
+            />
+          ) : null}
+          {batteryText ? (
+            <MetricCell
+              icon={
+                pin.isCharging
+                  ? "battery-charging-outline"
+                  : "battery-half-outline"
+              }
+              label="Battery"
+              value={batteryText}
+              accent={pin.isCharging === true}
+            />
+          ) : null}
+          {accuracyText ? (
+            <MetricCell
+              icon="locate-outline"
+              label="Accuracy"
+              value={accuracyText}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingLeft: 12,
-    paddingRight: 8,
-    paddingVertical: 11,
-    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingTop: 11,
+    paddingBottom: 11,
+    borderRadius: 22,
     backgroundColor: "rgba(255, 255, 255, 0.97)",
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: HISTORY_COLORS.hairline,
@@ -97,6 +183,10 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.16,
     shadowRadius: 14,
     elevation: 8,
+  },
+  topRow: {
+    flexDirection: "row",
+    alignItems: "center",
   },
   pin: {
     width: 31,
@@ -144,5 +234,39 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.72,
+  },
+  metricsRow: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 10,
+  },
+  metric: {
+    flex: 1,
+    minWidth: 0,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    borderRadius: 12,
+    backgroundColor: HISTORY_COLORS.surfaceMuted,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: HISTORY_COLORS.hairline,
+  },
+  metricLabelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  metricLabel: {
+    fontSize: 10.5,
+    lineHeight: 14,
+    fontWeight: "600",
+    color: HISTORY_COLORS.muted,
+  },
+  metricValue: {
+    marginTop: 3,
+    fontSize: 13.5,
+    lineHeight: 17,
+    fontWeight: "700",
+    color: HISTORY_COLORS.ink,
+    fontVariant: ["tabular-nums"],
   },
 });

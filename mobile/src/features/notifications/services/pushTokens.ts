@@ -111,7 +111,7 @@ export async function syncDevicePushToken(): Promise<boolean> {
     if (!value) return false;
     return await registerTokenValue(value, providerForPlatform());
   } catch (e) {
-    // No Firebase config / permission revoked / offline — non-fatal on launch.
+    // No Firebase config / permission revoked / offline , non-fatal on launch.
     console.warn("Push token sync unavailable:", e instanceof Error ? e.message : e);
     return false;
   }

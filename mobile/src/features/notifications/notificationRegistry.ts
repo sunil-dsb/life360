@@ -119,11 +119,22 @@ export function resolveNotificationMapFocus(
   const rawLng = typeof payload.lng === "number" ? payload.lng : Number(payload.lng);
   const lat = Number.isFinite(rawLat) ? rawLat : null;
   const lng = Number.isFinite(rawLng) ? rawLng : null;
+  const eventId =
+    typeof payload.event_id === "string" && payload.event_id
+      ? payload.event_id
+      : null;
 
-  if (!circleId && !userId && (lat === null || lng === null)) {
+  if (!circleId && !userId && !eventId && (lat === null || lng === null)) {
     return null;
   }
-  return { circleId, userId, lat, lng };
+  return {
+    circleId,
+    userId,
+    lat,
+    lng,
+    kind: item.kind.toLowerCase(),
+    ...(eventId ? { eventId } : {}),
+  };
 }
 
 function startOfLocalDay(date: Date): Date {

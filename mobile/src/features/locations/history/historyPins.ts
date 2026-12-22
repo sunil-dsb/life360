@@ -51,6 +51,14 @@ export interface HistoryPin {
   order: number;
   lat: number;
   lng: number;
+  /** Latest valid battery percentage among the collapsed points. */
+  batteryLevel: number | null;
+  /** Charging state at the latest point that reported it. */
+  isCharging: boolean | null;
+  /** Mean reported GPS speed (m/s) among points that had one. */
+  avgSpeedMps: number | null;
+  /** Mean reported GPS accuracy (m) among points that had one. */
+  avgAccuracyMeters: number | null;
 }
 
 export interface HistoryPinData {
@@ -92,6 +100,20 @@ function gridCell(lat: number, lng: number): [number, number] {
   return [latIdx, lngIdx];
 }
 
+function validNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function validSpeed(value: unknown): number | null {
+  const n = validNumber(value);
+  return n != null && n >= 0 && n < 200 ? n : null;
+}
+
+function validAccuracy(value: unknown): number | null {
+  const n = validNumber(value);
+  return n != null && n >= 0 && n < 10000 ? n : null;
+}
+
 interface ClusterAccumulator {
   id: string;
   bucket: TimeOfDayKey;
@@ -102,12 +124,22 @@ interface ClusterAccumulator {
   lastMs: number;
   lat: number;
   lng: number;
+  batteryLevel: number | null;
+  isCharging: boolean | null;
+  speedSum: number;
+  speedCount: number;
+  accuracySum: number;
+  accuracyCount: number;
 }
 
 interface ValidPoint {
   lat: number;
   lng: number;
   ms: number;
+  batteryLevel: number | null;
+  isCharging: boolean | null;
+  speedMps: number | null;
+  accuracyMeters: number | null;
 }
 
 export function buildHistoryPins(points: HistoryPoint[]): HistoryPinData {
@@ -126,7 +158,19 @@ export function buildHistoryPins(points: HistoryPoint[]): HistoryPinData {
     }
     const ms = Date.parse(point.recordedAt);
     if (!Number.isFinite(ms)) continue;
-    valid.push({ lat: point.lat, lng: point.lng, ms });
+    const battery = validNumber(point.batteryLevel);
+    valid.push({
+      lat: point.lat,
+      lng: point.lng,
+      ms,
+      batteryLevel:
+        battery != null && battery >= 0 && battery <= 100
+          ? Math.round(battery)
+          : null,
+      isCharging: typeof point.isCharging === "boolean" ? point.isCharging : null,
+      speedMps: validSpeed(point.speedMps),
+      accuracyMeters: validAccuracy(point.accuracyMeters),
+    });
   }
   valid.sort((a, b) => a.ms - b.ms);
 
@@ -166,6 +210,16 @@ export function buildHistoryPins(points: HistoryPoint[]): HistoryPinData {
     if (best) {
       best.count += 1;
       if (point.ms < best.firstMs) best.firstMs = point.ms;
+      if (point.batteryLevel != null) best.batteryLevel = point.batteryLevel;
+      if (point.isCharging != null) best.isCharging = point.isCharging;
+      if (point.speedMps != null) {
+        best.speedSum += point.speedMps;
+        best.speedCount += 1;
+      }
+      if (point.accuracyMeters != null) {
+        best.accuracySum += point.accuracyMeters;
+        best.accuracyCount += 1;
+      }
       if (point.ms >= best.lastMs) {
         best.lastMs = point.ms;
         // Representative point is where the member was most recently in the cluster.
@@ -186,6 +240,12 @@ export function buildHistoryPins(points: HistoryPoint[]): HistoryPinData {
       lastMs: point.ms,
       lat: point.lat,
       lng: point.lng,
+      batteryLevel: point.batteryLevel,
+      isCharging: point.isCharging,
+      speedSum: point.speedMps ?? 0,
+      speedCount: point.speedMps != null ? 1 : 0,
+      accuracySum: point.accuracyMeters ?? 0,
+      accuracyCount: point.accuracyMeters != null ? 1 : 0,
     };
     clusters.push(cluster);
     const key = `${bucket}:${latIdx}:${lngIdx}`;
@@ -231,6 +291,14 @@ export function buildHistoryPins(points: HistoryPoint[]): HistoryPinData {
       order: index,
       lat: cluster.lat,
       lng: cluster.lng,
+      batteryLevel: cluster.batteryLevel,
+      isCharging: cluster.isCharging,
+      avgSpeedMps:
+        cluster.speedCount > 0 ? cluster.speedSum / cluster.speedCount : null,
+      avgAccuracyMeters:
+        cluster.accuracyCount > 0
+          ? cluster.accuracySum / cluster.accuracyCount
+          : null,
     });
 
     return {

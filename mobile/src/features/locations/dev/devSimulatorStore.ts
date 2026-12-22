@@ -330,11 +330,23 @@ export function getDevDummyHistory(userId: string, dayOffset = 0): HistoryPoint[
   const nowMs = now.getTime();
   const isToday = dayOffset === 0;
 
-  const raw: { minutes: number; east: number; north: number }[] = [];
+  const raw: {
+    minutes: number;
+    east: number;
+    north: number;
+    speedMps: number;
+    accuracyMeters: number;
+  }[] = [];
   const addStay = (fromMin: number, toMin: number, stop: DummyStop, stepMin = 10) => {
     for (let m = fromMin; m <= toMin; m += stepMin) {
       const jitter = m === fromMin || m === toMin ? 0 : ((m / stepMin) % 2 === 0 ? 9 : -9);
-      raw.push({ minutes: m, east: stop.east + jitter, north: stop.north - jitter });
+      raw.push({
+        minutes: m,
+        east: stop.east + jitter,
+        north: stop.north - jitter,
+        speedMps: 0,
+        accuracyMeters: 6 + (m % 5),
+      });
     }
   };
   const addMove = (
@@ -344,12 +356,18 @@ export function getDevDummyHistory(userId: string, dayOffset = 0): HistoryPoint[
     to: DummyStop,
     stepMin = 2,
   ) => {
+    const eastDelta = to.east - from.east;
+    const northDelta = to.north - from.north;
+    const distanceMeters = Math.hypot(eastDelta, northDelta);
+    const speedMps = distanceMeters / Math.max(1, (toMin - fromMin) * 60);
     for (let m = fromMin + stepMin; m < toMin; m += stepMin) {
       const ratio = (m - fromMin) / (toMin - fromMin);
       raw.push({
         minutes: m,
-        east: from.east + (to.east - from.east) * ratio,
-        north: from.north + (to.north - from.north) * ratio,
+        east: from.east + eastDelta * ratio,
+        north: from.north + northDelta * ratio,
+        speedMps,
+        accuracyMeters: 12,
       });
     }
   };
@@ -369,12 +387,18 @@ export function getDevDummyHistory(userId: string, dayOffset = 0): HistoryPoint[
     const ms = dayStart.getTime() + entry.minutes * 60_000;
     if (isToday && ms > nowMs) continue;
     const pos = offsetMetersToCoords(base, entry.east, entry.north);
+    const isCharging = entry.minutes < 8 * 60 + 30 || entry.minutes >= 18 * 60 + 25;
+    const elapsedMin = Math.max(0, entry.minutes - (6 * 60 + 30));
+    const batteryLevel = Math.max(24, Math.round(92 - elapsedMin / 22));
     points.push({
       id: baseId + points.length,
       userId,
       lat: pos.lat,
       lng: pos.lng,
-      batteryLevel: member?.batteryLevel ?? 80,
+      batteryLevel,
+      speedMps: entry.speedMps,
+      accuracyMeters: entry.accuracyMeters,
+      isCharging,
       recordedAt: new Date(ms).toISOString(),
     });
   }

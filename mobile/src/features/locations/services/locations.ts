@@ -1,6 +1,6 @@
 import { getCurrentUserId, requireUserId, supabase, throwIfError } from "@/lib/supabase";
 import { haversineMeters, iconForKind, placeKindFromName } from "@/features/locations/utils/geo";
-import type { HistoryPoint, LiveLocationRow, LocationPoint, MemberPresence, Place, PlaceEvent } from "../types";
+import type { CircleActivityItem, HistoryPoint, LiveLocationRow, LocationPoint, MemberPresence, Place, PlaceEvent } from "../types";
 
 export type { LocationPoint };
 
@@ -18,13 +18,44 @@ type DbPlace = {
   radius_meters: number;
 };
 
+function optionalFiniteNumber(value: unknown): number | null {
+  if (value == null || value === "") return null;
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toBatteryLevel(value: unknown): number | null {
+  const n = optionalFiniteNumber(value);
+  return n != null && n >= 0 && n <= 100 ? Math.round(n) : null;
+}
+
+function toSpeedMps(value: unknown): number | null {
+  const n = optionalFiniteNumber(value);
+  return n != null && n >= 0 && n < 200 ? n : null;
+}
+
+function toAccuracyMeters(value: unknown): number | null {
+  const n = optionalFiniteNumber(value);
+  return n != null && n >= 0 && n < 10000 ? n : null;
+}
+
+function toChargingFlag(value: unknown): boolean | null {
+  if (typeof value === "boolean") return value;
+  if (value === 1 || value === "1" || value === "true") return true;
+  if (value === 0 || value === "0" || value === "false") return false;
+  return null;
+}
+
 function toHistoryPoint(row: any): HistoryPoint {
   return {
     id: Number(row.id),
     userId: row.user_id,
     lat: Number(row.lat),
     lng: Number(row.lng),
-    batteryLevel: row.battery_level ?? null,
+    batteryLevel: toBatteryLevel(row.battery_level),
+    speedMps: toSpeedMps(row.speed_mps),
+    accuracyMeters: toAccuracyMeters(row.accuracy_meters),
+    isCharging: toChargingFlag(row.is_charging),
     recordedAt: row.recorded_at,
   };
 }
@@ -127,10 +158,11 @@ function isMissingRpcError(error: { code?: string; message?: string } | null): b
 /**
  * Fast path for the member history screen (migration 0016).
  *
- * One RPC returns the day's points as compact [lat, lng, epoch_ms] tuples,
- * avoiding PostgREST's 1,000-row pages. Falls back to the paged query when
- * the migration has not been applied yet, so the screen keeps working during
- * rollout.
+ * One RPC returns the day's points as compact tuples
+ * [lat, lng, epoch_ms, battery, speed, accuracy, charging], avoiding
+ * PostgREST's 1,000-row pages. Trailing metric values are optional so an
+ * older RPC (3-tuples) still works until migration 0018 is applied. Falls
+ * back to the paged query when the RPC itself has not been deployed yet.
  */
 export async function getMemberDayHistory(
   userId: string,
@@ -180,7 +212,10 @@ export async function getMemberDayHistory(
       userId,
       lat,
       lng,
-      batteryLevel: null,
+      batteryLevel: toBatteryLevel(tuple[3]),
+      speedMps: toSpeedMps(tuple[4]),
+      accuracyMeters: toAccuracyMeters(tuple[5]),
+      isCharging: toChargingFlag(tuple[6]),
       recordedAt: new Date(ms).toISOString(),
     });
   }
@@ -436,6 +471,67 @@ export async function getPlaceEvents(circleId: string, limit = 50): Promise<Plac
     eventType: row.event_type === "left" ? "left" : "arrived",
     createdAt: String(row.created_at),
   }));
+}
+
+function mapActivityRow(row: any): CircleActivityItem {
+  const kind =
+    row?.event_kind === "sos"
+      ? "sos"
+      : row?.event_kind === "left"
+        ? "left"
+        : "arrived";
+  const lat = optionalFiniteNumber(row?.lat);
+  const lng = optionalFiniteNumber(row?.lng);
+  return {
+    eventKey: String(row?.event_key ?? ""),
+    eventKind: kind,
+    userId: String(row?.user_id ?? ""),
+    actorName:
+      typeof row?.actor_name === "string" && row.actor_name.trim()
+        ? row.actor_name
+        : "Someone",
+    actorAvatarUrl:
+      typeof row?.actor_avatar_url === "string" ? row.actor_avatar_url : null,
+    placeId: typeof row?.place_id === "string" ? row.place_id : null,
+    placeName:
+      typeof row?.place_name === "string" && row.place_name.trim()
+        ? row.place_name
+        : null,
+    occurredAt: String(row?.occurred_at ?? ""),
+    resolvedAt: typeof row?.resolved_at === "string" ? row.resolved_at : null,
+    resolvedByName:
+      typeof row?.resolved_by_name === "string" ? row.resolved_by_name : null,
+    lat: lat != null && lat >= -90 && lat <= 90 ? lat : null,
+    lng: lng != null && lng >= -180 && lng <= 180 ? lng : null,
+    sourceEventId: String(row?.source_event_id ?? ""),
+  };
+}
+
+export type CircleActivityOptions = {
+  circleId: string;
+  /** When provided, returns only activity tied to that saved place. */
+  placeId?: string | null;
+  limit?: number;
+  beforeCreatedAt?: string | null;
+  beforeKey?: string | null;
+};
+
+/**
+ * Unified, newest-first activity feed for a circle or one saved place
+ * (migration 0021): place arrivals/departures and SOS alerts.
+ */
+export async function getCircleActivity(
+  options: CircleActivityOptions,
+): Promise<CircleActivityItem[]> {
+  const { data, error } = await supabase.rpc("get_circle_activity", {
+    p_circle_id: options.circleId,
+    p_place_id: options.placeId ?? null,
+    p_limit: options.limit ?? 50,
+    p_before_created_at: options.beforeCreatedAt ?? null,
+    p_before_key: options.beforeKey ?? null,
+  });
+  throwIfError(error);
+  return (Array.isArray(data) ? data : []).map(mapActivityRow);
 }
 
 export async function getUserPresence(userId: string, hours = 48): Promise<MemberPresence> {

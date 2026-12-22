@@ -18,6 +18,10 @@ import { useLocationStore } from "../store/locationStore";
 import { buildDayStory, type HistoryItem, type HistoryStopItem } from "../history/dayStory";
 import { buildHistoryPins } from "../history/historyPins";
 import {
+  findPinForStop,
+  findStopForPin,
+} from "../history/historyPinSelection";
+import {
   clampDayOffset,
   getLocalDayRange,
 } from "../history/historyDate";
@@ -29,11 +33,20 @@ import {
 import { useMemberDayHistory } from "../history/useMemberDayHistory";
 import { usePinPlace } from "../history/usePinPlace";
 import { useStopLabels } from "../history/useStopLabels";
+import {
+  filterHistoryByTimeRange,
+  formatTimeFilterLabel,
+  normalizeTimeFilter,
+  suggestTimeFilter,
+  type HistoryTimeFilter,
+} from "../history/historyTimeFilter";
 import { HISTORY_COLORS } from "../history/theme";
 import { HistoryMap } from "../history/components/HistoryMap";
 import { HistoryDaySheet } from "../history/components/HistoryDaySheet";
 import { HistoryDatePicker } from "../history/components/HistoryDatePicker";
+import { HistoryMemberDropdown } from "../history/components/HistoryMemberDropdown";
 import { HistoryPinCard } from "../history/components/HistoryPinCard";
+import { HistoryTimeFilterSheet } from "../history/components/HistoryTimeFilterSheet";
 
 const EMPTY_STOPS: HistoryStopItem[] = [];
 
@@ -55,26 +68,30 @@ export default function MemberHistoryScreen() {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const params = useLocalSearchParams<{ userId?: string | string[] }>();
-  const userId = Array.isArray(params.userId) ? params.userId[0] : params.userId;
+  const routeUserId = Array.isArray(params.userId) ? params.userId[0] : params.userId;
 
-  const member = useLocationStore((state) =>
-    userId ? state.members[userId] : undefined,
-  );
+  const [selectedUserId, setSelectedUserId] = useState<string | undefined>(routeUserId);
+  const membersMap = useLocationStore((state) => state.members);
+  const member = selectedUserId ? membersMap[selectedUserId] : undefined;
   const displayName = member?.displayName?.trim() || null;
+  const memberOptions = useMemo(() => Object.values(membersMap), [membersMap]);
+  const canSwitchMember = memberOptions.length > 1;
 
   const [dayOffset, setDayOffset] = useState(0);
   const [snap, setSnap] = useState<HistorySheetSnap>("peek");
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [datePickerOpen, setDatePickerOpen] = useState(false);
-  const [fitRequest, setFitRequest] = useState(0);
+  const [memberMenuOpen, setMemberMenuOpen] = useState(false);
+  const [timeFilter, setTimeFilter] = useState<HistoryTimeFilter | null>(null);
+  const [timeFilterOpen, setTimeFilterOpen] = useState(false);
   const [localFallback, setLocalFallback] = useState<[number, number] | null>(null);
   const [sheetHeights, setSheetHeights] = useState<HistorySheetHeights>(() =>
     approximateSheetHeights(windowHeight, insets),
   );
 
   const { history, places, loading, refreshing, error, reload } = useMemberDayHistory(
-    userId,
+    selectedUserId,
     dayOffset,
   );
 
@@ -94,13 +111,25 @@ export default function MemberHistoryScreen() {
     };
   }, []);
 
+  const dayStartMs = useMemo(
+    () => getLocalDayRange(dayOffset).start.getTime(),
+    [dayOffset],
+  );
+  const filteredHistory = useMemo(
+    () => filterHistoryByTimeRange(history, dayStartMs, timeFilter),
+    [history, dayStartMs, timeFilter],
+  );
+  const suggestedTimeFilter = useMemo(
+    () => suggestTimeFilter(history, dayStartMs),
+    [history, dayStartMs],
+  );
   const story = useMemo(
-    () => (loading ? null : buildDayStory(history, places)),
-    [loading, history, places],
+    () => (loading ? null : buildDayStory(filteredHistory, places)),
+    [loading, filteredHistory, places],
   );
   const pinData = useMemo(
-    () => (loading ? null : buildHistoryPins(history)),
-    [loading, history],
+    () => (loading ? null : buildHistoryPins(filteredHistory)),
+    [loading, filteredHistory],
   );
 
   const stops = story?.stops ?? EMPTY_STOPS;
@@ -114,12 +143,28 @@ export default function MemberHistoryScreen() {
     () => pinData?.pins.find((pin) => pin.id === selectedPinId) ?? null,
     [pinData, selectedPinId],
   );
-  const pinPlace = usePinPlace(selectedPin, places);
+  // A selected timeline stop highlights (and opens the card for) the pin that
+  // covers the same stay; a selected map pin highlights its stop row.
+  const linkedPin = useMemo(
+    () =>
+      selectedItem?.kind === "stop"
+        ? findPinForStop(pinData, selectedItem)
+        : null,
+    [pinData, selectedItem],
+  );
+  const linkedStopId = useMemo(() => {
+    if (!selectedPin) return null;
+    return findStopForPin(story, selectedPin)?.id ?? null;
+  }, [story, selectedPin]);
+  const activePin = selectedPin ?? linkedPin;
+  const activePinId = activePin?.id ?? null;
+  const highlightedItemId = selectedItemId ?? linkedStopId;
+  const pinPlace = usePinPlace(activePin, places);
 
   const dayKey = useMemo(() => {
     const start = getLocalDayRange(dayOffset).start;
-    return `${userId ?? "anon"}:${start.getTime()}`;
-  }, [userId, dayOffset]);
+    return `${selectedUserId ?? "anon"}:${start.getTime()}`;
+  }, [selectedUserId, dayOffset]);
 
   const fallbackCenter = useMemo<[number, number] | null>(() => {
     const memberCenter = validCenter(member?.lng, member?.lat);
@@ -134,11 +179,30 @@ export default function MemberHistoryScreen() {
   const handleChangeDay = useCallback((next: number) => {
     const clamped = clampDayOffset(next);
     setDatePickerOpen(false);
+    setTimeFilter(null);
+    setTimeFilterOpen(false);
     setSelectedItemId(null);
     setSelectedPinId(null);
     setSnap("peek");
     setDayOffset((previous) => (previous === clamped ? previous : clamped));
   }, []);
+
+  const handleSelectMember = useCallback(
+    (nextUserId: string) => {
+      setMemberMenuOpen(false);
+      if (!nextUserId || nextUserId === selectedUserId) return;
+      setSelectedUserId(nextUserId);
+      router.setParams({ userId: nextUserId });
+      setTimeFilter(null);
+      setTimeFilterOpen(false);
+      setSelectedItemId(null);
+      setSelectedPinId(null);
+      setSnap("peek");
+    },
+    [router, selectedUserId],
+  );
+  const openMemberMenu = useCallback(() => setMemberMenuOpen(true), []);
+  const closeMemberMenu = useCallback(() => setMemberMenuOpen(false), []);
 
   const handleSelectItem = useCallback((item: HistoryItem) => {
     setSelectedPinId(null);
@@ -157,20 +221,38 @@ export default function MemberHistoryScreen() {
     setSnap("peek");
   }, []);
 
-  const handleWholeDay = useCallback(() => {
+  const openTimeFilter = useCallback(() => setTimeFilterOpen(true), []);
+  const closeTimeFilter = useCallback(() => setTimeFilterOpen(false), []);
+  const handleTimeFilterApply = useCallback(
+    (nextFilter: HistoryTimeFilter | null) => {
+      setTimeFilterOpen(false);
+      setTimeFilter(normalizeTimeFilter(nextFilter));
+      setSelectedItemId(null);
+      setSelectedPinId(null);
+    },
+    [],
+  );
+  const handleClearTimeFilter = useCallback(() => {
+    setTimeFilter(null);
+    setTimeFilterOpen(false);
     setSelectedItemId(null);
     setSelectedPinId(null);
-    setSnap("peek");
-    setFitRequest((request) => request + 1);
   }, []);
 
-  const handleClosePin = useCallback(() => setSelectedPinId(null), []);
+  const handleClosePin = useCallback(() => {
+    setSelectedPinId(null);
+    setSelectedItemId(null);
+  }, []);
   const openDatePicker = useCallback(() => setDatePickerOpen(true), []);
   const closeDatePicker = useCallback(() => setDatePickerOpen(false), []);
 
   const hasMapPins = !loading && !!pinData && pinData.pinCount > 0;
-  const showPinCard = !!selectedPin && snap !== "full";
-  const showWholeDayButton = hasMapPins && snap !== "full" && !showPinCard;
+  const showPinCard = !!activePin && snap !== "full";
+  const showTimeFilterButton =
+    snap !== "full" && !showPinCard && (hasMapPins || timeFilter != null);
+  const timeFilterLabel = timeFilter
+    ? formatTimeFilterLabel(timeFilter)
+    : "Whole day";
   const sheetBottom = sheetHeights[snap];
 
   return (
@@ -179,13 +261,12 @@ export default function MemberHistoryScreen() {
 
       <HistoryMap
         pinData={pinData}
-        selectedPinId={selectedPinId}
+        activePinId={activePinId}
         selectedItem={selectedItem}
         visibleSheetHeight={sheetBottom}
         halfSheetHeight={sheetHeights.half}
         dayKey={dayKey}
         fallbackCenter={fallbackCenter}
-        fitRequest={fitRequest}
         onSelectPin={handleSelectPin}
         onPressBackground={handleMapBackground}
       />
@@ -215,7 +296,19 @@ export default function MemberHistoryScreen() {
           <Ionicons name="chevron-back" size={22} color={HISTORY_COLORS.ink} />
         </Pressable>
 
-        <View style={styles.identity}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            displayName ? `Change member, currently ${displayName}` : "Change member"
+          }
+          accessibilityState={{ expanded: memberMenuOpen, disabled: !canSwitchMember }}
+          disabled={!canSwitchMember}
+          onPress={openMemberMenu}
+          style={({ pressed }) => [
+            styles.identity,
+            pressed && canSwitchMember && styles.identityPressed,
+          ]}
+        >
           {displayName ? (
             <ProfileAvatar
               uri={member?.avatarUrl ?? null}
@@ -228,14 +321,24 @@ export default function MemberHistoryScreen() {
             </View>
           )}
           <View style={styles.identityText}>
-            <Text style={styles.identityTitle} numberOfLines={1}>
-              {displayName ?? "Location history"}
-            </Text>
+            <View style={styles.identityTitleRow}>
+              <Text style={styles.identityTitle} numberOfLines={1}>
+                {displayName ?? "Location history"}
+              </Text>
+              {canSwitchMember ? (
+                <Ionicons
+                  name="chevron-down"
+                  size={16}
+                  color={HISTORY_COLORS.muted}
+                  style={styles.identityChevron}
+                />
+              ) : null}
+            </View>
             <Text style={styles.identitySubtitle} numberOfLines={1}>
               {displayName ? "Location history" : "Last 30 days"}
             </Text>
           </View>
-        </View>
+        </Pressable>
 
         <Pressable
           accessibilityRole="button"
@@ -248,29 +351,45 @@ export default function MemberHistoryScreen() {
         </Pressable>
       </View>
 
-      {showPinCard && selectedPin ? (
+      {showPinCard && activePin ? (
         <View
           pointerEvents="box-none"
           style={[styles.pinCardWrap, { bottom: sheetBottom + 12 }]}
         >
-          <HistoryPinCard pin={selectedPin} place={pinPlace} onClose={handleClosePin} />
+          <HistoryPinCard pin={activePin} place={pinPlace} onClose={handleClosePin} />
         </View>
       ) : null}
 
-      {showWholeDayButton ? (
+      {showTimeFilterButton ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Show the whole day on the map"
+          accessibilityLabel={
+            timeFilter
+              ? `Time filter ${timeFilterLabel}. Change time filter`
+              : "Whole day. Filter history by time"
+          }
           hitSlop={4}
-          onPress={handleWholeDay}
+          onPress={openTimeFilter}
           style={({ pressed }) => [
-            styles.wholeDayButton,
+            styles.timeFilterButton,
+            timeFilter != null && styles.timeFilterButtonActive,
             { bottom: sheetBottom + 14 },
             pressed && styles.pressed,
           ]}
         >
-          <Ionicons name="map-outline" size={15} color={HISTORY_COLORS.ink} />
-          <Text style={styles.wholeDayLabel}>Whole day</Text>
+          <Ionicons
+            name={timeFilter ? "funnel" : "time-outline"}
+            size={15}
+            color={timeFilter ? "#FFFFFF" : HISTORY_COLORS.ink}
+          />
+          <Text
+            style={[
+              styles.timeFilterLabel,
+              timeFilter != null && styles.timeFilterLabelActive,
+            ]}
+          >
+            {timeFilterLabel}
+          </Text>
         </Pressable>
       ) : null}
 
@@ -279,11 +398,14 @@ export default function MemberHistoryScreen() {
         onSnapChange={setSnap}
         dayOffset={dayOffset}
         onChangeDay={handleChangeDay}
+        timeFilter={timeFilter}
         onOpenDatePicker={openDatePicker}
+        onOpenTimeFilter={openTimeFilter}
+        onClearTimeFilter={handleClearTimeFilter}
         story={story}
         pinData={pinData}
         labels={labels}
-        selectedId={selectedItemId}
+        selectedId={highlightedItemId}
         onSelectItem={handleSelectItem}
         loading={loading}
         refreshing={refreshing}
@@ -297,6 +419,23 @@ export default function MemberHistoryScreen() {
         dayOffset={dayOffset}
         onSelect={handleChangeDay}
         onClose={closeDatePicker}
+      />
+
+      <HistoryMemberDropdown
+        visible={memberMenuOpen}
+        members={memberOptions}
+        selectedUserId={selectedUserId ?? null}
+        onSelect={handleSelectMember}
+        onClose={closeMemberMenu}
+      />
+
+      <HistoryTimeFilterSheet
+        visible={timeFilterOpen}
+        dayOffset={dayOffset}
+        filter={timeFilter}
+        initialRange={suggestedTimeFilter}
+        onApply={handleTimeFilterApply}
+        onClose={closeTimeFilter}
       />
     </View>
   );
@@ -344,6 +483,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     marginHorizontal: 10,
+    paddingVertical: 3,
+    paddingRight: 6,
+    borderRadius: 18,
+  },
+  identityPressed: {
+    backgroundColor: "rgba(255, 255, 255, 0.65)",
   },
   identityIcon: {
     width: 34,
@@ -357,7 +502,15 @@ const styles = StyleSheet.create({
     flex: 1,
     marginLeft: 9,
   },
+  identityTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  identityChevron: {
+    marginLeft: 4,
+  },
   identityTitle: {
+    flexShrink: 1,
     fontSize: 17,
     lineHeight: 21,
     fontWeight: "700",
@@ -371,7 +524,7 @@ const styles = StyleSheet.create({
     color: HISTORY_COLORS.muted,
     marginTop: 1,
   },
-  wholeDayButton: {
+  timeFilterButton: {
     position: "absolute",
     right: 14,
     zIndex: 18,
@@ -388,16 +541,22 @@ const styles = StyleSheet.create({
     shadowRadius: 9,
     elevation: 5,
   },
+  timeFilterButtonActive: {
+    backgroundColor: HISTORY_COLORS.accent,
+  },
   pinCardWrap: {
     position: "absolute",
     left: 12,
     right: 12,
     zIndex: 19,
   },
-  wholeDayLabel: {
+  timeFilterLabel: {
     fontSize: 13,
     lineHeight: 17,
     fontWeight: "700",
     color: HISTORY_COLORS.ink,
+  },
+  timeFilterLabelActive: {
+    color: "#FFFFFF",
   },
 });

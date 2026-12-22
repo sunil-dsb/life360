@@ -198,6 +198,47 @@ test("sparse days keep every single-fix pin", () => {
   assert.equal(data.totalPoints, 3);
 });
 
+test("pin metrics aggregate latest battery/charging and mean speed/accuracy", () => {
+  const data = buildHistoryPins([
+    {
+      ...point(9, 0),
+      batteryLevel: 80,
+      speedMps: 0,
+      accuracyMeters: 6,
+      isCharging: false,
+    },
+    {
+      ...point(9, 5),
+      batteryLevel: 79,
+      speedMps: 0.2,
+      accuracyMeters: null,
+      isCharging: true,
+    },
+    {
+      ...point(9, 10),
+      batteryLevel: null,
+      speedMps: null,
+      accuracyMeters: 10,
+      isCharging: undefined,
+    },
+  ]);
+  assert.equal(data.pinCount, 1);
+  const pin = data.pins[0];
+  assert.equal(pin.batteryLevel, 79);
+  assert.equal(pin.isCharging, true);
+  assert.ok(Math.abs(pin.avgSpeedMps - 0.1) < 1e-9);
+  assert.equal(pin.avgAccuracyMeters, 8);
+});
+
+test("legacy points without speed, accuracy or charging keep those metrics null", () => {
+  const data = buildHistoryPins([point(9, 0), point(9, 5)]);
+  const pin = data.pins[0];
+  assert.equal(pin.batteryLevel, 80);
+  assert.equal(pin.isCharging, null);
+  assert.equal(pin.avgSpeedMps, null);
+  assert.equal(pin.avgAccuracyMeters, null);
+});
+
 test("invalid points are ignored and empty days produce no pins", () => {
   const data = buildHistoryPins([
     { ...point(10, 0), lat: Number.NaN },

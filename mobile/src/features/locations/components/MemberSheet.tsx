@@ -5,6 +5,7 @@ import React from "react";
 import { GLASS_INK, GLASS_PURPLE } from "@/shared/theme/glass";
 import { formatDuration, sinceLabel } from "@/features/locations/utils/geo";
 import { isSharingPaused } from "@/features/locations/utils/sharing";
+import { describeTrackingStatus } from "@/features/locations/utils/trackingStatus";
 import { hasValidCoordinates } from "@/features/locations/utils/directions";
 import type { MemberPresence, MemberLocation } from "@/features/locations/types";
 
@@ -276,32 +277,21 @@ function buildSummary({
   if (paused) {
     return {
       headline: "Sharing paused",
-      locationTitle: trimmedPlace ?? trimmedAddress ?? "Last shared location",
-      locationSubtitle: lastSeen
-        ? `Last seen ${lastSeen}`
-        : "Location sharing is off",
+      locationTitle: "Location sharing is off on their device.",
+      locationSubtitle: lastSeen ? `Last seen ${lastSeen}` : null,
     };
   }
 
-  if (paused) {
+  const trackingCopy = describeTrackingStatus(trackingStatus, trackingReason);
+  if (trackingCopy) {
     return {
-      headline: "Sharing paused",
-      locationTitle: trimmedPlace ?? trimmedAddress ?? "Last shared location",
-      locationSubtitle: lastSeen
-        ? `Last seen ${lastSeen}`
-        : "Location sharing is off",
+      headline: trackingCopy.title,
+      locationTitle: trackingCopy.detail,
+      locationSubtitle: lastSeen ? `Last seen ${lastSeen}` : null,
     };
   }
 
-  if (trackingStatus === "stopped_updating") {
-    headline =
-      trackingReason === "sharing_paused"
-        ? "Sharing paused"
-        : trackingReason === "permission_denied"
-          ? "Location permission off"
-          : "Location stopped updating";
-    if (since) locationSubtitle = `Last seen ${since}`;
-  } else if (status === "at_place" || trimmedPlace) {
+  if (status === "at_place" || trimmedPlace) {
     if (duration >= 1) {
       headline = `Here for ${formatDuration(duration)}`;
       if (trimmedPlace && trimmedAddress && trimmedAddress !== trimmedPlace) {
@@ -327,7 +317,9 @@ function buildSummary({
   } else if (status === "moving") {
     headline = since ? `On the move since ${since}` : "On the move";
   } else if (status === "offline") {
-    headline = since ? `Last seen ${since}` : "Offline";
+    headline = "Offline or app closed";
+    locationTitle = "Their device is offline or the SafeCordon app is closed.";
+    locationSubtitle = lastSeen ? `Last seen ${lastSeen}` : null;
   } else {
     headline = since ? `Last seen ${since}` : "Location unavailable";
   }

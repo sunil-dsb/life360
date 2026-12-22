@@ -24,6 +24,10 @@ export interface PendingMapFocus {
   userId?: string | null;
   lat?: number | null;
   lng?: number | null;
+  /** Event that triggered the focus, used to acknowledge incoming SOS alerts. */
+  eventId?: string | null;
+  /** Notification kind, e.g. "sos" or "sos_cancel". */
+  kind?: string | null;
 }
 
 export interface NotificationDayGroup {

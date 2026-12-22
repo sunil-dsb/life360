@@ -6,6 +6,7 @@
  */
 import { formatDuration, sinceLabel, placeKindFromName } from "./geo";
 import { isSharingPaused } from "./sharing";
+import { describeTrackingStatus } from "./trackingStatus";
 import type { MemberLocation, MemberPresence } from "../types";
 
 export interface CalloutContent {
@@ -30,33 +31,26 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
   const place = presence?.place;
   const duration = presence?.durationMinutes ?? 0;
   const since = presence?.since ?? member.lastSeenAt;
+  const lastSeen = presence?.lastSeenAt ?? member.lastSeenAt;
   const status = presence?.status ?? member.status;
   const trackingStatus = presence?.trackingStatus ?? member.trackingStatus;
   const trackingReason = presence?.trackingReason ?? member.trackingReason;
 
-  if (trackingStatus === "stopped_updating") {
+  const trackingCopy = describeTrackingStatus(trackingStatus, trackingReason);
+  if (trackingCopy) {
+    const isPaused = trackingReason === "sharing_paused";
     return {
-      iconBg: "#9CA3AF",
-      iconName: "pause-circle-outline",
-      label:
-        trackingReason === "sharing_paused"
-          ? "Sharing paused"
-          : trackingReason === "permission_denied"
-            ? "Permission off"
-            : "Stopped updating",
-      value: since ? `Last seen ${sinceLabel(since)}` : "No recent location",
-      sub: batterySub(member),
-      live: false,
-    };
-  }
-
-  if (trackingStatus === "offline") {
-    return {
-      iconBg: "#9CA3AF",
-      iconName: "wifi-outline",
-      label: "Offline",
-      value: since ? `Last seen ${sinceLabel(since)}` : "Last seen",
-      sub: batterySub(member),
+      iconBg: isPaused ? "#7C3AED" : "#9CA3AF",
+      iconName: isPaused
+        ? "pause-circle-outline"
+        : trackingCopy.title.startsWith("Offline")
+          ? "wifi-outline"
+          : trackingCopy.stopped
+            ? "alert-circle-outline"
+            : "time-outline",
+      label: trackingCopy.title,
+      value: lastSeen ? `Last seen ${sinceLabel(lastSeen)}` : "No recent location",
+      sub: trackingCopy.detail,
       live: false,
     };
   }
@@ -68,7 +62,7 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
       iconName: "pause-circle",
       label: "Sharing paused",
       value: time ? `Last seen ${time}` : "Location hidden",
-      sub: batterySub(member),
+      sub: "Location sharing is turned off on their device.",
       live: false,
     };
   }
@@ -111,9 +105,9 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
     return {
       iconBg: "#9CA3AF",
       iconName: "wifi-outline",
-      label: "Offline",
+      label: "Offline or app closed",
       value: since ? `Last seen ${sinceLabel(since)}` : "Last seen",
-      sub: batterySub(member),
+      sub: "Their device is offline or the SafeCordon app is closed.",
       live: false,
     };
   }

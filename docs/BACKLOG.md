@@ -83,8 +83,8 @@ Run in Dashboard → SQL Editor, in order, then verify with the queries in each 
 4. `supabase/migrations/0004_circle_invites.sql`, then `supabase functions deploy invite --no-verify-jwt`
 5. `supabase/migrations/0005_circle_settings.sql`
 6. `supabase/migrations/0006_profile_devices_settings.sql`
-7. `supabase/migrations/0007_location_ingest.sql` — atomic, idempotent location batch RPC
-8. `supabase/migrations/0008_device_health_and_status.sql` — background health + member tracking status RPC
-9. `supabase/migrations/0009_realtime_private_channels.sql` — private circle channels + server-side SOS RPC. Also disable **Allow public access** in Supabase Dashboard → Realtime → Settings so private channels are enforced.
-10. `supabase/migrations/0010_push_tokens.sql` — device token registration/sync RPCs
-11. `supabase/migrations/0011_fcm_push_delivery.sql` — FCM-only push delivery (place events + persisted SOS), then follow `docs/FCM_PUSH_SETUP.md` to deploy `send-push` and configure secrets/triggers
+7. `supabase/migrations/0007_location_ingest.sql` , atomic, idempotent location batch RPC
+8. `supabase/migrations/0008_device_health_and_status.sql` , background health + member tracking status RPC
+9. `supabase/migrations/0009_realtime_private_channels.sql` , private circle channels + server-side SOS RPC. Also disable **Allow public access** in Supabase Dashboard → Realtime → Settings so private channels are enforced.
+10. `supabase/migrations/0010_push_tokens.sql` , device token registration/sync RPCs
+11. `supabase/migrations/0011_fcm_push_delivery.sql` , FCM-only push delivery (place events + persisted SOS), then follow `docs/FCM_PUSH_SETUP.md` to deploy `send-push` and configure secrets/triggers

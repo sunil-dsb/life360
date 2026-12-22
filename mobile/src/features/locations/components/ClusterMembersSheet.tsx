@@ -7,6 +7,7 @@ import { SheetHeader } from "@/shared/components/SheetHeader";
 import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { GLASS_INK, GLASS_INK_MUTED, GLASS_PURPLE } from "@/shared/theme/glass";
 import { sinceLabel, statusLabel } from "@/features/locations/utils/geo";
+import { describeTrackingStatus } from "@/features/locations/utils/trackingStatus";
 import type { MemberLocation } from "@/features/locations/types";
 
 type ClusterMembersSheetProps = {
@@ -38,9 +39,16 @@ export function ClusterMembersSheet({ onClose, members, onSelect }: ClusterMembe
           {members.map((m) => {
             const paused = m.sharingPaused === true;
             const status = m.status ?? "idle";
+            const trackingCopy = describeTrackingStatus(
+              m.trackingStatus,
+              m.trackingReason
+            );
             const metaParts: string[] = [];
             if (paused) {
               metaParts.push("Sharing paused");
+              if (m.lastSeenAt) metaParts.push(`Last seen ${sinceLabel(m.lastSeenAt)}`);
+            } else if (trackingCopy) {
+              metaParts.push(trackingCopy.title);
               if (m.lastSeenAt) metaParts.push(`Last seen ${sinceLabel(m.lastSeenAt)}`);
             } else {
               metaParts.push(statusLabel(status));

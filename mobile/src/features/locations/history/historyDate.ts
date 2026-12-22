@@ -49,13 +49,6 @@ export function getDayOffsetFromDate(
   return diffDays;
 }
 
-/** Monday-based week start for a date. */
-export function getWeekStart(date: Date): Date {
-  const day = startOfLocalDay(date);
-  const mondayOffset = (day.getDay() + 6) % 7;
-  return addLocalDays(day, -mondayOffset);
-}
-
 export function formatClock(ms: number): string {
   return new Date(ms).toLocaleTimeString([], {
     hour: "numeric",
@@ -112,65 +105,51 @@ export function fullDateLabel(date: Date): string {
   });
 }
 
-export type WeekDayCell = {
+export function canGoToOlderDay(dayOffset: number): boolean {
+  return clampDayOffset(dayOffset) < MAX_HISTORY_DAY_OFFSET;
+}
+
+export function canGoToNewerDay(dayOffset: number): boolean {
+  return clampDayOffset(dayOffset) > 0;
+}
+
+/** Offset for moving the selection one day older (+1) or newer (-1). */
+export function stepDayOffset(
+  dayOffset: number,
+  direction: "older" | "newer",
+): number {
+  const delta = direction === "older" ? 1 : -1;
+  return clampDayOffset(dayOffset + delta);
+}
+
+export type HistoryDayCell = {
   date: Date;
-  dayOffset: number | null;
+  dayOffset: number;
   dayNumber: number;
   weekday: string;
   isToday: boolean;
   isSelected: boolean;
-  disabled: boolean;
 };
 
-/** Seven cells for the Monday-based week containing `selectedDate`. */
-export function getWeekDays(
-  selectedDate: Date,
+/** Selectable days oldest -> today for the horizontal date strip. */
+export function getHistoryDayCells(
+  selectedDayOffset: number,
   now: Date = new Date(),
-): WeekDayCell[] {
-  const todayOffset = 0;
-  const selectedStart = startOfLocalDay(selectedDate).getTime();
-  const weekStart = getWeekStart(selectedDate);
-  const cells: WeekDayCell[] = [];
-  for (let i = 0; i < 7; i += 1) {
-    const date = addLocalDays(weekStart, i);
-    const dayOffset = getDayOffsetFromDate(date, now);
+): HistoryDayCell[] {
+  const selected = clampDayOffset(selectedDayOffset);
+  const cells: HistoryDayCell[] = [];
+  for (let offset = MAX_HISTORY_DAY_OFFSET; offset >= 0; offset -= 1) {
+    const date = getDayDate(offset, now);
     cells.push({
       date,
-      dayOffset,
+      dayOffset: offset,
       dayNumber: date.getDate(),
       weekday: shortWeekday(date),
-      isToday: dayOffset === todayOffset,
-      isSelected: date.getTime() === selectedStart,
-      disabled: dayOffset == null,
+      isToday: offset === 0,
+      isSelected: offset === selected,
     });
   }
   return cells;
-}
-
-export function canGoToOlderWeek(
-  selectedDate: Date,
-  now: Date = new Date(),
-): boolean {
-  const weekStart = getWeekStart(selectedDate);
-  const earliest = getDayDate(MAX_HISTORY_DAY_OFFSET, now);
-  return weekStart.getTime() > getWeekStart(earliest).getTime();
-}
-
-export function canGoToNewerWeek(
-  selectedDate: Date,
-  now: Date = new Date(),
-): boolean {
-  const weekStart = getWeekStart(selectedDate);
-  return weekStart.getTime() < getWeekStart(now).getTime();
-}
-
-/** Offset for moving the selection one week older (-1) or newer (+1). */
-export function shiftDayOffsetByWeek(
-  dayOffset: number,
-  direction: "older" | "newer",
-): number {
-  const delta = direction === "older" ? 7 : -7;
-  return clampDayOffset(dayOffset + delta);
 }
 
 export type MonthCell = {

@@ -8,6 +8,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { MAP_STYLE_STREETS } from "@/lib/mapStyles";
+import { useReduceMotionEnabled } from "@/shared/hooks/useReduceMotionEnabled";
 import { haversineMeters } from "../../utils/geo";
 import type {
   HistoryItem,
@@ -15,10 +16,12 @@ import type {
 } from "../dayStory";
 import type { HistoryPinData } from "../historyPins";
 import { HistoryPinsLayer } from "./HistoryPinsLayer";
+import { SelectedPinMarker } from "./SelectedPinMarker";
 
 type HistoryMapProps = {
   pinData: HistoryPinData | null;
-  selectedPinId: string | null;
+  /** Pin to draw at 2x (selected by map tap or linked from the timeline). */
+  activePinId: string | null;
   selectedItem: HistoryItem | null;
   /** Actual visible sheet height for the current snap, in dp. */
   visibleSheetHeight: number;
@@ -26,8 +29,6 @@ type HistoryMapProps = {
   halfSheetHeight: number;
   dayKey: string;
   fallbackCenter: [number, number] | null;
-  /** Increment to ask the map to fit the whole day again. */
-  fitRequest: number;
   onSelectPin: (pinId: string) => void;
   onPressBackground: () => void;
 };
@@ -76,17 +77,17 @@ function itemBounds(item: HistoryItem): LngLatBounds | null {
  */
 export function HistoryMap({
   pinData,
-  selectedPinId,
+  activePinId,
   selectedItem,
   visibleSheetHeight,
   halfSheetHeight,
   dayKey,
   fallbackCenter,
-  fitRequest,
   onSelectPin,
   onPressBackground,
 }: HistoryMapProps) {
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReduceMotionEnabled();
   const cameraRef = useRef<CameraRef | null>(null);
   const [mapReady, setMapReady] = useState(false);
 
@@ -97,16 +98,15 @@ export function HistoryMap({
 
   const lastFitKey = useRef<string | null>(null);
   const lastFocusedKey = useRef<string | null>(null);
-  const lastFitRequest = useRef(fitRequest);
+  const hadFocusedItemRef = useRef(false);
 
-  const selectedPinFeature = useMemo(() => {
-    if (!pinData || !selectedPinId) return null;
-    return (
-      pinData.collection.features.find(
-        (feature) => feature.properties.id === selectedPinId,
-      ) ?? null
-    );
-  }, [pinData, selectedPinId]);
+  const activePin = useMemo(
+    () =>
+      activePinId
+        ? pinData?.pins.find((pin) => pin.id === activePinId) ?? null
+        : null,
+    [pinData, activePinId],
+  );
 
   const fitWholeDay = useCallback(
     (animated: boolean) => {
@@ -148,6 +148,7 @@ export function HistoryMap({
     if (lastFitKey.current === key) return;
     lastFitKey.current = key;
     lastFocusedKey.current = null;
+    hadFocusedItemRef.current = false;
     if (pinData.bounds) {
       fitWholeDay(true);
       return;
@@ -166,14 +167,19 @@ export function HistoryMap({
     }
   }, [mapReady, pinData, dayKey, fallbackCenter, fitWholeDay, insets.top]);
 
-  // Focus the timeline item selected in the sheet. Camera movement only —
+  // Focus the timeline item selected in the sheet. Camera movement only ,
   // no connecting line is drawn for trips or gaps.
   useEffect(() => {
     if (!mapReady) return;
     if (!selectedItem) {
       lastFocusedKey.current = null;
+      if (hadFocusedItemRef.current) {
+        hadFocusedItemRef.current = false;
+        if (pinData?.bounds) fitWholeDay(true);
+      }
       return;
     }
+    hadFocusedItemRef.current = true;
     const key = `${dayKey}:${selectedItem.id}`;
     if (lastFocusedKey.current === key) return;
     lastFocusedKey.current = key;
@@ -215,14 +221,7 @@ export function HistoryMap({
       duration: 560,
       easing: "ease",
     });
-  }, [mapReady, selectedItem, dayKey, insets.top, halfSheetHeight]);
-
-  // "Whole day" button.
-  useEffect(() => {
-    if (fitRequest === lastFitRequest.current) return;
-    lastFitRequest.current = fitRequest;
-    if (pinData?.bounds) fitWholeDay(true);
-  }, [fitRequest, pinData, fitWholeDay]);
+  }, [mapReady, selectedItem, dayKey, insets.top, halfSheetHeight, pinData, fitWholeDay]);
 
   return (
     <Map
@@ -247,10 +246,17 @@ export function HistoryMap({
         <HistoryPinsLayer
           id="member-history-pins"
           data={pinData.collection}
-          selectedPin={selectedPinFeature}
           onPinPress={(pin) => onSelectPin(pin.id)}
         />
       ) : null}
+
+      <SelectedPinMarker
+        pin={activePin}
+        reduceMotion={reduceMotion}
+        onPress={() => {
+          if (activePin) onSelectPin(activePin.id);
+        }}
+      />
     </Map>
   );
 }

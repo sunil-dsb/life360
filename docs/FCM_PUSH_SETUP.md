@@ -179,7 +179,7 @@ limit 10;
   so SOS rings even when the system notification channel would be silent
   (Vibrate/Silent, normal DND and Alarms-only DND). Total silence DND (which
   mutes alarm audio in the OS) is the exception on Android 15+.
-- After changing `send-push`, redeploy the Edge Function in Supabase — the
+- After changing `send-push`, redeploy the Edge Function in Supabase , the
   mobile app creates channels and runs the native alarm, but the server decides
   which `channel_id` each push targets and sends the `sos_cancelled` message.
   On Android 15+ the `send-push` notification channel still matters for older
@@ -190,6 +190,11 @@ limit 10;
   already accepted the event.
 - SOS still broadcasts over private Realtime for immediate foreground banners;
   FCM covers backgrounded, swiped-away, and offline devices.
+- Notification inbox rows (`user_notifications`) are written by database triggers
+  at event creation (migration `0022_notification_inbox_fanout.sql`), not by
+  `send-push` after delivery. Inbox rows therefore exist even when FCM fails or
+  the recipient has no push token. Apply migrations 0021-0023 and redeploy
+  `send-push` (its SOS deep link now carries the sender/location target).
 - On Android 13+, notification permission must be granted for the FCM token to
   be registered. The app syncs the token on launch, foreground resume, token
   rotation, and permission grant.

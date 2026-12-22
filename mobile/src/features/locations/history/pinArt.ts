@@ -40,6 +40,19 @@ export const PIN_IMAGE_KEYS: Record<
   night: { base: "history-pin-night", active: "history-pin-night-active" },
 };
 
+/**
+ * Sprite geometry shared with the map layer and the animated selected-pin
+ * marker. The PNG canvas is 208x272 sprite pixels with the pin tip 32 px
+ * above the bottom edge; icon-size 0.17 renders a resting pin at ~35x46 dp.
+ */
+export const HISTORY_PIN_SPRITE_WIDTH = 208;
+export const HISTORY_PIN_SPRITE_HEIGHT = 272;
+export const HISTORY_PIN_SPRITE_TIP_INSET = 32;
+export const HISTORY_PIN_ICON_SIZE = 0.17;
+export const HISTORY_PIN_BASE_WIDTH = HISTORY_PIN_SPRITE_WIDTH * HISTORY_PIN_ICON_SIZE;
+export const HISTORY_PIN_BASE_HEIGHT = HISTORY_PIN_SPRITE_HEIGHT * HISTORY_PIN_ICON_SIZE;
+export const HISTORY_PIN_TIP_INSET = HISTORY_PIN_SPRITE_TIP_INSET * HISTORY_PIN_ICON_SIZE;
+
 /** Image registry passed to MapLibre's <Images /> component. */
 export const PIN_LAYER_IMAGES: Record<string, { source: ImageSourcePropType }> = {
   [PIN_IMAGE_KEYS.morning.base]: { source: pinMorning },

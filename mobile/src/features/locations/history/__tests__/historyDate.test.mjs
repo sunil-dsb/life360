@@ -28,18 +28,17 @@ const dates = loadTs(path.resolve(__dirname, "..", "historyDate.ts"));
 const {
   MAX_HISTORY_DAY_OFFSET,
   addLocalDays,
-  canGoToNewerWeek,
-  canGoToOlderWeek,
+  canGoToNewerDay,
+  canGoToOlderDay,
   clampDayOffset,
   formatDayHeading,
   getDayDate,
   getDayOffsetFromDate,
+  getHistoryDayCells,
   getLocalDayRange,
   getMonthGrid,
-  getWeekDays,
-  getWeekStart,
-  shiftDayOffsetByWeek,
   startOfLocalDay,
+  stepDayOffset,
 } = dates;
 
 // Monday, 21 December 2026, mid-afternoon local time.
@@ -73,40 +72,35 @@ test("day headings read naturally", () => {
   assert.match(formatDayHeading(2, NOW), /^Saturday, 19 December$/);
 });
 
-test("week strip starts on Monday and disables future days", () => {
-  const cells = getWeekDays(startOfLocalDay(NOW), NOW);
-  assert.equal(cells.length, 7);
-  assert.equal(cells[0].date.getDay(), 1);
-  assert.equal(cells[0].dayNumber, 21);
-  assert.equal(cells[0].isSelected, true);
-  assert.equal(cells[0].isToday, true);
-  assert.equal(cells[0].disabled, false);
-  assert.equal(cells[1].disabled, true);
-  assert.equal(cells[6].date.getDay(), 0);
+test("date strip lists all 30 days oldest to today with the selection marked", () => {
+  const cells = getHistoryDayCells(2, NOW);
+  assert.equal(cells.length, 30);
+  assert.equal(cells[0].dayOffset, MAX_HISTORY_DAY_OFFSET);
+  assert.equal(cells[cells.length - 1].dayOffset, 0);
+  assert.deepEqual(
+    cells.map((cell) => cell.dayOffset),
+    Array.from({ length: 30 }, (_, index) => MAX_HISTORY_DAY_OFFSET - index),
+  );
+  const selected = cells.filter((cell) => cell.isSelected);
+  assert.equal(selected.length, 1);
+  assert.equal(selected[0].dayOffset, 2);
+  assert.equal(selected[0].dayNumber, 19);
+  assert.equal(cells[cells.length - 1].isToday, true);
+  assert.equal(cells[cells.length - 1].weekday, "Mo");
 });
 
-test("week strip shows the previous week and disables days older than 30 days", () => {
-  const cells = getWeekDays(getDayDate(29, NOW), NOW);
-  assert.equal(cells.every((cell) => cell.disabled || cell.dayOffset === 29), true);
-  assert.equal(cells.filter((cell) => !cell.disabled).length, 1);
-  assert.equal(cells.find((cell) => !cell.disabled)?.dayNumber, 22);
-});
-
-test("week navigation cannot leave the retention window", () => {
-  assert.equal(canGoToNewerWeek(startOfLocalDay(NOW), NOW), false);
-  assert.equal(canGoToOlderWeek(startOfLocalDay(NOW), NOW), true);
-  assert.equal(canGoToNewerWeek(getDayDate(7, NOW), NOW), true);
-  assert.equal(canGoToOlderWeek(getDayDate(29, NOW), NOW), false);
-  assert.equal(shiftDayOffsetByWeek(0, "older"), 7);
-  assert.equal(shiftDayOffsetByWeek(7, "newer"), 0);
-  assert.equal(shiftDayOffsetByWeek(25, "older"), 29);
-  assert.equal(shiftDayOffsetByWeek(2, "newer"), 0);
-});
-
-test("week start is Monday", () => {
-  const monday = getWeekStart(NOW);
-  assert.equal(monday.getDay(), 1);
-  assert.equal(monday.getDate(), 21);
+test("day arrows move one calendar day and clamp at the retention edges", () => {
+  // Monday 21 December 2026 -> Sunday 20 December, not the previous Monday.
+  assert.equal(stepDayOffset(0, "older"), 1);
+  assert.equal(getDayDate(stepDayOffset(0, "older"), NOW).getDay(), 0);
+  assert.equal(getDayDate(stepDayOffset(1, "older"), NOW).getDate(), 19);
+  assert.equal(stepDayOffset(2, "newer"), 1);
+  assert.equal(stepDayOffset(0, "newer"), 0);
+  assert.equal(stepDayOffset(MAX_HISTORY_DAY_OFFSET, "older"), MAX_HISTORY_DAY_OFFSET);
+  assert.equal(canGoToOlderDay(0), true);
+  assert.equal(canGoToOlderDay(MAX_HISTORY_DAY_OFFSET), false);
+  assert.equal(canGoToNewerDay(0), false);
+  assert.equal(canGoToNewerDay(1), true);
 });
 
 test("month grid aligns to Monday and marks only in-range days selectable", () => {

@@ -18,6 +18,8 @@ import {
   handlePushTokenRotation,
   syncDevicePushToken,
 } from "@/features/notifications/services/pushTokens";
+import { parseMapFocusUrl } from "@/features/notifications/deepLinks";
+import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
 import {
   flushPendingHealth,
   reportDeviceHealth,
@@ -29,6 +31,13 @@ import { getSharingPaused } from "@/lib/db";
 import "@/features/locations/tasks/backgroundLocation";
 
 import * as SplashScreen from "expo-splash-screen";
+
+function queueMapFocusFromUrl(url: string | null | undefined) {
+  const focus = parseMapFocusUrl(url);
+  if (focus) {
+    useNotificationInboxStore.getState().setPendingMapFocus(focus);
+  }
+}
 
 // Keep the native splash on screen until our JS BootSplash has laid out,
 // so there is never a frame where the window background shows through.
@@ -67,7 +76,7 @@ export default function RootLayout() {
 
   // Bounded fallback so a silent map-style load failure can't keep the boot
   // splash on screen forever: release BootSplash after BOOT_FALLBACK_MS even
-  // if markMapReady() never fires. Do not depend on bootReady here — that
+  // if markMapReady() never fires. Do not depend on bootReady here , that
   // becomes true on the first layout and would cancel this timer immediately.
   const BOOT_FALLBACK_MS = 4000;
   const [bootFallback, setBootFallback] = useState(false);
@@ -144,6 +153,7 @@ export default function RootLayout() {
       if (!url || !url.startsWith("safecordon://")) return;
 
       lastNotificationResponseIdRef.current = request.identifier;
+      queueMapFocusFromUrl(url);
       Linking.openURL(url).catch(() => undefined);
     };
 
@@ -152,6 +162,19 @@ export default function RootLayout() {
     // attached; read it once on mount too. The identifier check de-dupes.
     void Notifications.getLastNotificationResponseAsync()
       .then((response) => openFromResponse(response))
+      .catch(() => undefined);
+    return () => sub.remove();
+  }, []);
+
+  // Native SOS alarm notifications launch the app with an ACTION_VIEW intent
+  // (not through expo-notifications), so capture the map focus from Linking
+  // URLs as well. MapScreen keeps the target queued until auth/map are ready.
+  useEffect(() => {
+    const sub = Linking.addEventListener("url", ({ url }) => {
+      queueMapFocusFromUrl(url);
+    });
+    void Linking.getInitialURL()
+      .then((url) => queueMapFocusFromUrl(url))
       .catch(() => undefined);
     return () => sub.remove();
   }, []);

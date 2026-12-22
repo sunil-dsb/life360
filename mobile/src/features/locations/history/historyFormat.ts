@@ -21,6 +21,24 @@ export function formatDistance(meters: number): string {
   return `${rounded} km`;
 }
 
+/** Speed in km/h, or "Still" for near-zero dwell samples. Null if unknown. */
+export function formatSpeedKmh(mps: number | null | undefined): string | null {
+  if (mps == null || !Number.isFinite(mps) || mps < 0) return null;
+  if (mps < 0.5) return "Still";
+  const kmh = mps * 3.6;
+  const rounded = kmh < 10 ? Math.round(kmh * 10) / 10 : Math.round(kmh);
+  return `${rounded} km/h`;
+}
+
+/** GPS accuracy radius, e.g. "±8 m". Null if unknown. */
+export function formatAccuracyMeters(
+  meters: number | null | undefined,
+): string | null {
+  if (meters == null || !Number.isFinite(meters) || meters < 0) return null;
+  if (meters < 1) return "<1 m";
+  return `±${Math.round(meters)} m`;
+}
+
 export function formatTimeRange(startMs: number, endMs: number): string {
   return `${formatClock(startMs)} – ${formatClock(endMs)}`;
 }

@@ -2,11 +2,21 @@ import { requireOptionalNativeModule } from "expo-modules-core";
 
 type SosAlarmNativeModule = {
   stopAlarm(): void;
+  getAndroidId(): string | null;
   isDndAccessGranted(): boolean;
   openDndAccessSettings(): boolean;
 };
 
 const SosAlarm = requireOptionalNativeModule<SosAlarmNativeModule>("SosAlarm");
+
+export function getAndroidId(): string | null {
+  try {
+    const id = SosAlarm?.getAndroidId();
+    return typeof id === "string" && id.trim().length > 0 ? id.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 export function stopSosAlarm(): void {
   try {

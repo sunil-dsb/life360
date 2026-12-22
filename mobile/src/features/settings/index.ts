@@ -54,5 +54,6 @@ export {
   getMyDevices,
   revokeCurrentDeviceOnSignOut,
   revokeDevice,
+  revokeOtherDevices,
   syncCurrentDevice,
 } from "./services/devices";

@@ -1,4 +1,11 @@
 import * as SQLite from "expo-sqlite";
+import { Platform } from "react-native";
+
+import {
+  formatHardwareDeviceKey,
+  resolveDeviceKeyTransition,
+} from "../features/settings/services/devicePolicy";
+import { getAndroidId } from "../../modules/sos-alarm";
 
 const DB_NAME = "safecordon_v1.db";
 const MAX_OFFLINE_QUEUE = 200;
@@ -609,7 +616,11 @@ function generateUuidV4(): string {
   });
 }
 
-/** Returns a stable per-install device UUID stored in SQLite (`local_identity`). */
+/**
+ * Returns a stable device key: on Android uses `Settings.Secure.ANDROID_ID`
+ * (`android:<id>`) so reinstalls/Clear Data keep the same row; falls back to
+ * a per-install UUID in SQLite (`local_identity`) on other platforms.
+ */
 export async function getOrCreateDeviceKey(): Promise<string> {
   if (cachedDeviceKey) return cachedDeviceKey;
   if (deviceKeyInFlight) return deviceKeyInFlight;
@@ -620,17 +631,32 @@ export async function getOrCreateDeviceKey(): Promise<string> {
       "SELECT value FROM local_identity WHERE key = ?",
       ["deviceKey"]
     );
-    if (existing.length > 0 && existing[0].value) {
-      cachedDeviceKey = existing[0].value;
-      return cachedDeviceKey;
-    }
-    const created = generateUuidV4();
-    await database.runAsync(
-      "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-      ["deviceKey", created]
+    const existingKey =
+      existing.length > 0 && existing[0].value ? existing[0].value : null;
+
+    const hardwareKey = formatHardwareDeviceKey(
+      Platform.OS,
+      Platform.OS === "android" ? getAndroidId() : null
     );
-    cachedDeviceKey = created;
-    return created;
+    const transition = resolveDeviceKeyTransition(existingKey, hardwareKey);
+
+    if (transition.legacyKeyToRetire) {
+      await database.runAsync(
+        "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+        ["legacyDeviceKey", transition.legacyKeyToRetire]
+      );
+    }
+
+    const finalKey = transition.nextKey ?? generateUuidV4();
+    if (transition.needsPersist) {
+      await database.runAsync(
+        "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+        ["deviceKey", finalKey]
+      );
+    }
+
+    cachedDeviceKey = finalKey;
+    return finalKey;
   })().finally(() => {
     deviceKeyInFlight = null;
   });

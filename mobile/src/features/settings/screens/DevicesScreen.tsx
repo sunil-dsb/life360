@@ -13,6 +13,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { signOutUser } from "@/features/auth/services/auth";
+import { handleRemoteDeviceRevoked } from "@/features/auth/services/remoteSignOut";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { SolidSurface, hideDialog, showDialog } from "@/shared/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
@@ -28,6 +29,7 @@ import {
 import {
   getMyDevices,
   revokeDevice,
+  revokeOtherDevices,
   syncCurrentDevice,
 } from "../services/devices";
 import type { UserDeviceDto } from "../types";
@@ -66,7 +68,12 @@ export default function DevicesScreen() {
     let cancelled = false;
     (async () => {
       try {
-        await syncCurrentDevice({ isLogin: false });
+        const syncRes = await syncCurrentDevice({ isLogin: false });
+        if (cancelled) return;
+        if (syncRes.revoked) {
+          await handleRemoteDeviceRevoked({ notifyUser: true });
+          return;
+        }
         const list = await getMyDevices();
         if (cancelled) return;
         // Put the current device first for quick recognition.
@@ -86,6 +93,8 @@ export default function DevicesScreen() {
       cancelled = true;
     };
   }, [reloadTick]);
+
+  const otherDevicesCount = devices.filter((d) => !d.isCurrent).length;
 
   const handleRevoke = (device: UserDeviceDto) => {
     if (device.isCurrent) {
@@ -110,12 +119,29 @@ export default function DevicesScreen() {
       tone: "danger",
       icon: "log-out-outline",
       title: `Sign out ${device.deviceName}?`,
-      message: "This device will be signed out the next time it opens SafeCordon.",
+      message: "This device will be signed out immediately and stop receiving alerts.",
       confirmLabel: "Sign out device",
       cancelLabel: "Cancel",
       onConfirm: async () => {
         await revokeDevice(device.id);
         setDevices((curr) => curr.filter((d) => d.id !== device.id));
+      },
+    });
+  };
+
+  const handleRevokeOthers = () => {
+    if (otherDevicesCount === 0) return;
+    showDialog({
+      tone: "danger",
+      icon: "log-out-outline",
+      title: "Sign out all other devices?",
+      message:
+        "All other sessions will be signed out immediately and stop receiving alerts until signed in again.",
+      confirmLabel: "Sign out others",
+      cancelLabel: "Cancel",
+      onConfirm: async () => {
+        await revokeOtherDevices();
+        setDevices((curr) => curr.filter((d) => d.isCurrent));
       },
     });
   };
@@ -166,60 +192,79 @@ export default function DevicesScreen() {
             </View>
           </SolidSurface>
         ) : (
-          devices.map((device) => {
-            const metaParts = [
-              device.osVersion,
-              device.appVersion ? `v${device.appVersion}` : null,
-            ].filter(Boolean);
+          <>
+            {devices.map((device) => {
+              const metaParts = [
+                device.osVersion,
+                device.appVersion ? `v${device.appVersion}` : null,
+              ].filter(Boolean);
 
-            return (
-              <SolidSurface
-                key={device.id}
-                style={styles.card}
-                washColor="#FFFFFF"
-                shadowless
-              >
-                <View style={styles.deviceRow}>
-                  <View style={styles.iconTile}>
-                    <Ionicons
-                      name={platformIcon(device.platform)}
-                      size={22}
-                      color={GLASS_PURPLE}
-                    />
-                  </View>
-
-                  <View style={styles.deviceInfo}>
-                    <View style={styles.nameRow}>
-                      <Text style={styles.deviceName} numberOfLines={1}>
-                        {device.deviceName}
-                      </Text>
-                      {device.isCurrent && (
-                        <View style={styles.currentBadge}>
-                          <Text style={styles.currentBadgeText}>This device</Text>
-                        </View>
-                      )}
+              return (
+                <SolidSurface
+                  key={device.id}
+                  style={styles.card}
+                  washColor="#FFFFFF"
+                  shadowless
+                >
+                  <View style={styles.deviceRow}>
+                    <View style={styles.iconTile}>
+                      <Ionicons
+                        name={platformIcon(device.platform)}
+                        size={22}
+                        color={GLASS_PURPLE}
+                      />
                     </View>
-                    {metaParts.length > 0 && (
-                      <Text style={styles.metaText}>{metaParts.join(" · ")}</Text>
-                    )}
-                    <Text style={styles.metaText}>
-                      {formatLastActive(device.lastActiveAt)}
-                    </Text>
-                  </View>
 
-                  <TouchableOpacity
-                    style={styles.revokeButton}
-                    activeOpacity={0.75}
-                    onPress={() => handleRevoke(device)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Sign out ${device.deviceName}`}
-                  >
-                    <Text style={styles.revokeButtonText}>Sign out</Text>
-                  </TouchableOpacity>
-                </View>
-              </SolidSurface>
-            );
-          })
+                    <View style={styles.deviceInfo}>
+                      <View style={styles.nameRow}>
+                        <Text style={styles.deviceName} numberOfLines={1}>
+                          {device.deviceName}
+                        </Text>
+                        {device.isCurrent && (
+                          <View style={styles.currentBadge}>
+                            <Text style={styles.currentBadgeText}>This device</Text>
+                          </View>
+                        )}
+                      </View>
+                      {metaParts.length > 0 && (
+                        <Text style={styles.metaText}>{metaParts.join(" · ")}</Text>
+                      )}
+                      <Text style={styles.metaText}>
+                        {formatLastActive(device.lastActiveAt)}
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
+                      style={styles.revokeButton}
+                      activeOpacity={0.75}
+                      onPress={() => handleRevoke(device)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Sign out ${device.deviceName}`}
+                    >
+                      <Text style={styles.revokeButtonText}>Sign out</Text>
+                    </TouchableOpacity>
+                  </View>
+                </SolidSurface>
+              );
+            })}
+
+            {otherDevicesCount > 0 && (
+              <View style={styles.bulkActionWrap}>
+                <TouchableOpacity
+                  style={styles.revokeAllButton}
+                  activeOpacity={0.78}
+                  onPress={handleRevokeOthers}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Sign out ${otherDevicesCount} other devices`}
+                >
+                  <Ionicons name="log-out-outline" size={16} color={BUTTON_INK_ROSE} />
+                  <Text style={styles.revokeAllButtonText}>
+                    Sign out all other devices ({otherDevicesCount})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </>
         )}
       </ScrollView>
     </View>
@@ -313,6 +358,25 @@ const styles = StyleSheet.create({
   },
   revokeButtonText: {
     fontSize: 12,
+    fontWeight: "600",
+    color: BUTTON_INK_ROSE,
+  },
+  bulkActionWrap: {
+    marginHorizontal: 16,
+    marginTop: 6,
+  },
+  revokeAllButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 13,
+    paddingHorizontal: 16,
+    borderRadius: 16,
+    ...elevatedButtonStyle("rose", "default"),
+  },
+  revokeAllButtonText: {
+    fontSize: 14,
     fontWeight: "600",
     color: BUTTON_INK_ROSE,
   },

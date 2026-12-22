@@ -1,11 +1,18 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { AppState, Linking, View } from "react-native";
+import { AppState, type AppStateStatus, Linking, View } from "react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import * as Notifications from "expo-notifications";
 
 import BootSplash from "@/features/auth/components/BootSplash";
+import {
+  handleRemoteDeviceRevoked,
+  verifyActiveDeviceSession,
+} from "@/features/auth/services/remoteSignOut";
+import { isDeviceRowRevokedForClient } from "@/features/settings/services/devicePolicy";
+import { getOrCreateDeviceKey, getSharingPaused } from "@/lib/db";
+import { supabase, syncRealtimeAuth } from "@/lib/supabase";
 import { GlobalDialog } from "@/shared/components";
 import { ConnectionBanner } from "@/shared/components/ConnectionBanner";
 import { useConnectionMonitor } from "@/shared/hooks/useConnectionMonitor";
@@ -19,13 +26,13 @@ import {
   syncDevicePushToken,
 } from "@/features/notifications/services/pushTokens";
 import { parseMapFocusUrl } from "@/features/notifications/deepLinks";
+import { parseMapFocusFromPayload } from "@/features/notifications/notificationRegistry";
 import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
 import {
   flushPendingHealth,
   reportDeviceHealth,
 } from "@/features/locations/tasks/health";
 import { flushPendingLocations } from "@/features/locations/services/locationQueue";
-import { getSharingPaused } from "@/lib/db";
 
 // Register background location task at app level so defineTask executes
 import "@/features/locations/tasks/backgroundLocation";
@@ -51,7 +58,8 @@ void SplashScreen.preventAutoHideAsync();
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
     const type = notification.request.content.data?.type;
-    const isAlert = type === "sos" || type === "place_event";
+    const isAlert =
+      type === "sos" || type === "place_event" || type === "low_battery";
     return {
       shouldShowBanner: true,
       shouldShowList: true,
@@ -60,6 +68,10 @@ Notifications.setNotificationHandler({
     };
   },
 });
+
+// Unique per-subscription suffix so hot reloads or app-state transitions
+// never attach callbacks to an already-subscribed channel instance.
+let layoutRealtimeSeq = 0;
 
 export default function RootLayout() {
   const status = useAuthStore((s) => s.status);
@@ -73,6 +85,11 @@ export default function RootLayout() {
   useConnectionMonitor();
 
   const [bootReady, setBootReady] = useState(false);
+  const [appState, setAppState] = useState<AppStateStatus>(() =>
+    AppState.currentState === "background" || AppState.currentState === "inactive"
+      ? AppState.currentState
+      : "active"
+  );
 
   // Bounded fallback so a silent map-style load failure can't keep the boot
   // splash on screen forever: release BootSplash after BOOT_FALLBACK_MS even
@@ -123,10 +140,12 @@ export default function RootLayout() {
 
     const tokenSub = Notifications.addPushTokenListener(handlePushTokenRotation);
     const appStateSub = AppState.addEventListener("change", (next) => {
+      setAppState(next);
       if (next === "active") {
         void syncDevicePushToken();
         void retryQueuedLocations();
         void flushPendingHealth().then(() => reportDeviceHealth({ appState: "active" }));
+        void verifyActiveDeviceSession({ notifyUser: true });
       }
     });
     return () => {
@@ -134,6 +153,54 @@ export default function RootLayout() {
       appStateSub.remove();
     };
   }, [status, userId]);
+
+  // Keep local appState fresh when signed out so returning from background
+  // attaches the Realtime listener cleanly once authenticated.
+  useEffect(() => {
+    if (status === "ready" && userId) return;
+    const sub = AppState.addEventListener("change", setAppState);
+    return () => sub.remove();
+  }, [status, userId]);
+
+  // Instant remote sign-out while active: listen for `user_devices` row
+  // updates for this user and kick out immediately when `revoked_at` is set.
+  useEffect(() => {
+    if (status !== "ready" || !userId || appState !== "active") return;
+    let cancelled = false;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    const subId = ++layoutRealtimeSeq;
+
+    void (async () => {
+      const [currentKey] = await Promise.all([
+        getOrCreateDeviceKey().catch(() => null),
+        syncRealtimeAuth().catch(() => undefined),
+      ]);
+      if (cancelled || !currentKey) return;
+
+      channel = supabase
+        .channel(`user-device-status:${userId}:${subId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "UPDATE",
+            schema: "public",
+            table: "user_devices",
+            filter: `user_id=eq.${userId}`,
+          },
+          (payload: any) => {
+            if (isDeviceRowRevokedForClient(payload?.new, userId, currentKey)) {
+              void handleRemoteDeviceRevoked({ notifyUser: true });
+            }
+          }
+        )
+        .subscribe();
+    })();
+
+    return () => {
+      cancelled = true;
+      if (channel) void supabase.removeChannel(channel);
+    };
+  }, [appState, status, userId]);
 
   // Notification channels must exist before FCM messages reference them.
   useEffect(() => {
@@ -153,7 +220,10 @@ export default function RootLayout() {
       if (!url || !url.startsWith("safecordon://")) return;
 
       lastNotificationResponseIdRef.current = request.identifier;
-      queueMapFocusFromUrl(url);
+      const focus = parseMapFocusUrl(url) ?? parseMapFocusFromPayload(data);
+      if (focus) {
+        useNotificationInboxStore.getState().setPendingMapFocus(focus);
+      }
       Linking.openURL(url).catch(() => undefined);
     };
 

@@ -42,6 +42,7 @@ const {
   NOTIFICATION_FILTERS,
   formatNotificationTime,
   groupNotificationsByDay,
+  parseMapFocusFromPayload,
   registerNotificationKind,
   resolveNotificationMapFocus,
   resolveNotificationVisual,
@@ -67,7 +68,7 @@ function makeNotification(overrides = {}) {
   };
 }
 
-test("resolves built-in SOS, cancel, and arrived/left place visuals cleanly", () => {
+test("resolves built-in SOS, cancel, arrived/left place, and low_battery visuals cleanly", () => {
   assert.equal(
     resolveNotificationVisual(makeNotification({ kind: "sos" })).badgeLabel,
     "SOS"
@@ -88,6 +89,18 @@ test("resolves built-in SOS, cancel, and arrived/left place visuals cleanly", ()
     ).badgeLabel,
     "Left place"
   );
+  const batteryWithLevel = resolveNotificationVisual(
+    makeNotification({ kind: "low_battery", category: "battery", payload: { battery_level: 12 } })
+  );
+  assert.equal(batteryWithLevel.badgeLabel, "12% battery");
+  assert.equal(batteryWithLevel.accentColor, "#D97706");
+
+  assert.equal(
+    resolveNotificationVisual(
+      makeNotification({ kind: "low_battery", category: "battery", payload: {} })
+    ).badgeLabel,
+    "Low battery"
+  );
 });
 
 test("supports extensible registration and falls back safely for unknown kinds", () => {
@@ -97,21 +110,21 @@ test("supports extensible registration and falls back safely for unknown kinds",
     "Alert"
   );
 
-  registerNotificationKind("low_battery", {
-    icon: "battery-dead-outline",
-    accentColor: "#D97706",
-    softBg: "#FEF3C7",
-    badgeLabel: "Low battery",
+  registerNotificationKind("custom_future_kind", {
+    icon: "sparkles-outline",
+    accentColor: "#7C3AED",
+    softBg: "#F3EEFF",
+    badgeLabel: "Check-in",
   });
 
   const custom = resolveNotificationVisual(
-    makeNotification({ kind: "low_battery" })
+    makeNotification({ kind: "custom_future_kind" })
   );
-  assert.equal(custom.badgeLabel, "Low battery");
-  assert.equal(custom.accentColor, "#D97706");
+  assert.equal(custom.badgeLabel, "Check-in");
+  assert.equal(custom.accentColor, "#7C3AED");
 });
 
-test("extracts map focus target from payload or top-level notification fields", () => {
+test("extracts map focus target from inbox payload or FCM string data without coercing empty lat/lng to 0", () => {
   const focus = resolveNotificationMapFocus(
     makeNotification({
       payload: { lat: 30.7046, lng: 76.7179, circle_id: "c-2", user_id: "u-2" },
@@ -139,6 +152,19 @@ test("extracts map focus target from payload or top-level notification fields", 
   );
   assert.equal(sosEventFocus?.eventId, "e-sos");
   assert.equal(sosEventFocus?.kind, "sos");
+
+  const fcmFocus = parseMapFocusFromPayload({
+    circle_id: "c-9",
+    user_id: "u-9",
+    lat: "",
+    lng: "",
+  });
+  assert.deepEqual(fcmFocus, {
+    circleId: "c-9",
+    userId: "u-9",
+    lat: null,
+    lng: null,
+  });
 
   const emptyFocus = resolveNotificationMapFocus(
     makeNotification({
@@ -173,6 +199,6 @@ test("formats recent times cleanly and exposes active filters only", () => {
   assert.equal(formatNotificationTime(new Date().toISOString()), "Just now");
   assert.deepEqual(
     NOTIFICATION_FILTERS.map((f) => f.id),
-    ["all", "unread", "sos", "places"]
+    ["all", "unread", "sos", "places", "battery"]
   );
 });

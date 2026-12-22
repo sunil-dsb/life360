@@ -191,9 +191,10 @@ limit 10;
 - SOS still broadcasts over private Realtime for immediate foreground banners;
   FCM covers backgrounded, swiped-away, and offline devices.
 - Notification inbox rows (`user_notifications`) are written by database triggers
-  at event creation (migration `0022_notification_inbox_fanout.sql`), not by
-  `send-push` after delivery. Inbox rows therefore exist even when FCM fails or
-  the recipient has no push token. Apply migrations 0021-0023 and redeploy
+  at event creation (migrations `0022_notification_inbox_fanout.sql` and
+  `0024_low_battery_inbox_fanout.sql`), not by `send-push` after delivery. Inbox
+  rows therefore exist even when FCM fails or the recipient has no push token.
+  Apply migrations `0018` through `0024` in numeric order and redeploy
   `send-push` (its SOS deep link now carries the sender/location target).
 - On Android 13+, notification permission must be granted for the FCM token to
   be registered. The app syncs the token on launch, foreground resume, token

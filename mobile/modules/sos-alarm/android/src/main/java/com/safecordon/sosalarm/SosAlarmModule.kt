@@ -22,6 +22,17 @@ class SosAlarmModule : Module() {
       null
     }
 
+    Function("getAndroidId") {
+      val context = appContext.reactContext ?: return@Function null
+      try {
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+          ?.trim()
+          ?.takeIf { it.isNotEmpty() }
+      } catch (_: Throwable) {
+        null
+      }
+    }
+
     Function("isDndAccessGranted") {
       val context = appContext.reactContext
       if (context == null) {

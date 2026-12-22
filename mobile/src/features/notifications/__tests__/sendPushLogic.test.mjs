@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ts = require(path.resolve(__dirname, "../../../../node_modules/typescript"));
+
+function loadSendPushModule() {
+  const srcPath = path.resolve(__dirname, "../../../../../supabase/functions/send-push/index.ts");
+  const src = fs.readFileSync(srcPath, "utf8");
+  const { outputText } = ts.transpileModule(src, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+  });
+  const mod = { exports: {} };
+  new Function("exports", "require", "module", outputText)(
+    mod.exports,
+    require,
+    mod
+  );
+  return mod.exports;
+}
+
+const {
+  parseClockMinutes,
+  isWithinQuietHours,
+  classifyRecipientDelivery,
+  buildFcmMessage,
+} = loadSendPushModule();
+
+test("parseClockMinutes parses HH:MM and Postgres HH:MM:SS cleanly", () => {
+  assert.equal(parseClockMinutes("00:00"), 0);
+  assert.equal(parseClockMinutes("22:30:00"), 22 * 60 + 30);
+  assert.equal(parseClockMinutes("7:05"), 7 * 60 + 5);
+  assert.equal(parseClockMinutes("24:00"), null);
+  assert.equal(parseClockMinutes("invalid"), null);
+});
+
+test("isWithinQuietHours handles timezone conversion and overnight wrap", () => {
+  // 2026-12-22T17:00:00Z is 22:30 in Asia/Kolkata (+05:30).
+  const lateIst = new Date("2026-12-22T17:00:00Z");
+  // 2026-12-22T02:30:00Z is 08:00 in Asia/Kolkata (+05:30).
+  const morningIst = new Date("2026-12-22T02:30:00Z");
+
+  const overnightPref = {
+    user_id: "u-1",
+    quiet_hours_enabled: true,
+    quiet_start: "22:00:00",
+    quiet_end: "07:00:00",
+    timezone: "Asia/Kolkata",
+  };
+
+  assert.equal(isWithinQuietHours(overnightPref, lateIst), true);
+  assert.equal(isWithinQuietHours(overnightPref, morningIst), false);
+  assert.equal(isWithinQuietHours({ ...overnightPref, quiet_hours_enabled: false }, lateIst), false);
+
+  // Same-day window 09:00-17:00 UTC.
+  const daytimePref = {
+    user_id: "u-1",
+    quiet_hours_enabled: true,
+    quiet_start: "09:00",
+    quiet_end: "17:00",
+    timezone: "Invalid/Zone_Fallback_To_UTC",
+  };
+  assert.equal(isWithinQuietHours(daytimePref, new Date("2026-12-22T12:00:00Z")), true);
+  assert.equal(isWithinQuietHours(daytimePref, new Date("2026-12-22T17:00:00Z")), false);
+});
+
+test("classifyRecipientDelivery enforces toggles & quiet hours while SOS always bypasses", () => {
+  const quietIst = new Date("2026-12-22T17:00:00Z"); // 22:30 IST
+  const prefQuiet = {
+    user_id: "u-2",
+    place_alerts: true,
+    low_battery_alerts: true,
+    quiet_hours_enabled: true,
+    quiet_start: "22:00:00",
+    quiet_end: "07:00:00",
+    timezone: "Asia/Kolkata",
+  };
+
+  // Non-SOS during quiet hours: keep inbox record silently, mute push sound.
+  assert.deepEqual(classifyRecipientDelivery("place_event", prefQuiet, quietIst), {
+    allowInbox: true,
+    allowPush: false,
+  });
+  assert.deepEqual(classifyRecipientDelivery("low_battery", prefQuiet, quietIst), {
+    allowInbox: true,
+    allowPush: false,
+  });
+
+  // Disabled toggles skip both push and inbox.
+  assert.deepEqual(
+    classifyRecipientDelivery("place_event", { ...prefQuiet, place_alerts: false }, quietIst),
+    { allowInbox: false, allowPush: false }
+  );
+  assert.deepEqual(
+    classifyRecipientDelivery(
+      "low_battery",
+      { ...prefQuiet, low_battery_alerts: false },
+      quietIst
+    ),
+    { allowInbox: false, allowPush: false }
+  );
+
+  // SOS & SOS cancellation ALWAYS bypass toggles and quiet hours.
+  assert.deepEqual(
+    classifyRecipientDelivery(
+      "sos",
+      { ...prefQuiet, place_alerts: false, low_battery_alerts: false },
+      quietIst
+    ),
+    { allowInbox: true, allowPush: true }
+  );
+  assert.deepEqual(
+    classifyRecipientDelivery("sos_cancel", prefQuiet, quietIst),
+    { allowInbox: true, allowPush: true }
+  );
+});
+
+test("buildFcmMessage formats low_battery, place_event, and SOS deep links cleanly", () => {
+  const batteryEvent = {
+    kind: "low_battery",
+    id: "11111111-1111-4111-8111-111111111111",
+    circle_id: "c-primary",
+    user_id: "u-amit",
+    actor_name: "Amit",
+    battery_level: 12,
+    lat: 30.7,
+    lng: 76.7,
+    created_at: "2026-12-22T05:00:00Z",
+  };
+
+  const fcm = buildFcmMessage(
+    { user_id: "u-friend", token: "fcm-tok-1", circle_id: "c-shared" },
+    batteryEvent
+  );
+  assert.equal(fcm.notification.title, "Low battery alert");
+  assert.equal(fcm.notification.body, "Amit's phone battery is at 12%");
+  assert.equal(fcm.android.notification.channel_id, "battery");
+  assert.equal(fcm.data.type, "low_battery");
+  assert.equal(fcm.data.circle_id, "c-shared");
+  assert.equal(fcm.data.battery_level, "12");
+
+  const leftEvent = {
+    kind: "place_event",
+    id: "42",
+    circle_id: "c-home",
+    user_id: "u-amit",
+    actor_name: "Amit",
+    place_name: "Home",
+    event_type: "left",
+    created_at: "2026-12-22T05:05:00Z",
+  };
+  const placeFcm = buildFcmMessage(
+    { user_id: "u-friend", token: "fcm-tok-1", circle_id: "c-home" },
+    leftEvent
+  );
+  assert.equal(placeFcm.notification.title, "Place alert");
+  assert.equal(placeFcm.notification.body, "Amit left Home");
+  assert.equal(placeFcm.android.notification.channel_id, "places");
+  assert.equal(placeFcm.data.url, "safecordon://map");
+
+  const sosFcm = buildFcmMessage(
+    { user_id: "u-friend", token: "fcm-tok-1", circle_id: "c-home" },
+    {
+      kind: "sos",
+      id: "22222222-2222-4222-8222-222222222222",
+      circle_id: "c-home",
+      user_id: "u-amit",
+      display_name: "Amit",
+      lat: 30.7,
+      lng: 76.7,
+    }
+  );
+  const sosUrl = new URL(sosFcm.data.url);
+  assert.equal(sosUrl.protocol, "safecordon:");
+  assert.equal(sosUrl.hostname, "map");
+  assert.equal(sosUrl.searchParams.get("focus"), "sos");
+  assert.equal(sosUrl.searchParams.get("eventId"), "22222222-2222-4222-8222-222222222222");
+  assert.equal(sosUrl.searchParams.get("circleId"), "c-home");
+  assert.equal(sosUrl.searchParams.get("userId"), "u-amit");
+  assert.equal(sosUrl.searchParams.get("lat"), "30.7");
+  assert.equal(sosUrl.searchParams.get("lng"), "76.7");
+});

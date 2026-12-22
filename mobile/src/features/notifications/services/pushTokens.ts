@@ -61,6 +61,12 @@ export async function ensurePushNotificationChannels(): Promise<void> {
       importance: AndroidImportance?.HIGH ?? 6,
       enableVibrate: true,
     }).catch(() => undefined),
+    Notifications.setNotificationChannelAsync("battery", {
+      name: "Low battery alerts",
+      description: "Alerts when a circle member's phone battery drops below 15%",
+      importance: AndroidImportance?.HIGH ?? 6,
+      enableVibrate: true,
+    }).catch(() => undefined),
   ]);
 }
 

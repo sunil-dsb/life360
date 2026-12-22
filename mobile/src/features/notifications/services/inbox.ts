@@ -37,7 +37,9 @@ export async function getMyNotifications(options?: {
   await requireUserId();
   const filter = options?.filter ?? "all";
   const category =
-    filter === "sos" || filter === "places" ? filter : null;
+    filter === "sos" || filter === "places" || filter === "battery"
+      ? filter
+      : null;
   const unreadOnly = filter === "unread";
 
   const { data, error } = await supabase.rpc("get_my_notifications", {

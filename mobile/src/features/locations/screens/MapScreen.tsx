@@ -45,9 +45,8 @@ import {
 import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { MAP_STYLES, MAP_STYLE_GROUPS, type MapStyleId } from "@/lib/mapStyles";
 import { APP_CONFIG } from "@/lib/config";
-import { signOutUser } from "@/features/auth/services/auth";
+import { verifyActiveDeviceSession } from "@/features/auth/services/remoteSignOut";
 import { getCircle as apiGetCircle, getMyCircles } from "@/features/circles/services/circles";
-import { syncCurrentDevice } from "@/features/settings/services/devices";
 import {
   DEFAULT_CIRCLE_ICON,
   normalizeCircleIcon,
@@ -346,9 +345,7 @@ export default function MapScreen() {
   const refreshUnreadNotifications = useNotificationInboxStore(
     (s) => s.refreshUnreadCount
   );
-  const pendingMapFocus = useNotificationInboxStore(
-    (s) => s.pendingMapFocus
-  );
+  const pendingMapFocus = useNotificationInboxStore((s) => s.pendingMapFocus);
   const consumePendingMapFocus = useNotificationInboxStore(
     (s) => s.consumePendingMapFocus
   );
@@ -1248,7 +1245,17 @@ export default function MapScreen() {
   );
 
   const applyMapFocus = useCallback(
-    (focusTarget: PendingMapFocus, latest: any, activeCircleId: string | null) => {
+    (
+      focusTarget: PendingMapFocus | null,
+      latest: any,
+      activeCircleId: string | null
+    ) => {
+      if (!focusTarget) {
+        setCircleIdState(latest.id);
+        applyCircle(latest);
+        return;
+      }
+
       const isSosFocus =
         focusTarget.kind === "sos" || focusTarget.kind === "sos_cancel";
       if (isSosFocus) {
@@ -1299,6 +1306,20 @@ export default function MapScreen() {
     [applyCircle, focusCamera]
   );
 
+  const focusCircleAndTarget = useCallback(
+    async (
+      targetCircleId: string,
+      currentActiveCircleId: string | null,
+      focusTarget: PendingMapFocus | null,
+      isCancelled: () => boolean
+    ) => {
+      const latest = await apiGetCircle(targetCircleId).catch(() => null);
+      if (isCancelled() || !latest) return;
+      applyMapFocus(focusTarget, latest, currentActiveCircleId);
+    },
+    [applyMapFocus]
+  );
+
   // --- Refresh permissions, circle snapshot, notifications, and device status on focus ---
   useFocusEffect(
     useCallback(() => {
@@ -1311,38 +1332,31 @@ export default function MapScreen() {
         const focusTarget = consumePendingMapFocus();
         const targetCircleId = focusTarget?.circleId ?? activeId;
         if (!cancelled && targetCircleId) {
-          const latest = await apiGetCircle(targetCircleId).catch(() => null);
-          if (!cancelled && latest) {
-            if (focusTarget) {
-              applyMapFocus(focusTarget, latest, activeId);
-            } else {
-              setCircleIdState(latest.id);
-              applyCircle(latest);
-            }
-          }
+          await focusCircleAndTarget(
+            targetCircleId,
+            activeId,
+            focusTarget,
+            () => cancelled || !mountedRef.current
+          );
         }
-        const dev = await syncCurrentDevice({ isLogin: false });
-        if (!cancelled && dev.revoked) {
-          await signOutUser();
-          useAuthStore.getState().clearAuth();
-          router.replace("/");
+        if (!cancelled) {
+          await verifyActiveDeviceSession({ notifyUser: true });
         }
       })();
       return () => {
         cancelled = true;
       };
     }, [
-      applyCircle,
-      applyMapFocus,
       consumePendingMapFocus,
+      focusCircleAndTarget,
       refreshPermissionState,
       refreshUnreadNotifications,
-      router,
     ])
   );
 
-  // Deep links can arrive after the map is already focused (e.g. tapping the
-  // native alarm notification or a newly-arrived push). Consume them here too.
+  // Focus the map when tapping an OS push notification or deep link while
+  // already on Map. Wait until auth/permission setup is ready; the URL/payload
+  // can arrive before MapScreen is usable.
   useEffect(() => {
     if (
       !pendingMapFocus ||
@@ -1352,22 +1366,31 @@ export default function MapScreen() {
     ) {
       return;
     }
-    const target = consumePendingMapFocus();
-    if (!target) return;
+    let cancelled = false;
+    const focusTarget = consumePendingMapFocus();
+    if (!focusTarget) return;
     void (async () => {
       const activeId = await getCircleId().catch(() => null);
-      const targetCircleId = target.circleId ?? activeId;
-      if (!targetCircleId) return;
-      const latest = await apiGetCircle(targetCircleId).catch(() => null);
-      if (latest) applyMapFocus(target, latest, activeId);
+      const targetCircleId = focusTarget.circleId ?? activeId;
+      if (!cancelled && targetCircleId) {
+        await focusCircleAndTarget(
+          targetCircleId,
+          activeId,
+          focusTarget,
+          () => cancelled || !mountedRef.current
+        );
+      }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [
     pendingMapFocus,
     appState,
     authStatus,
     permissionSetupDone,
     consumePendingMapFocus,
-    applyMapFocus,
+    focusCircleAndTarget,
   ]);
 
   // Restore the active SOS state after launch/foreground: the sender can cancel
@@ -1700,7 +1723,7 @@ export default function MapScreen() {
       try {
         const level = await Battery.getBatteryLevelAsync();
         const state = await Battery.getBatteryStateAsync();
-        batteryLevel = Math.round(level * 100);
+        batteryLevel = level >= 0 ? Math.round(level * 100) : null;
         isCharging =
           state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
       } catch {

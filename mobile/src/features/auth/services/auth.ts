@@ -16,6 +16,7 @@ import { unregisterDevicePushToken } from "@/features/notifications/services/pus
 import {
   revokeCurrentDeviceOnSignOut,
   syncCurrentDevice,
+  withDeviceLoginSync,
 } from "@/features/settings/services/devices";
 import {
   getCurrentUserId,
@@ -96,46 +97,59 @@ export async function signInWithGoogle() {
     );
   }
 
-  const { data, error } = await supabase.auth.signInWithIdToken({
-    provider: "google",
-    token: idToken,
+  return await withDeviceLoginSync(async () => {
+    const { data, error } = await supabase.auth.signInWithIdToken({
+      provider: "google",
+      token: idToken,
+    });
+    throwIfError(error);
+    await syncCurrentDevice({ isLogin: true }).catch(() => undefined);
+    return data;
   });
-  throwIfError(error);
-  await syncCurrentDevice({ isLogin: true }).catch(() => undefined);
-  return data;
 }
 
+let signOutInFlight: Promise<void> | null = null;
+
 /**
- * Sign out completely: stop background sharing, revoke this device session,
- * end the Google native session (best effort), end the Supabase session, and
- * clear this user's local state so nothing leaks to the next account on this device.
+ * Sign out this device only: stop background sharing, revoke this device row,
+ * end the Google native session (best effort), end only the local Supabase
+ * session (preserving the user's other active devices), and clear local state
+ * so nothing leaks to the next account on this phone.
  */
 export async function signOutUser(): Promise<void> {
-  const userId = await getCurrentUserId();
+  if (signOutInFlight) return signOutInFlight;
+  signOutInFlight = (async () => {
+    const userId = await getCurrentUserId();
 
-  await unregisterDevicePushToken().catch(() => undefined);
-  await stopBackgroundSharing();
-  await revokeCurrentDeviceOnSignOut().catch(() => undefined);
+    await unregisterDevicePushToken().catch(() => undefined);
+    await stopBackgroundSharing();
+    await revokeCurrentDeviceOnSignOut().catch(() => undefined);
 
-  try {
-    configureGoogleSignIn();
-    await GoogleSignin.signOut();
-  } catch {
-    // Email-only users have no native Google session , ignore.
-  }
+    try {
+      configureGoogleSignIn();
+      await GoogleSignin.signOut();
+    } catch {
+      // Email-only users have no native Google session , ignore.
+    }
 
-  try {
-    await supabase.auth.signOut();
-  } catch {
-    // Local session is cleared below regardless of network state.
-  }
+    try {
+      // Scope MUST be 'local': Supabase's default 'global' scope signs out
+      // all other active phones and refuses to clear local state offline.
+      await supabase.auth.signOut({ scope: "local" });
+    } catch {
+      // Local session is cleared below regardless of network state.
+    }
 
-  await setSharingPaused(false).catch(() => undefined);
-  await setCircleId(null).catch(() => undefined);
-  await clearLastSentLocation().catch(() => undefined);
-  if (userId) {
-    await clearOfflineQueueForUser(userId).catch(() => undefined);
-  }
+    await setSharingPaused(false).catch(() => undefined);
+    await setCircleId(null).catch(() => undefined);
+    await clearLastSentLocation().catch(() => undefined);
+    if (userId) {
+      await clearOfflineQueueForUser(userId).catch(() => undefined);
+    }
+  })().finally(() => {
+    signOutInFlight = null;
+  });
+  return signOutInFlight;
 }
 
 export async function updateDisplayName(displayName: string) {

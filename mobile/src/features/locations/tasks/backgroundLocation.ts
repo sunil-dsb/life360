@@ -4,7 +4,7 @@ import { AppState } from "react-native";
 
 import {
   enqueueOfflinePoints,
-  getLastCapturedLocation,
+  getCircleId,
   getSharingPaused,
   setLastCapturedLocation,
 } from "@/lib/db";
@@ -18,26 +18,11 @@ import { flushPendingLocations, newPointId } from "../services/locationQueue";
 import { BACKGROUND_LOCATION_TASK } from "./constants";
 import { evaluateSampling } from "./sampling";
 import { reportDeviceHealth } from "./health";
+import { processLocationFixForGeofence } from "../services/localGeofence";
+import { flushPlaceEvents } from "../services/placeEventQueue";
 import type { LocationPoint } from "../types";
 
-// Dedupe thresholds: don't re-post a point if it's essentially the same
-// (< 3 m) as the last one we sent AND less than 60 seconds have passed.
-// Moving → posts every ~30s. Standing still → one upload heartbeat per 3 min.
-const COORD_TOLERANCE = 0.000027; // ~3 meters
-const HEARTBEAT_MS = 3 * 60 * 1000;
 let isTaskRunning = false;
-
-function isDuplicatePoint(
-  point: LocationPoint,
-  last: { lat: number | null; lng: number | null; capturedAt: number | null } | null
-): boolean {
-  if (!last || last.lat == null || last.lng == null) return false;
-  const latDiff = Math.abs(point.lat - last.lat);
-  const lngDiff = Math.abs(point.lng - last.lng);
-  const sameCoords = latDiff <= COORD_TOLERANCE && lngDiff <= COORD_TOLERANCE;
-  const recent = last.capturedAt != null && Date.now() - last.capturedAt < HEARTBEAT_MS;
-  return sameCoords && recent;
-}
 
 TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
   if (error) {
@@ -48,9 +33,9 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
 
   const { locations } = data as any;
   if (!Array.isArray(locations) || locations.length === 0) return;
-  // While the app is active the MapScreen watcher owns history writes with
-  // its foreground cadence. Skip the OS background stream so both paths do
-  // not enqueue duplicate points.
+  // While the app is active the MapScreen watcher owns local buffering,
+  // geofence detection and uploads with its foreground cadence. Skip the OS
+  // background stream so both paths do not enqueue duplicate points.
   if (AppState.currentState === "active") return;
   if (isTaskRunning) return;
   isTaskRunning = true;
@@ -73,16 +58,15 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       }
     }
 
-    // User paused sharing , record nothing while paused.
+    // User paused sharing, record nothing while paused.
     const paused = await getSharingPaused().catch(() => false);
     if (paused) {
       await reportDeviceHealth({ appState: "background" });
       return;
     }
 
-    let newestPoint: LocationPoint | null = null;
-    let sent = 0;
     let dropped = 0;
+    let eventLastError: string | null = null;
 
     let batteryLevel: number | null = null;
     let isCharging = false;
@@ -97,10 +81,7 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       // Battery is optional; keep tracking location.
     }
 
-    const lastCaptured = await getLastCapturedLocation();
-
     const allPoints: (LocationPoint & { pointId: string })[] = [];
-    const batch: (LocationPoint & { pointId: string })[] = [];
     for (const loc of locations) {
       if (!loc?.coords) continue;
       if (
@@ -109,7 +90,8 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       ) {
         continue;
       }
-      const point = {
+      const timestamp = Number.isFinite(loc.timestamp) ? loc.timestamp : Date.now();
+      allPoints.push({
         pointId: newPointId(),
         lat: loc.coords.latitude,
         lng: loc.coords.longitude,
@@ -117,34 +99,52 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
         isCharging,
         accuracy: loc.coords.accuracy ?? null,
         speed: loc.coords.speed ?? null,
-        recordedAt: new Date(loc.timestamp ?? Date.now()).toISOString(),
-      };
-      allPoints.push(point);
-
-      if (isDuplicatePoint(point, lastCaptured)) continue;
-      batch.push(point);
-      newestPoint = point;
+        recordedAt: new Date(timestamp).toISOString(),
+      });
     }
+    allPoints.sort(
+      (a, b) => Date.parse(a.recordedAt ?? "") - Date.parse(b.recordedAt ?? "")
+    );
 
-    // Adaptive sampling is evaluated on every fix (including deduped
-    // stationary fixes) so the desired mode is persisted. The OS profile is
-    // reconciled when the app is foregrounded, because Android rejects
-    // starting the location foreground service from the background.
-    const { mode } = await evaluateSampling(allPoints);
+    const circleId = await getCircleId().catch(() => null);
 
-    // Durable-first: write points locally before touching the network. The
-    // same queue is used for retry, so a crash/failure cannot lose data.
-    if (batch.length > 0) {
-      const enqueueResult = await enqueueOfflinePoints(userId, batch);
-      dropped = enqueueResult.dropped;
-      // Dedupe against the last *captured* fix, not the last successful send:
-      // an offline stationary phone would otherwise enqueue an identical point
-      // on every fix and fill the 200-point cap with duplicates.
-      if (newestPoint) {
-        await setLastCapturedLocation(newestPoint.lat, newestPoint.lng, Date.now()).catch(
-          () => undefined
+    // Every received fix goes into the local 3s buffer and through phone-side
+    // arrival/left detection; only the newest point is uploaded below.
+    for (const point of allPoints) {
+      try {
+        await processLocationFixForGeofence(userId, circleId, point);
+      } catch (e) {
+        console.warn(
+          "Local geofence processing failed:",
+          e instanceof Error ? e.message : e
         );
       }
+    }
+
+    // Send confirmed arrival/left events immediately. Start the request now
+    // but let it run in parallel with the location upload below, then await it
+    // before the task exits so a success is not cut short by the OS.
+    const eventFlushPromise = flushPlaceEvents(userId).then(
+      (result) => result.lastError,
+      (e) => (e instanceof Error ? e.message : String(e))
+    );
+
+    // Adaptive sampling is evaluated on every fix so the desired mode is
+    // persisted. The OS profile is reconciled when the app is foregrounded,
+    // because Android rejects starting the location foreground service from
+    // the background.
+    const { mode } = await evaluateSampling(allPoints);
+
+    const newestPoint = allPoints.length > 0 ? allPoints[allPoints.length - 1] : null;
+
+    // Durable-first: write the latest point before touching the network. One
+    // upload = one stored point, every 30s moving / 60s stationary.
+    if (newestPoint) {
+      const enqueueResult = await enqueueOfflinePoints(userId, [newestPoint]);
+      dropped = enqueueResult.dropped;
+      await setLastCapturedLocation(newestPoint.lat, newestPoint.lng, Date.now()).catch(
+        () => undefined
+      );
     }
 
     let flush = await flushPendingLocations(userId);
@@ -160,8 +160,8 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
         attempted: flush.attempted || more.attempted,
       };
     }
-    sent = flush.sent;
-    lastError = flush.lastError;
+    eventLastError = await eventFlushPromise;
+    lastError = flush.lastError ?? eventLastError;
 
     await reportDeviceHealth({
       appState: "background",
@@ -169,7 +169,7 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       foregroundServiceRunning: true,
       lastLocationAt: newestPoint?.recordedAt ?? null,
       lastUploadAt: flush.attempted ? new Date().toISOString() : null,
-      lastSuccessAt: sent > 0 ? new Date().toISOString() : null,
+      lastSuccessAt: flush.sent > 0 ? new Date().toISOString() : null,
       lastError: lastError ?? (dropped > 0 ? `dropped_${dropped}_points` : null),
     });
   } catch (err) {

@@ -32,38 +32,18 @@ const {
   shouldWriteForegroundPoint,
 } = cadence;
 
-test("foreground cadence is 10s moving and 30s stationary", () => {
-  assert.equal(FOREGROUND_MOVING_WRITE_INTERVAL_MS, 10_000);
-  assert.equal(FOREGROUND_STATIONARY_WRITE_INTERVAL_MS, 30_000);
-  assert.equal(foregroundWriteIntervalMs("moving"), 10_000);
-  assert.equal(foregroundWriteIntervalMs("stationary"), 30_000);
+test("foreground cadence is 30s moving and 60s stationary", () => {
+  assert.equal(FOREGROUND_MOVING_WRITE_INTERVAL_MS, 30_000);
+  assert.equal(FOREGROUND_STATIONARY_WRITE_INTERVAL_MS, 60_000);
+  assert.equal(foregroundWriteIntervalMs("moving"), 30_000);
+  assert.equal(foregroundWriteIntervalMs("stationary"), 60_000);
 });
 
-test("moving foreground writes after 10 seconds", () => {
+test("moving foreground writes after 30 seconds", () => {
   const lastCapturedAtMs = 1_000_000;
   assert.equal(
     shouldWriteForegroundPoint({
       mode: "moving",
-      nowMs: lastCapturedAtMs + 9_999,
-      lastCapturedAtMs,
-    }),
-    false
-  );
-  assert.equal(
-    shouldWriteForegroundPoint({
-      mode: "moving",
-      nowMs: lastCapturedAtMs + 10_000,
-      lastCapturedAtMs,
-    }),
-    true
-  );
-});
-
-test("stationary foreground writes after 30 seconds", () => {
-  const lastCapturedAtMs = 1_000_000;
-  assert.equal(
-    shouldWriteForegroundPoint({
-      mode: "stationary",
       nowMs: lastCapturedAtMs + 29_999,
       lastCapturedAtMs,
     }),
@@ -71,8 +51,28 @@ test("stationary foreground writes after 30 seconds", () => {
   );
   assert.equal(
     shouldWriteForegroundPoint({
-      mode: "stationary",
+      mode: "moving",
       nowMs: lastCapturedAtMs + 30_000,
+      lastCapturedAtMs,
+    }),
+    true
+  );
+});
+
+test("stationary foreground writes after 60 seconds", () => {
+  const lastCapturedAtMs = 1_000_000;
+  assert.equal(
+    shouldWriteForegroundPoint({
+      mode: "stationary",
+      nowMs: lastCapturedAtMs + 59_999,
+      lastCapturedAtMs,
+    }),
+    false
+  );
+  assert.equal(
+    shouldWriteForegroundPoint({
+      mode: "stationary",
+      nowMs: lastCapturedAtMs + 60_000,
       lastCapturedAtMs,
     }),
     true
@@ -102,7 +102,7 @@ test("chain of 3s watcher ticks respects minimum cadence", () => {
   const start = 1_000_000;
   let lastCapturedAtMs = start;
   const writes = [];
-  for (let tick = 1; tick <= 20; tick += 1) {
+  for (let tick = 1; tick <= 40; tick += 1) {
     const nowMs = start + tick * 3_000;
     if (
       shouldWriteForegroundPoint({
@@ -115,5 +115,5 @@ test("chain of 3s watcher ticks respects minimum cadence", () => {
       lastCapturedAtMs = nowMs;
     }
   }
-  assert.deepEqual(writes, [30_000, 60_000]);
+  assert.deepEqual(writes, [60_000, 120_000]);
 });

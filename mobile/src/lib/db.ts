@@ -41,6 +41,71 @@ const OFFLINE_QUEUE_SCHEMA = `
     ON offline_queue (user_id, next_attempt_at, recorded_at);
 `;
 
+const LOCAL_GEOFENCE_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS place_cache (
+    id TEXT PRIMARY KEY,
+    circle_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    radius_meters REAL NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS place_cache_circle_idx
+    ON place_cache (circle_id);
+
+  CREATE TABLE IF NOT EXISTS place_state (
+    user_id TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    is_inside INTEGER NOT NULL DEFAULT 0,
+    inside_since INTEGER,
+    inside_streak INTEGER NOT NULL DEFAULT 0,
+    outside_since INTEGER,
+    last_fix_at INTEGER,
+    last_lat REAL,
+    last_lng REAL,
+    last_transition_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, place_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS location_buffer (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    accuracy REAL,
+    speed REAL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS location_buffer_user_recorded_idx
+    ON location_buffer (user_id, recorded_at);
+  CREATE INDEX IF NOT EXISTS location_buffer_recorded_idx
+    ON location_buffer (recorded_at);
+
+  CREATE TABLE IF NOT EXISTS place_event_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_event_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    circle_id TEXT NOT NULL,
+    place_name TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK (event_type IN ('arrived', 'left')),
+    occurred_at INTEGER NOT NULL,
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    accuracy REAL,
+    is_pass_through INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS place_event_queue_user_idx
+    ON place_event_queue (user_id, occurred_at, id);
+`;
+
 async function copyLegacyQueueRows(database: SQLite.SQLiteDatabase) {
   const legacy = await database.getAllAsync<{
     user_id: string;
@@ -143,6 +208,7 @@ export async function getDatabase() {
         );
       `);
       await migrateLegacyQueue(database);
+      await database.execAsync(LOCAL_GEOFENCE_SCHEMA);
       db = database;
       return database;
     })().catch((error) => {
@@ -670,7 +736,11 @@ export async function clearAllLocalData(): Promise<void> {
   await database.execAsync(
     `DELETE FROM local_identity;
      DELETE FROM offline_queue;
-     DELETE FROM geocode_cache;`
+     DELETE FROM geocode_cache;
+     DELETE FROM place_cache;
+     DELETE FROM place_state;
+     DELETE FROM location_buffer;
+     DELETE FROM place_event_queue;`
   );
   cachedDeviceKey = null;
   deviceKeyInFlight = null;

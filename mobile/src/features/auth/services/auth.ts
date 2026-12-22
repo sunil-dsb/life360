@@ -12,6 +12,7 @@ import {
   setSharingPaused,
 } from "@/lib/db";
 import { stopBackgroundSharing } from "@/features/locations/services/sharing";
+import { clearLocalGeofenceForSignOut } from "@/features/locations/services/localGeofence";
 import { unregisterDevicePushToken } from "@/features/notifications/services/pushTokens";
 import {
   revokeCurrentDeviceOnSignOut,
@@ -143,6 +144,7 @@ export async function signOutUser(): Promise<void> {
     await setSharingPaused(false).catch(() => undefined);
     await setCircleId(null).catch(() => undefined);
     await clearLastSentLocation().catch(() => undefined);
+    await clearLocalGeofenceForSignOut().catch(() => undefined);
     if (userId) {
       await clearOfflineQueueForUser(userId).catch(() => undefined);
     }

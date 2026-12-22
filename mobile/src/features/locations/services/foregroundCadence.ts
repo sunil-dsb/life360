@@ -1,16 +1,16 @@
 /**
  * Foreground write cadence for location_history.
  *
- * The map watcher still samples every 3s for a smooth live pin, but only
- * accepted fixes are persisted/uploaded:
- * - moving: one point every 10s
- * - not moving: one point every 30s
+ * The map watcher still samples every 3s for a smooth live pin and local
+ * geofence detection, but only the latest point is persisted/uploaded:
+ * - moving: one point every 30s
+ * - not moving: one point every 60s
  *
  * Background cadence lives in tasks/backgroundLocation.ts (30s moving,
- * 3-minute stationary heartbeat).
+ * 60s stationary).
  */
-export const FOREGROUND_MOVING_WRITE_INTERVAL_MS = 10_000;
-export const FOREGROUND_STATIONARY_WRITE_INTERVAL_MS = 30_000;
+export const FOREGROUND_MOVING_WRITE_INTERVAL_MS = 30_000;
+export const FOREGROUND_STATIONARY_WRITE_INTERVAL_MS = 60_000;
 
 export type ForegroundWriteMode = "moving" | "stationary";
 

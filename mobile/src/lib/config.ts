@@ -26,16 +26,15 @@ export const APP_CONFIG = {
   privacyPolicyUrl: process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || "",
   termsOfServiceUrl: process.env.EXPO_PUBLIC_TERMS_URL || "",
   maxOfflineQueueSize: 200,
-  // Background cadence is deliberately battery-friendly: 30s while moving,
-  // 60s while stationary (see adaptiveSampling profiles). The foreground map
-  // watcher still samples every 3s for a live feel.
+  // Upload cadence: latest point every 30s while moving, 60s while stationary.
+  // The foreground map watcher still samples every 3s for local geofence
+  // detection and a live pin; only the latest point is uploaded.
   backgroundLocationDistanceInterval: 0, // meters , time-based
   backgroundLocationTimeInterval: 30000, // ms , 30s moving/default sampling
   backgroundLocationStationaryTimeInterval: 60000, // ms , 60s stationary sampling
-  // Time-only (0m) so a still phone still emits the 60s fix needed for health
-  // heartbeats and reliable offline detection.
+  // Time-only (0m) so a still phone still emits the 60s fix.
   backgroundLocationStationaryDistanceInterval: 0, // meters
-  backgroundUploadHeartbeatMs: 3 * 60 * 1000, // stationary upload heartbeat
+  backgroundUploadHeartbeatMs: 60 * 1000, // kept for config compatibility
   offlineRetryBaseDelayMs: 15000,
   offlineRetryMaxDelayMs: 15 * 60 * 1000,
   geofenceCooldownMinutes: 2,

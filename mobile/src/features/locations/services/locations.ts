@@ -95,6 +95,66 @@ export async function sendLocationsBatch(points: LocationPoint[]) {
   };
 }
 
+export interface ReportPlaceEventInput {
+  clientEventId: string;
+  placeId: string;
+  eventType: "arrived" | "left";
+  /** Epoch milliseconds. */
+  occurredAt: number;
+  lat: number;
+  lng: number;
+  accuracy: number | null;
+  isPassThrough?: boolean;
+}
+
+export interface ReportPlaceEventResult {
+  status: "created" | "duplicate" | "ignored";
+  eventId?: number | string | null;
+  reason?: string;
+}
+
+/**
+ * Phone-detected arrival/departure (migration 0025). The RPC is idempotent on
+ * clientEventId, updates place_states, and existing triggers fan out the inbox
+ * row + FCM push from the inserted place_events row.
+ */
+export async function reportPlaceEvent(
+  event: ReportPlaceEventInput
+): Promise<ReportPlaceEventResult> {
+  await requireUserId();
+  const { data, error } = await supabase.rpc("report_place_event", {
+    p_client_event_id: event.clientEventId,
+    p_place_id: event.placeId,
+    p_event_type: event.eventType,
+    p_occurred_at: new Date(event.occurredAt).toISOString(),
+    p_lat: event.lat,
+    p_lng: event.lng,
+    p_accuracy_meters: event.accuracy ?? null,
+    p_is_pass_through: event.isPassThrough === true,
+  });
+  if (error) {
+    const err = new Error(error.message) as Error & { code?: string; details?: string };
+    err.code = (error as any).code;
+    err.details = (error as any).details;
+    throw err;
+  }
+  const result = (data ?? {}) as Record<string, unknown>;
+  const status =
+    result.status === "duplicate"
+      ? "duplicate"
+      : result.status === "ignored"
+        ? "ignored"
+        : "created";
+  return {
+    status,
+    eventId:
+      typeof result.eventId === "number" || typeof result.eventId === "string"
+        ? result.eventId
+        : null,
+    reason: typeof result.reason === "string" ? result.reason : undefined,
+  };
+}
+
 // PostgREST caps a single response (1000 rows by default), while a full day of
 // 3-second sampling is routinely several thousand points. Page through the
 // range in fixed-size chunks so callers always get every point.

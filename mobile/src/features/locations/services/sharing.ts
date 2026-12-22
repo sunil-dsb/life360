@@ -23,6 +23,7 @@ import {
   setAppliedSamplingMode,
 } from "../tasks/sampling";
 import { reportDeviceHealth } from "../tasks/health";
+import { resetLocalGeofenceForPause } from "./localGeofence";
 
 export { BACKGROUND_LOCATION_TASK };
 
@@ -265,6 +266,7 @@ export async function applySharingPaused(
       await clearOfflineQueueForUser(userId).catch(() => undefined);
     }
     await stopBackgroundSharing();
+    await resetLocalGeofenceForPause().catch(() => undefined);
     // Best-effort: the server also sees profiles.sharing_enabled, but this
     // makes the stopped reason explicit immediately.
     await reportDeviceHealth({ appState: "active", lastError: null }).catch(

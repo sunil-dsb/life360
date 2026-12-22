@@ -58,13 +58,19 @@ import {
 } from "@/features/locations/services/locationQueue";
 import { shouldWriteForegroundPoint } from "@/features/locations/services/foregroundCadence";
 import { evaluateSampling } from "@/features/locations/tasks/sampling";
+import {
+  clearLocalGeofenceForCircleSwitch,
+  processLocationFixForGeofence,
+  syncPlaceCache,
+} from "@/features/locations/services/localGeofence";
+import { flushPlaceEvents } from "@/features/locations/services/placeEventQueue";
 import { getCurrentUserId, supabase, syncRealtimeAuth } from "@/lib/supabase";
 import { useLocationStore } from "@/features/locations/store/locationStore";
 import {
   cancelSOS,
   getActiveSosForCircle,
 } from "@/features/locations/services/locations";
-import type { CircleActivityItem } from "@/features/locations/types";
+import type { CircleActivityItem, LocationPoint } from "@/features/locations/types";
 import type { PendingMapFocus } from "@/features/notifications/types";
 import {
   PlaceCircles,
@@ -167,6 +173,7 @@ export default function MapScreen() {
   const mapRef = useRef<MapRef | null>(null);
   const watchRef = useRef<Location.LocationSubscription | null>(null);
   const foregroundUploadInFlightRef = useRef(false);
+  const foregroundLocalChainRef = useRef<Promise<void>>(Promise.resolve());
   const centeredOnce = useRef(false);
 
   // Shared animated camera focus for member selection, SOS and recentering,
@@ -363,11 +370,13 @@ export default function MapScreen() {
   const [circleError, setCircleError] = useState<string | null>(null);
   const connStatus = useConnectionStore((s) => s.status);
 
-  // Retry a failed sharing-state sync as soon as connectivity returns.
+  // Retry a failed sharing-state sync and queued place events as soon as
+  // connectivity returns.
   useEffect(() => {
     if (connStatus !== "online") return;
     void syncPendingSharingState().catch(() => false);
-  }, [connStatus]);
+    if (myUserId) void flushPlaceEvents(myUserId).catch(() => undefined);
+  }, [connStatus, myUserId]);
 
   const applyCircle = useCallback(
     (circle: any) => {
@@ -401,24 +410,28 @@ export default function MapScreen() {
         setRoles(roleMap);
       }
       if (Array.isArray(circle.places)) {
-        setPlaces(
-          circle.places
-            .filter(
-              (p: any) =>
-                p &&
-                Number.isFinite(Number(p.lat)) &&
-                Number.isFinite(Number(p.lng))
-            )
-            .map((p: any) => ({
-              id: p.id,
-              name: p.name ?? "Place",
-              lat: Number(p.lat),
-              lng: Number(p.lng),
-              radiusMeters: Number(
-                p.radiusMeters ?? APP_CONFIG.defaultPlaceRadiusMeters
-              ),
-            }))
-        );
+        const mappedPlaces = circle.places
+          .filter(
+            (p: any) =>
+              p &&
+              Number.isFinite(Number(p.lat)) &&
+              Number.isFinite(Number(p.lng))
+          )
+          .map((p: any) => ({
+            id: p.id,
+            name: p.name ?? "Place",
+            lat: Number(p.lat),
+            lng: Number(p.lng),
+            radiusMeters: Number(
+              p.radiusMeters ?? APP_CONFIG.defaultPlaceRadiusMeters
+            ),
+          }));
+        setPlaces(mappedPlaces);
+        if (circle.id) {
+          void syncPlaceCache(circle.id, mappedPlaces).catch((e) =>
+            console.warn("Place cache sync failed:", e instanceof Error ? e.message : e)
+          );
+        }
       }
     },
     [setMembers, setMyRole, setRoles]
@@ -1104,9 +1117,11 @@ export default function MapScreen() {
         setPermissionChecked(true);
       }
 
-      // Flush due offline points (non-fatal so a failure never blocks boot).
+      // Flush due offline points + queued place events (non-fatal so a failure
+      // never blocks boot).
       if (!(await getSharingPaused().catch(() => false))) {
         await flushPendingLocations(userId).catch(() => undefined);
+        await flushPlaceEvents(userId).catch(() => undefined);
       }
 
       // Realtime is owned entirely by the appState effect below , subscribed
@@ -1206,6 +1221,7 @@ export default function MapScreen() {
     // Defer so setState isn't called synchronously inside the effect body.
     setTimeout(() => void reloadCircle(), 0);
     void syncPendingSharingState().catch(() => false);
+    void flushPlaceEvents(myUserId).catch(() => undefined);
 
     // Apply any sampling-mode change detected while backgrounded. Android
     // rejects starting the location foreground service from the background,
@@ -1492,8 +1508,9 @@ export default function MapScreen() {
     const channels: ReturnType<typeof supabase.channel>[] = [];
     const subId = ++mapRealtimeSeq;
 
-    // Place arrival/left events (written by the server geofence engine).
-    // Postgres Changes are RLS-protected by the place_events select policy.
+    // Place arrival/left events (detected on the phone and stored by
+    // report_place_event). Postgres Changes are RLS-protected by the
+    // place_events select policy.
     const eventsChannel = supabase.channel(`place-events:${circleId}:${myUserId}:${subId}`);
     eventsChannel
       .on(
@@ -1687,6 +1704,8 @@ export default function MapScreen() {
       setSelectedPlaceId(null);
       setCircleIdState(id);
       setCircleNameState(name);
+      // Old-circle places/state/queued events must not leak into the new one.
+      await clearLocalGeofenceForCircleSwitch().catch(() => undefined);
       await setCircleId(id);
       try {
         setCircleError(null);
@@ -1705,44 +1724,105 @@ export default function MapScreen() {
     [applyCircle]
   );
 
+  const uploadForegroundPoint = useCallback(
+    async (userId: string, basePoint: LocationPoint) => {
+      try {
+        let batteryLevel: number | null = null;
+        let isCharging = false;
+        try {
+          const level = await Battery.getBatteryLevelAsync();
+          const state = await Battery.getBatteryStateAsync();
+          batteryLevel = level >= 0 ? Math.round(level * 100) : null;
+          isCharging =
+            state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
+        } catch {
+          // Battery is optional; still send the location point.
+        }
+
+        const point: LocationPoint = {
+          ...basePoint,
+          batteryLevel,
+          isCharging,
+        };
+
+        // Durable-first: enqueue, then flush all due points. Failed sends stay
+        // queued with their backoff timestamp and are retried later.
+        const result = await queueAndUploadLocations(userId, [point]);
+        if (result.lastError) {
+          console.warn("Foreground upload queued for retry:", result.lastError);
+        }
+        // Also retry any queued arrival/left events on the upload cadence.
+        await flushPlaceEvents(userId).catch(() => undefined);
+      } catch (e) {
+        console.warn("Offline queue unavailable:", e instanceof Error ? e.message : e);
+      } finally {
+        foregroundUploadInFlightRef.current = false;
+      }
+    },
+    []
+  );
+
   const sendCurrentLocation = useCallback(async () => {
     // The OS background task owns writes while the app is not active.
-    if (AppState.currentState !== "active") return;
-    if (foregroundUploadInFlightRef.current) return;
-    foregroundUploadInFlightRef.current = true;
+    if (AppState.currentState !== "active" || !location) return;
+    const locationSnapshot = location;
 
-    try {
+    // Local buffering, geofence detection, sampling, and the upload decision
+    // are serialized so a 3s fix is never dropped while another is processing.
+    const task = foregroundLocalChainRef.current.then(async () => {
+      if (AppState.currentState !== "active") return;
+
       const userId = myUserId ?? (await getCurrentUserId());
-      if (!userId || !location) return;
+      if (!userId) return;
 
       // Paused sharing: keep showing my own dot, but send nothing.
       if (await getSharingPaused().catch(() => false)) return;
 
-      let batteryLevel: number | null = null;
-      let isCharging = false;
-      try {
-        const level = await Battery.getBatteryLevelAsync();
-        const state = await Battery.getBatteryStateAsync();
-        batteryLevel = level >= 0 ? Math.round(level * 100) : null;
-        isCharging =
-          state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
-      } catch {
-        // Battery is optional; still send the location point.
-      }
-
-      const point = {
-        lat: location.coords.latitude,
-        lng: location.coords.longitude,
-        batteryLevel,
-        isCharging,
-        accuracy: location.coords.accuracy ?? null,
-        speed: location.coords.speed ?? null,
-        recordedAt: new Date(location.timestamp ?? Date.now()).toISOString(),
+      const rawTimestamp = locationSnapshot.timestamp ?? Date.now();
+      const recordedAtMs = Number.isFinite(rawTimestamp) ? rawTimestamp : Date.now();
+      const basePoint: LocationPoint = {
+        lat: locationSnapshot.coords.latitude,
+        lng: locationSnapshot.coords.longitude,
+        accuracy: locationSnapshot.coords.accuracy ?? null,
+        speed: locationSnapshot.coords.speed ?? null,
+        recordedAt: new Date(recordedAtMs).toISOString(),
       };
 
+      // Every 3s fix goes to the local 48h buffer and phone-side arrival/left
+      // detection. Confirmed events are queued with a stable client event id
+      // and sent immediately, before the 30s/60s location upload.
+      try {
+        const newEvents = await processLocationFixForGeofence(
+          userId,
+          circleId,
+          basePoint
+        );
+        if (newEvents.length > 0) {
+          void flushPlaceEvents(userId).catch(() => undefined);
+        }
+      } catch (e) {
+        console.warn(
+          "Local geofence unavailable:",
+          e instanceof Error ? e.message : e
+        );
+      }
+
       // Use the same hysteresis-based movement state as background tracking,
-      // then apply the foreground cadence: 10s moving, 30s stationary.
-      const { mode } = await evaluateSampling([point]);
+      // then apply the foreground upload cadence: 30s moving, 60s stationary.
+      let mode: "moving" | "stationary" = "moving";
+      try {
+        const sampling = await evaluateSampling([basePoint]);
+        mode = sampling.mode;
+      } catch (e) {
+        console.warn(
+          "Sampling evaluation unavailable:",
+          e instanceof Error ? e.message : e
+        );
+      }
+
+      // Uploads run outside this local-processing chain so a slow network
+      // never delays local arrival/left detection for newer fixes.
+      if (foregroundUploadInFlightRef.current) return;
       const nowMs = Date.now();
       const lastCaptured = await getLastCapturedLocation().catch(() => null);
       if (
@@ -1755,22 +1835,23 @@ export default function MapScreen() {
         return;
       }
 
-      // Mark captured before upload so an offline phone cannot enqueue the
-      // same fix on the next watcher tick while retries are pending.
-      await setLastCapturedLocation(point.lat, point.lng, nowMs).catch(() => undefined);
+      // Mark in-flight/captured before any network work so the next watcher
+      // tick cannot schedule a duplicate upload while this one is pending.
+      foregroundUploadInFlightRef.current = true;
+      await setLastCapturedLocation(basePoint.lat, basePoint.lng, nowMs).catch(
+        () => undefined
+      );
+      void uploadForegroundPoint(userId, basePoint);
+    }).catch((e) => {
+      console.warn(
+        "Foreground location processing failed:",
+        e instanceof Error ? e.message : e
+      );
+    });
 
-      // Durable-first: enqueue, then flush all due points. Failed sends stay
-      // queued with their backoff timestamp and are retried later.
-      const result = await queueAndUploadLocations(userId, [point]);
-      if (result.lastError) {
-        console.warn("Foreground upload queued for retry:", result.lastError);
-      }
-    } catch (e) {
-      console.warn("Offline queue unavailable:", e instanceof Error ? e.message : e);
-    } finally {
-      foregroundUploadInFlightRef.current = false;
-    }
-  }, [location, myUserId]);
+    foregroundLocalChainRef.current = task;
+    await task;
+  }, [circleId, location, myUserId, uploadForegroundPoint]);
 
   useEffect(() => {
     if (!location) return;

@@ -20,7 +20,7 @@ const DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token";
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type PushKind = "sos" | "place_event" | "sos_cancel";
+type PushKind = "sos" | "place_event" | "sos_cancel" | "low_battery";
 
 type ServiceAccount = {
   project_id: string;
@@ -32,21 +32,39 @@ type ServiceAccount = {
 type ClaimedEvent = {
   kind: PushKind;
   id: string;
-  circle_id: string;
+  circle_id: string | null;
   user_id: string;
   actor_id?: string | null;
   actor_name?: string;
   display_name?: string | null;
   place_name?: string;
   event_type?: "arrived" | "left";
-  lat?: number;
-  lng?: number;
+  battery_level?: number | null;
+  is_charging?: boolean;
+  lat?: number | null;
+  lng?: number | null;
   created_at?: string;
+};
+
+type RecipientTarget = {
+  userId: string;
+  circleId: string | null;
+};
+
+type NotificationPrefRow = {
+  user_id: string;
+  place_alerts?: boolean | null;
+  low_battery_alerts?: boolean | null;
+  quiet_hours_enabled?: boolean | null;
+  quiet_start?: string | null;
+  quiet_end?: string | null;
+  timezone?: string | null;
 };
 
 type TokenRow = {
   user_id: string;
   token: string;
+  circle_id: string | null;
 };
 
 type FcmResult = {
@@ -322,34 +340,188 @@ async function rpc<T = any>(name: string, args: Record<string, unknown>): Promis
   });
 }
 
-async function getRecipientTokens(
-  circleId: string,
-  actorId: string | null,
-): Promise<TokenRow[]> {
-  const members = await restJson<{ user_id: string }[]>(
-    `circle_members?circle_id=eq.${encodeURIComponent(circleId)}&select=user_id`,
-  );
-  const userIds = (members ?? [])
-    .map((member) => member.user_id)
-    .filter(
-      (id): id is string =>
-        typeof id === "string" &&
-        id.length > 0 &&
-        (actorId === null || id !== actorId),
+/** Parses `"HH:MM"` or `"HH:MM:SS"` into minutes since midnight `[0, 1439]`. */
+export function parseClockMinutes(clock: string | null | undefined): number | null {
+  if (typeof clock !== "string") return null;
+  const match = clock.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes)) return null;
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+/** Returns current local minutes since midnight in an IANA timezone, falling back to UTC. */
+export function localMinutesInTimezone(
+  now: Date,
+  timeZone: string | null | undefined,
+): number {
+  const candidates =
+    typeof timeZone === "string" && timeZone.trim() ? [timeZone.trim(), "UTC"] : ["UTC"];
+  for (const tz of candidates) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: tz,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).formatToParts(now);
+      const hourRaw = Number(parts.find((p) => p.type === "hour")?.value ?? "0");
+      const minuteRaw = Number(parts.find((p) => p.type === "minute")?.value ?? "0");
+      if (Number.isFinite(hourRaw) && Number.isFinite(minuteRaw)) {
+        return (hourRaw % 24) * 60 + (minuteRaw % 60);
+      }
+    } catch {
+      // Invalid IANA timezone string: fall through to UTC.
+    }
+  }
+  return now.getUTCHours() * 60 + now.getUTCMinutes();
+}
+
+/** Evaluates whether `now` falls inside a user's configured quiet-hours window. */
+export function isWithinQuietHours(
+  pref: NotificationPrefRow | null | undefined,
+  now = new Date(),
+): boolean {
+  if (!pref?.quiet_hours_enabled) return false;
+  const start = parseClockMinutes(pref.quiet_start);
+  const end = parseClockMinutes(pref.quiet_end);
+  if (start === null || end === null || start === end) return false;
+
+  const current = localMinutesInTimezone(now, pref.timezone);
+  if (start < end) {
+    return current >= start && current < end;
+  }
+  // Overnight wrap (for example 22:00 to 07:00).
+  return current >= start || current < end;
+}
+
+/**
+ * Determines whether a recipient receives an inbox item and/or live FCM push.
+ * Emergency SOS and cancellations always bypass toggles and quiet hours.
+ */
+export function classifyRecipientDelivery(
+  kind: PushKind,
+  pref: NotificationPrefRow | null | undefined,
+  now = new Date(),
+): { allowInbox: boolean; allowPush: boolean } {
+  if (kind === "sos" || kind === "sos_cancel") {
+    return { allowInbox: true, allowPush: true };
+  }
+
+  const enabled =
+    kind === "place_event"
+      ? pref?.place_alerts !== false
+      : kind === "low_battery"
+        ? pref?.low_battery_alerts !== false
+        : true;
+
+  if (!enabled) {
+    return { allowInbox: false, allowPush: false };
+  }
+
+  return {
+    allowInbox: true,
+    allowPush: !isWithinQuietHours(pref, now),
+  };
+}
+
+async function getRecipientTargets(event: ClaimedEvent): Promise<RecipientTarget[]> {
+  if (event.kind === "low_battery") {
+    const actorCircles = await restJson<{ circle_id: string }[]>(
+      `circle_members?user_id=eq.${encodeURIComponent(event.user_id)}&select=circle_id&order=joined_at.asc`,
     );
+    const circleIds = Array.from(
+      new Set(
+        (actorCircles ?? [])
+          .map((row) => row.circle_id)
+          .filter((id): id is string => typeof id === "string" && id.length > 0),
+      ),
+    );
+    if (circleIds.length === 0) return [];
 
-  if (userIds.length === 0) return [];
+    const members = await restJson<{ user_id: string; circle_id: string }[]>(
+      `circle_members?circle_id=in.(${circleIds.join(",")})&select=user_id,circle_id&order=joined_at.asc`,
+    );
+    const byUser = new Map<string, string>();
+    for (const member of members ?? []) {
+      if (
+        typeof member.user_id === "string" &&
+        member.user_id.length > 0 &&
+        member.user_id !== event.user_id &&
+        typeof member.circle_id === "string" &&
+        !byUser.has(member.user_id)
+      ) {
+        byUser.set(member.user_id, member.circle_id);
+      }
+    }
+    return Array.from(byUser.entries()).map(([userId, circleId]) => ({
+      userId,
+      circleId,
+    }));
+  }
 
-  const tokens = await restJson<TokenRow[]>(
+  if (!event.circle_id) return [];
+  const members = await restJson<{ user_id: string }[]>(
+    `circle_members?circle_id=eq.${encodeURIComponent(event.circle_id)}&select=user_id`,
+  );
+  const excludeUserId = event.kind === "sos_cancel" ? null : event.user_id;
+  const seen = new Set<string>();
+  const targets: RecipientTarget[] = [];
+  for (const member of members ?? []) {
+    const uid = member.user_id;
+    if (
+      typeof uid === "string" &&
+      uid.length > 0 &&
+      (excludeUserId === null || uid !== excludeUserId) &&
+      !seen.has(uid)
+    ) {
+      seen.add(uid);
+      targets.push({ userId: uid, circleId: event.circle_id });
+    }
+  }
+  return targets;
+}
+
+async function getNotificationPreferencesByUser(
+  userIds: string[],
+): Promise<Map<string, NotificationPrefRow>> {
+  const map = new Map<string, NotificationPrefRow>();
+  if (userIds.length === 0) return map;
+
+  const rows = await restJson<NotificationPrefRow[]>(
+    `notification_preferences?user_id=in.(${userIds.join(",")})&select=user_id,place_alerts,low_battery_alerts,quiet_hours_enabled,quiet_start,quiet_end,timezone`,
+  );
+  for (const row of rows ?? []) {
+    if (row?.user_id) map.set(row.user_id, row);
+  }
+  return map;
+}
+
+async function getTokensForTargets(targets: RecipientTarget[]): Promise<TokenRow[]> {
+  if (targets.length === 0) return [];
+  const circleByUser = new Map<string, string | null>();
+  for (const t of targets) {
+    if (!circleByUser.has(t.userId)) circleByUser.set(t.userId, t.circleId);
+  }
+  const userIds = Array.from(circleByUser.keys());
+  const tokens = await restJson<{ user_id: string; token: string }[]>(
     `push_tokens?provider=eq.fcm&user_id=in.(${userIds.join(",")})&select=user_id,token`,
   );
-  return (tokens ?? []).filter(
-    (row) =>
-      row &&
-      typeof row.user_id === "string" &&
-      typeof row.token === "string" &&
-      row.token.length > 0,
-  );
+  return (tokens ?? [])
+    .filter(
+      (row) =>
+        row &&
+        typeof row.user_id === "string" &&
+        typeof row.token === "string" &&
+        row.token.length > 0,
+    )
+    .map((row) => ({
+      user_id: row.user_id,
+      token: row.token,
+      circle_id: circleByUser.get(row.user_id) ?? null,
+    }));
 }
 
 async function getDeliveredTokens(kind: PushKind, id: string): Promise<Set<string>> {
@@ -400,7 +572,16 @@ async function deleteInvalidToken(token: string): Promise<void> {
   }
 }
 
-function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unknown> {
+export function buildFcmMessage(
+  recipient: TokenRow | string,
+  event: ClaimedEvent,
+): Record<string, unknown> {
+  const token = typeof recipient === "string" ? recipient : recipient.token;
+  const targetCircleId =
+    (typeof recipient === "string" ? event.circle_id : recipient.circle_id) ??
+    event.circle_id ??
+    "";
+
   if (event.kind === "sos_cancel") {
     // Data-only, high priority: wakes the Android app's native FCM handler in
     // foreground/background and stops any ringing SOS alarm without showing a
@@ -410,7 +591,7 @@ function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unk
       data: {
         type: "sos_cancelled",
         event_id: event.id,
-        circle_id: event.circle_id,
+        circle_id: targetCircleId,
         user_id: event.user_id,
         actor_id: event.actor_id ?? "",
         url: "safecordon://map",
@@ -423,17 +604,22 @@ function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unk
   }
 
   const isSos = event.kind === "sos";
+  const isLowBattery = event.kind === "low_battery";
   const name = isSos
     ? clip(event.display_name || "Someone", 80)
     : clip(event.actor_name || "Someone", 80);
   const place = clip(event.place_name || "a place", 120);
+  const batteryLevel =
+    typeof event.battery_level === "number" && Number.isFinite(event.battery_level)
+      ? Math.max(0, Math.min(100, Math.round(event.battery_level)))
+      : null;
 
   let title: string;
   let body: string;
   const data: Record<string, string> = {
-    type: isSos ? "sos" : "place_event",
+    type: isSos ? "sos" : isLowBattery ? "low_battery" : "place_event",
     event_id: event.id,
-    circle_id: event.circle_id,
+    circle_id: targetCircleId,
     user_id: event.user_id,
     url: "safecordon://map",
   };
@@ -441,6 +627,15 @@ function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unk
   if (isSos) {
     title = `SOS from ${name}`;
     body = `${name} needs help. Tap to see their location.`;
+    data.lat = String(event.lat ?? "");
+    data.lng = String(event.lng ?? "");
+  } else if (isLowBattery) {
+    title = "Low battery alert";
+    body =
+      batteryLevel !== null
+        ? `${name}'s phone battery is at ${batteryLevel}%`
+        : `${name}'s phone battery is below 15%`;
+    data.battery_level = batteryLevel !== null ? String(batteryLevel) : "";
     data.lat = String(event.lat ?? "");
     data.lng = String(event.lng ?? "");
   } else {
@@ -461,6 +656,8 @@ function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unk
     data.body = clip(body, 220);
   }
 
+  const channelId = isSos ? "sos_ring" : isLowBattery ? "battery" : "places";
+
   return {
     token,
     notification: {
@@ -472,7 +669,7 @@ function buildFcmMessage(token: string, event: ClaimedEvent): Record<string, unk
       priority: "high",
       ttl: isSos ? "1800s" : "3600s",
       notification: {
-        channel_id: isSos ? "sos_ring" : "places",
+        channel_id: channelId,
         sound: isSos ? "sos_alarm" : "default",
         tag: `${event.kind}:${event.id}`,
         notification_priority: isSos ? "PRIORITY_MAX" : "PRIORITY_HIGH",
@@ -557,15 +754,18 @@ async function sendFcmMessage(
   }
 }
 
-function buildInboxEntry(
+export function buildInboxEntry(
   event: ClaimedEvent,
   recipientUserId: string,
+  recipientCircleId: string | null = event.circle_id,
 ): Record<string, unknown> | null {
+  const circleId = recipientCircleId ?? event.circle_id ?? null;
+
   if (event.kind === "sos") {
     const name = clip(event.display_name || "Someone", 80);
     return {
       user_id: recipientUserId,
-      circle_id: event.circle_id,
+      circle_id: circleId,
       kind: "sos",
       category: "sos",
       title: clip(`SOS from ${name}`, 100),
@@ -577,7 +777,7 @@ function buildInboxEntry(
       dedupe_key: `sos:${event.id}`,
       payload: {
         event_id: event.id,
-        circle_id: event.circle_id,
+        circle_id: circleId,
         user_id: event.user_id,
         lat: event.lat ?? null,
         lng: event.lng ?? null,
@@ -593,7 +793,7 @@ function buildInboxEntry(
     const name = clip(event.actor_name || "Someone", 80);
     return {
       user_id: recipientUserId,
-      circle_id: event.circle_id,
+      circle_id: circleId,
       kind: "sos_cancel",
       category: "sos",
       title: "SOS cancelled",
@@ -605,7 +805,7 @@ function buildInboxEntry(
       dedupe_key: `sos_cancel:${event.id}`,
       payload: {
         event_id: event.id,
-        circle_id: event.circle_id,
+        circle_id: circleId,
         user_id: event.user_id,
         actor_id: event.actor_id ?? null,
       },
@@ -619,7 +819,7 @@ function buildInboxEntry(
     const eventType = event.event_type === "left" ? "left" : "arrived";
     return {
       user_id: recipientUserId,
-      circle_id: event.circle_id,
+      circle_id: circleId,
       kind: "place_event",
       category: "places",
       title: "Place alert",
@@ -634,10 +834,45 @@ function buildInboxEntry(
       dedupe_key: `place_event:${event.id}`,
       payload: {
         event_id: event.id,
-        circle_id: event.circle_id,
+        circle_id: circleId,
         user_id: event.user_id,
         place_name: place,
         event_type: eventType,
+      },
+      created_at: event.created_at ?? new Date().toISOString(),
+    };
+  }
+
+  if (event.kind === "low_battery") {
+    const name = clip(event.actor_name || "Someone", 80);
+    const batteryLevel =
+      typeof event.battery_level === "number" && Number.isFinite(event.battery_level)
+        ? Math.max(0, Math.min(100, Math.round(event.battery_level)))
+        : null;
+    return {
+      user_id: recipientUserId,
+      circle_id: circleId,
+      kind: "low_battery",
+      category: "battery",
+      title: "Low battery alert",
+      body: clip(
+        batteryLevel !== null
+          ? `${name}'s phone battery is at ${batteryLevel}%`
+          : `${name}'s phone battery is below 15%`,
+        220,
+      ),
+      actor_user_id: event.user_id,
+      actor_name: name,
+      event_ref: event.id,
+      action_url: "safecordon://map",
+      dedupe_key: `low_battery:${event.id}`,
+      payload: {
+        event_id: event.id,
+        circle_id: circleId,
+        user_id: event.user_id,
+        battery_level: batteryLevel,
+        lat: event.lat ?? null,
+        lng: event.lng ?? null,
       },
       created_at: event.created_at ?? new Date().toISOString(),
     };
@@ -648,12 +883,16 @@ function buildInboxEntry(
 
 async function recordUserNotifications(
   event: ClaimedEvent,
-  recipients: TokenRow[],
+  targets: RecipientTarget[],
 ): Promise<void> {
-  const uniqueUserIds = Array.from(new Set(recipients.map((r) => r.user_id)));
-  const rows = uniqueUserIds
-    .map((userId) => buildInboxEntry(event, userId))
-    .filter((row): row is Record<string, unknown> => row !== null);
+  const seen = new Set<string>();
+  const rows: Record<string, unknown>[] = [];
+  for (const target of targets) {
+    if (seen.has(target.userId)) continue;
+    seen.add(target.userId);
+    const entry = buildInboxEntry(event, target.userId, target.circleId);
+    if (entry) rows.push(entry);
+  }
 
   if (rows.length === 0) return;
 
@@ -684,10 +923,42 @@ async function recordUserNotifications(
 }
 
 async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
-  // Cancel messages go to every circle member (including the canceller's
-  // other devices) so any ringing alarm stops. Normal events exclude sender.
-  const actorId = event.kind === "sos_cancel" ? null : event.user_id;
-  const tokens = await getRecipientTokens(event.circle_id, actorId);
+  const targets = await getRecipientTargets(event);
+  if (targets.length === 0) {
+    return { sent: 0, alreadySent: 0, invalidTokens: 0, transientFailures: 0 };
+  }
+
+  const requiresPrefs =
+    event.kind === "place_event" || event.kind === "low_battery";
+  const prefsByUser = requiresPrefs
+    ? await getNotificationPreferencesByUser(targets.map((t) => t.userId))
+    : new Map<string, NotificationPrefRow>();
+
+  const now = new Date();
+  const inboxTargets: RecipientTarget[] = [];
+  const pushTargets: RecipientTarget[] = [];
+
+  for (const target of targets) {
+    const verdict = classifyRecipientDelivery(
+      event.kind,
+      prefsByUser.get(target.userId),
+      now,
+    );
+    if (verdict.allowInbox) inboxTargets.push(target);
+    if (verdict.allowPush) pushTargets.push(target);
+  }
+
+  // Record inbox entries for all eligible recipients (including quiet-hours
+  // recipients, who stay silent on push but still see activity inside the app).
+  if (inboxTargets.length > 0) {
+    await recordUserNotifications(event, inboxTargets);
+  }
+
+  if (pushTargets.length === 0) {
+    return { sent: 0, alreadySent: 0, invalidTokens: 0, transientFailures: 0 };
+  }
+
+  const tokens = await getTokensForTargets(pushTargets);
   if (tokens.length === 0) {
     return { sent: 0, alreadySent: 0, invalidTokens: 0, transientFailures: 0 };
   }
@@ -718,14 +989,14 @@ async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
         let result = await sendFcmMessage(
           account.project_id,
           accessToken,
-          buildFcmMessage(recipient.token, event),
+          buildFcmMessage(recipient, event),
         );
         if (result.status === 401) {
           accessToken = await getGoogleAccessToken(true);
           result = await sendFcmMessage(
             account.project_id,
             accessToken,
-            buildFcmMessage(recipient.token, event),
+            buildFcmMessage(recipient, event),
           );
         }
         return { recipient, result };
@@ -756,7 +1027,6 @@ async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
         event.id,
         successfulRecipients.map((r) => r.token),
       );
-      await recordUserNotifications(event, successfulRecipients);
       sent += successfulRecipients.length;
     }
   }
@@ -764,7 +1034,7 @@ async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
   return { sent, alreadySent, invalidTokens, transientFailures };
 }
 
-Deno.serve(async (request: Request) => {
+async function handlePushRequest(request: Request): Promise<Response> {
   if (request.method !== "POST") {
     return jsonResponse({ error: "Method not allowed" }, 405);
   }
@@ -788,7 +1058,12 @@ Deno.serve(async (request: Request) => {
 
   const kind = payload?.kind;
   const id = String(payload?.id ?? "");
-  if (kind !== "sos" && kind !== "place_event" && kind !== "sos_cancel") {
+  if (
+    kind !== "sos" &&
+    kind !== "place_event" &&
+    kind !== "sos_cancel" &&
+    kind !== "low_battery"
+  ) {
     return jsonResponse({ error: "Unsupported push kind" }, 400);
   }
   const validId =
@@ -838,4 +1113,8 @@ Deno.serve(async (request: Request) => {
     );
     return jsonResponse({ error: "Push dispatch failed" }, 500);
   }
-});
+}
+
+if (typeof Deno !== "undefined" && typeof Deno.serve === "function") {
+  Deno.serve(handlePushRequest);
+}

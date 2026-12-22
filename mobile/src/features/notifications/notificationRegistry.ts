@@ -27,6 +27,7 @@ export const NOTIFICATION_FILTERS: readonly {
   { id: "unread", label: "Unread" },
   { id: "sos", label: "SOS" },
   { id: "places", label: "Places" },
+  { id: "battery", label: "Battery" },
 ];
 
 const DEFAULT_VISUAL: NotificationVisual = {
@@ -78,6 +79,25 @@ const REGISTRY = new Map<string, KindResolver>([
       };
     },
   ],
+  [
+    "low_battery",
+    (item) => {
+      const rawLevel =
+        typeof item.payload?.battery_level === "number"
+          ? item.payload.battery_level
+          : Number(item.payload?.battery_level);
+      const badgeLabel =
+        item.payload?.battery_level != null && Number.isFinite(rawLevel)
+          ? `${Math.max(0, Math.min(100, Math.round(rawLevel)))}% battery`
+          : "Low battery";
+      return {
+        icon: "battery-dead-outline",
+        accentColor: "#D97706",
+        softBg: "#FEF3C7",
+        badgeLabel,
+      };
+    },
+  ],
 ]);
 
 /**
@@ -102,21 +122,35 @@ export function resolveNotificationVisual(
   return typeof resolver === "function" ? resolver(item) : resolver;
 }
 
-/** Extracts map focus target if the notification relates to a member/location. */
-export function resolveNotificationMapFocus(
-  item: UserNotificationDto
+/**
+ * Extracts a map focus target from either a stored notification payload or an
+ * incoming OS push data map.
+ */
+export function parseMapFocusFromPayload(
+  payload: Record<string, unknown> | null | undefined,
+  fallback?: { circleId?: string | null; userId?: string | null }
 ): PendingMapFocus | null {
-  const payload = item.payload ?? {};
+  const data = payload ?? {};
   const circleId =
-    (typeof payload.circle_id === "string" && payload.circle_id) ||
-    item.circleId ||
+    (typeof data.circle_id === "string" && data.circle_id) ||
+    fallback?.circleId ||
     null;
   const userId =
-    (typeof payload.user_id === "string" && payload.user_id) ||
-    item.actorUserId ||
+    (typeof data.user_id === "string" && data.user_id) ||
+    fallback?.userId ||
     null;
-  const rawLat = typeof payload.lat === "number" ? payload.lat : Number(payload.lat);
-  const rawLng = typeof payload.lng === "number" ? payload.lng : Number(payload.lng);
+  const rawLat =
+    data.lat != null && data.lat !== ""
+      ? typeof data.lat === "number"
+        ? data.lat
+        : Number(data.lat)
+      : NaN;
+  const rawLng =
+    data.lng != null && data.lng !== ""
+      ? typeof data.lng === "number"
+        ? data.lng
+        : Number(data.lng)
+      : NaN;
   const lat = Number.isFinite(rawLat) ? rawLat : null;
   const lng = Number.isFinite(rawLng) ? rawLng : null;
 
@@ -124,6 +158,16 @@ export function resolveNotificationMapFocus(
     return null;
   }
   return { circleId, userId, lat, lng };
+}
+
+/** Extracts map focus target if the notification relates to a member/location. */
+export function resolveNotificationMapFocus(
+  item: UserNotificationDto
+): PendingMapFocus | null {
+  return parseMapFocusFromPayload(item.payload, {
+    circleId: item.circleId,
+    userId: item.actorUserId,
+  });
 }
 
 function startOfLocalDay(date: Date): Date {

@@ -1,11 +1,12 @@
 import Constants from "expo-constants";
 import { Platform } from "react-native";
 
-import { getOrCreateDeviceKey } from "@/lib/db";
+import { getLocalValue, getOrCreateDeviceKey, setLocalValue } from "@/lib/db";
 import { getCurrentUserId, requireUserId, supabase } from "@/lib/supabase";
+import { isPassiveSyncRevoked } from "./devicePolicy";
 import type { UserDeviceDto } from "../types";
 
-let loginSyncInProgress = false;
+let loginSyncDepth = 0;
 
 function mapDeviceRow(row: any, currentKey: string): UserDeviceDto {
   const platform =
@@ -41,7 +42,47 @@ function currentDeviceMetadata() {
 }
 
 export function isDeviceLoginSyncInProgress(): boolean {
-  return loginSyncInProgress;
+  return loginSyncDepth > 0;
+}
+
+/**
+ * Runs an interactive login flow with login-sync protection active before the
+ * auth event fires, preventing `onAuthStateChange` from treating a returning
+ * device's prior `revoked_at` timestamp as a remote sign-out.
+ */
+export async function withDeviceLoginSync<T>(fn: () => Promise<T>): Promise<T> {
+  loginSyncDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    loginSyncDepth = Math.max(0, loginSyncDepth - 1);
+  }
+}
+
+async function retireLegacyDeviceKeyIfNeeded(currentKey: string): Promise<void> {
+  try {
+    const legacyKey = await getLocalValue("legacyDeviceKey");
+    if (!legacyKey || legacyKey === currentKey) {
+      if (legacyKey) await setLocalValue("legacyDeviceKey", null).catch(() => undefined);
+      return;
+    }
+    const { error } = await supabase.rpc("revoke_device_by_key", {
+      p_device_key: legacyKey,
+    });
+    if (!error) {
+      await setLocalValue("legacyDeviceKey", null).catch(() => undefined);
+    }
+  } catch {
+    // Retry on the next device sync if offline.
+  }
+}
+
+function isMissingRpcError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  return (
+    error.code === "PGRST202" ||
+    /could not find the function|revoke_other_user_devices/i.test(error.message ?? "")
+  );
 }
 
 /**
@@ -53,7 +94,7 @@ export async function syncCurrentDevice(options?: {
   isLogin?: boolean;
 }): Promise<{ revoked: boolean; device?: UserDeviceDto }> {
   const isLogin = options?.isLogin === true;
-  if (isLogin) loginSyncInProgress = true;
+  if (isLogin) loginSyncDepth += 1;
   try {
     const userId = await getCurrentUserId();
     if (!userId) return { revoked: false };
@@ -75,12 +116,15 @@ export async function syncCurrentDevice(options?: {
     }
     const row = Array.isArray(data) ? data[0] : data;
     if (!row?.id) return { revoked: false };
+
+    await retireLegacyDeviceKeyIfNeeded(deviceKey);
+
     const mapped = mapDeviceRow(row, deviceKey);
-    return { revoked: !isLogin && mapped.revokedAt !== null, device: mapped };
+    return { revoked: isPassiveSyncRevoked(mapped, isLogin), device: mapped };
   } catch {
     return { revoked: false };
   } finally {
-    if (isLogin) loginSyncInProgress = false;
+    if (isLogin) loginSyncDepth = Math.max(0, loginSyncDepth - 1);
   }
 }
 
@@ -102,6 +146,36 @@ export async function revokeDevice(deviceId: string): Promise<void> {
     p_device_id: deviceId,
   });
   if (error) throw new Error(error.message);
+}
+
+/**
+ * Remotely revokes every signed-in device except the current phone, also
+ * invalidating other Supabase Auth refresh tokens while keeping this device
+ * signed in. Falls back gracefully if migration 0018 has not been applied.
+ */
+export async function revokeOtherDevices(): Promise<{ revokedCount: number }> {
+  await requireUserId();
+  const currentKey = await getOrCreateDeviceKey();
+
+  const { data, error } = await supabase.rpc("revoke_other_user_devices", {
+    p_current_device_key: currentKey,
+  });
+
+  let revokedCount = 0;
+  if (!error) {
+    revokedCount = typeof data === "number" ? data : 0;
+  } else if (isMissingRpcError(error)) {
+    const devices = await getMyDevices();
+    const others = devices.filter((d) => !d.isCurrent);
+    await Promise.all(others.map((d) => revokeDevice(d.id)));
+    revokedCount = others.length;
+  } else {
+    throw new Error(error.message);
+  }
+
+  // Invalidate other devices' Supabase refresh tokens while keeping this phone's session.
+  await supabase.auth.signOut({ scope: "others" }).catch(() => undefined);
+  return { revokedCount };
 }
 
 /** Best-effort marks the current device inactive during local sign-out. */

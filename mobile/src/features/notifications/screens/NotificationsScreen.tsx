@@ -68,11 +68,17 @@ function emptyStateCopy(filter: NotificationFilter): {
         title: "No place alerts yet",
         body: "Arrivals and departures from your saved places will show up here.",
       };
+    case "battery":
+      return {
+        icon: "battery-dead-outline",
+        title: "No low battery alerts",
+        body: "Alerts when a circle member's battery drops below 15% will appear here.",
+      };
     default:
       return {
         icon: "notifications-off-outline",
         title: "No notifications yet",
-        body: "Circle SOS alerts and place notifications delivered to you will appear here.",
+        body: "Circle SOS, place, and low battery alerts delivered to you will appear here.",
       };
   }
 }

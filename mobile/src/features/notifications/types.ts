@@ -1,6 +1,6 @@
 export type NotificationCategory = "sos" | "places" | "circle" | "battery" | "general";
 
-export type NotificationFilter = "all" | "unread" | "sos" | "places";
+export type NotificationFilter = "all" | "unread" | "sos" | "places" | "battery";
 
 export interface UserNotificationDto {
   id: string;

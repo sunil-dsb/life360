@@ -7,6 +7,11 @@ import {
   getSharingPaused,
   setLastCapturedLocation,
 } from "@/lib/db";
+import { signOutUser } from "@/features/auth/services/auth";
+import {
+  isDeviceLoginSyncInProgress,
+  syncCurrentDevice,
+} from "@/features/settings/services/devices";
 import { getCurrentUserId } from "@/lib/supabase";
 import { flushPendingLocations, newPointId } from "../services/locationQueue";
 import { BACKGROUND_LOCATION_TASK } from "./constants";
@@ -49,6 +54,19 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
   try {
     const userId = await getCurrentUserId();
     if (!userId) return;
+
+    // If another phone remotely revoked this session while the app was closed,
+    // stop background tracking and clear local state immediately on wake-up.
+    // Network failures return { revoked: false } so offline phones keep queuing.
+    if (!isDeviceLoginSyncInProgress()) {
+      const dev = await syncCurrentDevice({ isLogin: false }).catch(() => ({
+        revoked: false,
+      }));
+      if (dev.revoked) {
+        await signOutUser().catch(() => undefined);
+        return;
+      }
+    }
 
     // User paused sharing , record nothing while paused.
     const paused = await getSharingPaused().catch(() => false);

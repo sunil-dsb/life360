@@ -45,9 +45,8 @@ import {
 import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { MAP_STYLES, MAP_STYLE_GROUPS, type MapStyleId } from "@/lib/mapStyles";
 import { APP_CONFIG } from "@/lib/config";
-import { signOutUser } from "@/features/auth/services/auth";
+import { verifyActiveDeviceSession } from "@/features/auth/services/remoteSignOut";
 import { getCircle as apiGetCircle, getMyCircles } from "@/features/circles/services/circles";
-import { syncCurrentDevice } from "@/features/settings/services/devices";
 import {
   DEFAULT_CIRCLE_ICON,
   normalizeCircleIcon,
@@ -116,6 +115,7 @@ import { PermissionChecklistSheet } from "@/features/permissions/components/Perm
 import { LocationSettingsModal } from "@/features/permissions/components/LocationSettingsModal";
 import { stopSosAlarm } from "@/features/notifications/services/sosAlarm";
 import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
+import type { PendingMapFocus } from "@/features/notifications/types";
 
 const WATCH_DISTANCE_INTERVAL = 0; // meters , time-based, live feel
 const WATCH_TIME_INTERVAL = 3000; // ms , 3s sampling
@@ -341,6 +341,7 @@ export default function MapScreen() {
   const refreshUnreadNotifications = useNotificationInboxStore(
     (s) => s.refreshUnreadCount
   );
+  const pendingMapFocus = useNotificationInboxStore((s) => s.pendingMapFocus);
   const consumePendingMapFocus = useNotificationInboxStore(
     (s) => s.consumePendingMapFocus
   );
@@ -1235,6 +1236,41 @@ export default function MapScreen() {
     }, [])
   );
 
+  const focusCircleAndTarget = useCallback(
+    async (
+      targetCircleId: string,
+      currentActiveCircleId: string | null,
+      focusTarget: PendingMapFocus | null,
+      isCancelled: () => boolean
+    ) => {
+      const latest = await apiGetCircle(targetCircleId).catch(() => null);
+      if (isCancelled() || !latest) return;
+      if (focusTarget?.circleId && focusTarget.circleId !== currentActiveCircleId) {
+        await setCircleId(latest.id).catch(() => undefined);
+      }
+      setCircleIdState(latest.id);
+      applyCircle(latest);
+      if (!focusTarget) return;
+
+      setSelectedPlaceId(null);
+      const matched = focusTarget.userId
+        ? latest.members?.find((m: any) => m.userId === focusTarget.userId)
+        : null;
+      if (matched) {
+        setSelectedMember(matched.userId);
+        setActivePanel("member");
+      } else if (
+        focusTarget.lat != null &&
+        focusTarget.lng != null &&
+        Number.isFinite(focusTarget.lat) &&
+        Number.isFinite(focusTarget.lng)
+      ) {
+        focusCamera(focusTarget.lat, focusTarget.lng, 16);
+      }
+    },
+    [applyCircle, focusCamera]
+  );
+
   // --- Refresh permissions, circle snapshot, notifications, and device status on focus ---
   useFocusEffect(
     useCallback(() => {
@@ -1247,51 +1283,50 @@ export default function MapScreen() {
         const focusTarget = consumePendingMapFocus();
         const targetCircleId = focusTarget?.circleId ?? activeId;
         if (!cancelled && targetCircleId) {
-          const latest = await apiGetCircle(targetCircleId).catch(() => null);
-          if (!cancelled && latest) {
-            if (focusTarget?.circleId && focusTarget.circleId !== activeId) {
-              await setCircleId(latest.id).catch(() => undefined);
-            }
-            setCircleIdState(latest.id);
-            applyCircle(latest);
-            if (focusTarget) {
-              setSelectedPlaceId(null);
-              const matched = focusTarget.userId
-                ? latest.members?.find((m: any) => m.userId === focusTarget.userId)
-                : null;
-              if (matched) {
-                setSelectedMember(matched.userId);
-                setActivePanel("member");
-              } else if (
-                focusTarget.lat != null &&
-                focusTarget.lng != null &&
-                Number.isFinite(focusTarget.lat) &&
-                Number.isFinite(focusTarget.lng)
-              ) {
-                focusCamera(focusTarget.lat, focusTarget.lng, 16);
-              }
-            }
-          }
+          await focusCircleAndTarget(
+            targetCircleId,
+            activeId,
+            focusTarget,
+            () => cancelled || !mountedRef.current
+          );
         }
-        const dev = await syncCurrentDevice({ isLogin: false });
-        if (!cancelled && dev.revoked) {
-          await signOutUser();
-          useAuthStore.getState().clearAuth();
-          router.replace("/");
+        if (!cancelled) {
+          await verifyActiveDeviceSession({ notifyUser: true });
         }
       })();
       return () => {
         cancelled = true;
       };
     }, [
-      applyCircle,
       consumePendingMapFocus,
-      focusCamera,
+      focusCircleAndTarget,
       refreshPermissionState,
       refreshUnreadNotifications,
-      router,
     ])
   );
+
+  // Focus the map when tapping an OS push notification while already on Map.
+  useEffect(() => {
+    if (!pendingMapFocus || appState !== "active") return;
+    let cancelled = false;
+    const focusTarget = consumePendingMapFocus();
+    if (!focusTarget) return;
+    void (async () => {
+      const activeId = await getCircleId().catch(() => null);
+      const targetCircleId = focusTarget.circleId ?? activeId;
+      if (!cancelled && targetCircleId) {
+        await focusCircleAndTarget(
+          targetCircleId,
+          activeId,
+          focusTarget,
+          () => cancelled || !mountedRef.current
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [appState, consumePendingMapFocus, focusCircleAndTarget, pendingMapFocus]);
 
   // Restore the active SOS state after launch/foreground: the sender can cancel
   // their SOS, and receivers who missed the live broadcast can still stop or
@@ -1615,7 +1650,7 @@ export default function MapScreen() {
     try {
       const level = await Battery.getBatteryLevelAsync();
       const state = await Battery.getBatteryStateAsync();
-      batteryLevel = Math.round(level * 100);
+      batteryLevel = level >= 0 ? Math.round(level * 100) : null;
       isCharging =
         state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
     } catch {

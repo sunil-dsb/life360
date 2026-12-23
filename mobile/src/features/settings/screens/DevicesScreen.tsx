@@ -26,6 +26,7 @@ import {
   GLASS_PURPLE,
   SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
+import { formatOsVersionLabel } from "../services/devicePolicy";
 import {
   getMyDevices,
   revokeDevice,
@@ -195,7 +196,7 @@ export default function DevicesScreen() {
           <>
             {devices.map((device) => {
               const metaParts = [
-                device.osVersion,
+                formatOsVersionLabel(device.osVersion),
                 device.appVersion ? `v${device.appVersion}` : null,
               ].filter(Boolean);
 

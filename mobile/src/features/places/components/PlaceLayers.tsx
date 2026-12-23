@@ -17,6 +17,10 @@ export type MapPlace = {
 type PlaceCirclesProps = {
   places: MapPlace[];
   selectedPlaceId?: string | null;
+  /** Optional unique accent color (e.g. lime/sky when inspecting a place alert). */
+  accentColor?: string | null;
+  /** Render the geofence outline as a dashed highlight ring. */
+  dashed?: boolean;
 };
 
 /**
@@ -29,11 +33,17 @@ type PlaceCirclesProps = {
  */
 const PLACE_CIRCLE_SOURCE_ID = "selected-place-circle";
 
-export function PlaceCircles({ places, selectedPlaceId = null }: PlaceCirclesProps) {
+export function PlaceCircles({
+  places,
+  selectedPlaceId = null,
+  accentColor = null,
+  dashed = false,
+}: PlaceCirclesProps) {
   const selectedPlace = selectedPlaceId
     ? places.find((place) => place.id === selectedPlaceId)
     : null;
   if (!selectedPlace) return null;
+  const strokeColor = accentColor || GLASS_PURPLE;
 
   return (
     <GeoJSONSource
@@ -49,20 +59,36 @@ export function PlaceCircles({ places, selectedPlaceId = null }: PlaceCirclesPro
         id={`${PLACE_CIRCLE_SOURCE_ID}-fill`}
         source={PLACE_CIRCLE_SOURCE_ID}
         paint={{
-          "fill-color": GLASS_PURPLE,
-          "fill-opacity": 0.18,
+          "fill-color": strokeColor,
+          "fill-opacity": dashed ? 0.2 : 0.18,
         }}
       />
-      <Layer
-        type="line"
-        id={`${PLACE_CIRCLE_SOURCE_ID}-line`}
-        source={PLACE_CIRCLE_SOURCE_ID}
-        paint={{
-          "line-color": GLASS_PURPLE,
-          "line-width": 2,
-          "line-opacity": 0.7,
-        }}
-      />
+      {dashed ? (
+        <Layer
+          key="dashed"
+          type="line"
+          id={`${PLACE_CIRCLE_SOURCE_ID}-line-dashed`}
+          source={PLACE_CIRCLE_SOURCE_ID}
+          paint={{
+            "line-color": strokeColor,
+            "line-width": 3.2,
+            "line-opacity": 0.95,
+            "line-dasharray": [2.2, 1.6],
+          }}
+        />
+      ) : (
+        <Layer
+          key="solid"
+          type="line"
+          id={`${PLACE_CIRCLE_SOURCE_ID}-line`}
+          source={PLACE_CIRCLE_SOURCE_ID}
+          paint={{
+            "line-color": strokeColor,
+            "line-width": 2,
+            "line-opacity": 0.7,
+          }}
+        />
+      )}
     </GeoJSONSource>
   );
 }
@@ -70,6 +96,10 @@ export function PlaceCircles({ places, selectedPlaceId = null }: PlaceCirclesPro
 type PlaceMarkersProps = {
   places: MapPlace[];
   selectedPlaceId?: string | null;
+  accentColor?: string | null;
+  accentSoftBg?: string | null;
+  iconOverride?: keyof typeof Ionicons.glyphMap | null;
+  selectedLabelPrefix?: string | null;
   onPlacePress?: (place: MapPlace) => void;
 };
 
@@ -77,6 +107,10 @@ type PlaceMarkersProps = {
 export function PlaceMarkers({
   places,
   selectedPlaceId = null,
+  accentColor = null,
+  accentSoftBg = null,
+  iconOverride = null,
+  selectedLabelPrefix = null,
   onPlacePress,
 }: PlaceMarkersProps) {
   const orderedPlaces = [
@@ -88,13 +122,21 @@ export function PlaceMarkers({
     <>
       {orderedPlaces.map((place) => {
         const isSelected = selectedPlaceId === place.id;
-        const iconName = iconForKind(placeKindFromName(place.name)) as keyof typeof Ionicons.glyphMap;
+        const defaultIcon = iconForKind(placeKindFromName(place.name)) as keyof typeof Ionicons.glyphMap;
+        const iconName = isSelected && iconOverride ? iconOverride : defaultIcon;
+        const pinColor = isSelected && accentColor ? accentColor : GLASS_PURPLE;
+        const pinBg = isSelected && accentSoftBg ? accentSoftBg : "#FFFFFF";
+        const labelText =
+          isSelected && selectedLabelPrefix
+            ? `${selectedLabelPrefix} · ${place.name}`
+            : place.name;
         return (
           <Marker
             key={`place-${place.id}`}
             id={`place-${place.id}`}
             lngLat={[place.lng, place.lat]}
             anchor="bottom"
+            style={isSelected && accentColor ? { zIndex: 42 } : undefined}
             onPress={
               onPlacePress
                 ? (event) => {
@@ -106,17 +148,44 @@ export function PlaceMarkers({
           >
             <View style={styles.markerWrap} accessibilityLabel={place.name}>
               {isSelected && (
-                <View style={styles.placeLabel} pointerEvents="none">
-                  <Text style={styles.placeLabelText} numberOfLines={1}>
-                    {place.name}
+                <View
+                  style={[
+                    styles.placeLabel,
+                    accentColor ? styles.placeLabelAccent : null,
+                  ]}
+                  pointerEvents="none"
+                >
+                  {accentColor ? (
+                    <View
+                      style={[
+                        styles.placeLabelDot,
+                        { backgroundColor: accentColor },
+                      ]}
+                    />
+                  ) : null}
+                  <Text
+                    style={[
+                      styles.placeLabelText,
+                      accentColor ? { color: "#1B112B" } : null,
+                    ]}
+                    numberOfLines={1}
+                    allowFontScaling={false}
+                  >
+                    {labelText}
                   </Text>
                 </View>
               )}
-              <View style={[styles.placePin, isSelected && styles.placePinSelected]}>
+              <View
+                style={[
+                  styles.placePin,
+                  isSelected && styles.placePinSelected,
+                  isSelected && { borderColor: pinColor, backgroundColor: pinBg },
+                ]}
+              >
                 <Ionicons
                   name={iconName}
-                  size={isSelected ? 20 : 17}
-                  color={GLASS_PURPLE}
+                  size={isSelected ? 21 : 17}
+                  color={pinColor}
                 />
               </View>
             </View>
@@ -132,22 +201,37 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   placeLabel: {
-    marginBottom: 6,
-    maxWidth: 180,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 14,
-    backgroundColor: "#FFFFFF",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginBottom: 4,
+    maxWidth: 168,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: "rgba(255, 255, 255, 0.96)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(36, 0, 71, 0.14)",
     shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.18,
-    shadowRadius: 4,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.12,
+    shadowRadius: 3,
+    elevation: 3,
+  },
+  placeLabelAccent: {
+    borderColor: "rgba(36, 0, 71, 0.16)",
+  },
+  placeLabelDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   placeLabelText: {
-    color: "#1F1F24",
-    fontSize: 14,
-    fontWeight: "600",
+    color: "#1B112B",
+    fontSize: 10.5,
+    fontWeight: "700",
+    lineHeight: 13,
+    includeFontPadding: false,
   },
   placePin: {
     width: 36,
@@ -165,11 +249,11 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   placePinSelected: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    borderWidth: 3,
-    shadowOpacity: 0.3,
-    elevation: 8,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 2.5,
+    shadowOpacity: 0.26,
+    elevation: 7,
   },
 });

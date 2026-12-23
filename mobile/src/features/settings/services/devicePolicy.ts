@@ -84,3 +84,36 @@ export function isDeviceRowRevokedForClient(
   if (row.device_key !== currentDeviceKey) return false;
   return typeof row.revoked_at === "string" && row.revoked_at.trim().length > 0;
 }
+
+const ANDROID_API_TO_RELEASE: Record<number, string> = {
+  26: "8",
+  27: "8.1",
+  28: "9",
+  29: "10",
+  30: "11",
+  31: "12",
+  32: "12L",
+  33: "13",
+  34: "14",
+  35: "15",
+  36: "16",
+  37: "17",
+};
+
+/**
+ * Converts stored Android API levels (e.g. "Android 37") into user-facing OS
+ * version labels (e.g. "Android 17"). Leaves already-readable values intact.
+ */
+export function formatOsVersionLabel(osVersion: string | null | undefined): string | null {
+  if (!osVersion) return null;
+  const trimmed = osVersion.trim();
+  if (!trimmed) return null;
+  const match = /^Android\s+(\d+)$/i.exec(trimmed);
+  if (match) {
+    const api = Number(match[1]);
+    const release = ANDROID_API_TO_RELEASE[api];
+    if (release) return `Android ${release}`;
+    if (api >= 21) return `Android (API ${api})`;
+  }
+  return trimmed;
+}

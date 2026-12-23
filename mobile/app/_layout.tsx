@@ -313,7 +313,7 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="notification-settings"
-            options={{ headerTitle: "Notifications" }}
+            options={{ headerTitle: "Alert settings" }}
           />
           <Stack.Screen
             name="notifications"

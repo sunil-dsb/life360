@@ -499,9 +499,9 @@ export function SosSheet({
     };
   }, [haloPulse, reduceMotion, showActiveCard, stage]);
 
-  // Best-effort load saved emergency contacts when an SOS is active or just sent.
+  // Best-effort load saved emergency contacts for both pre-SOS quick call and active SOS.
   useEffect(() => {
-    if (!showActiveCard) return;
+    if (!showActiveCard && stage !== "confirm") return;
     let cancelled = false;
     getEmergencyContacts()
       .then((list) => {
@@ -513,7 +513,7 @@ export function SosSheet({
     return () => {
       cancelled = true;
     };
-  }, [showActiveCard]);
+  }, [showActiveCard, stage]);
 
   const handleSend = useCallback(async () => {
     if (sendingRef.current) return;
@@ -822,6 +822,38 @@ export function SosSheet({
               {formatRecipientCopy(recipientCount)}
             </Text>
           </View>
+
+          {emergencyContacts.length > 0 && (
+            <View style={styles.preSosContactsWrap}>
+              <Text style={styles.preSosContactsLabel}>Quick call</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.preSosContactsRow}
+              >
+                {emergencyContacts.map((contact) => {
+                  const shortName = contact.name.trim().split(/\s+/)[0] || contact.name;
+                  return (
+                    <TouchableOpacity
+                      key={contact.id}
+                      style={styles.preSosContactChip}
+                      activeOpacity={0.75}
+                      onPress={() => handleCallContact(contact.phone)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Call ${contact.name}`}
+                    >
+                      <View style={styles.preSosCallIcon}>
+                        <Ionicons name="call" size={12} color="#FFFFFF" />
+                      </View>
+                      <Text style={styles.preSosContactText} numberOfLines={1}>
+                        {shortName}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
         </View>
       )}
 
@@ -1396,6 +1428,51 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "600",
     color: SOS_INK,
+  },
+  preSosContactsWrap: {
+    width: "100%",
+    gap: 8,
+    paddingTop: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "rgba(36, 0, 71, 0.08)",
+  },
+  preSosContactsLabel: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: GLASS_INK_MUTED,
+    textAlign: "center",
+  },
+  preSosContactsRow: {
+    flexGrow: 1,
+    justifyContent: "center",
+    gap: 8,
+    paddingHorizontal: 4,
+  },
+  preSosContactChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingLeft: 5,
+    paddingRight: 11,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: SOS_CARD_BG,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(36, 0, 71, 0.12)",
+  },
+  preSosCallIcon: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: GLASS_GREEN,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  preSosContactText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: SOS_INK,
+    maxWidth: 110,
   },
   contactMeta: {
     fontSize: 12,

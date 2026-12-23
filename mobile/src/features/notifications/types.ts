@@ -26,8 +26,26 @@ export interface PendingMapFocus {
   lng?: number | null;
   /** Event that triggered the focus, used to acknowledge incoming SOS alerts. */
   eventId?: string | null;
-  /** Notification kind, e.g. "sos" or "sos_cancel". */
+  /** Notification kind, e.g. "sos", "sos_cancel", "place_event", "low_battery". */
   kind?: string | null;
+  /** Saved place ID when focusing a place arrival/departure alert. */
+  placeId?: string | null;
+  /** Saved place display name captured in the notification payload. */
+  placeName?: string | null;
+  /** Place transition type ("arrived" or "left"). */
+  eventType?: "arrived" | "left" | null;
+  /** Battery percentage captured when a low-battery alert fired. */
+  batteryLevel?: number | null;
+  /** ISO timestamp when the notification or source event occurred. */
+  createdAt?: string | null;
+  /** Notification headline for map event context card. */
+  title?: string | null;
+  /** Notification summary body for map event context card. */
+  body?: string | null;
+  /** Member display name captured at event time. */
+  actorName?: string | null;
+  /** True when opened from the in-app Notifications inbox. */
+  fromInbox?: boolean;
 }
 
 export interface NotificationDayGroup {

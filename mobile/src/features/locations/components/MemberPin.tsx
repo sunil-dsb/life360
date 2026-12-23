@@ -25,6 +25,8 @@ type MemberPinProps = ViewProps & {
   isThreaded?: boolean;
   /** Render the compact name pill under the tail tip (defaults to true). */
   showLabel?: boolean;
+  /** Subtle fade applied to unrelated members while inspecting a notification event. */
+  dimmed?: boolean;
   /**
    * Screen-space displacement (dp) from the member's true coordinate,
    * applied when colliding pins fan apart. Passed straight to the native
@@ -169,10 +171,11 @@ export function MemberPin({
   isUrgent = false,
   isThreaded = false,
   showLabel = true,
+  dimmed = false,
   offsetDp,
   onPress,
 }: MemberPinProps) {
-  const label = showLabel ? formatPinName(displayName) : null;
+  const label = showLabel && !dimmed ? formatPinName(displayName) : null;
   const hasLabel = label !== null;
   const statusText = sharingPaused
     ? "Sharing paused"
@@ -205,14 +208,14 @@ export function MemberPin({
       lngLat={[lng, lat]}
       anchor="bottom"
       offset={nativeOffset}
-      style={{ zIndex: isSelected ? 30 : isUrgent ? 20 : 2 }}
+      style={{ zIndex: isSelected ? 30 : isUrgent ? 20 : dimmed ? 1 : 2 }}
       onPress={(event) => {
         event.stopPropagation?.();
         onPress?.();
       }}
     >
       <View
-        style={markerStyle}
+        style={[markerStyle, dimmed && { opacity: 0.42 }]}
         accessible
         accessibilityRole="button"
         accessibilityLabel={`${label ?? displayName ?? userId}${statusText ? `, ${statusText}` : ""}`}

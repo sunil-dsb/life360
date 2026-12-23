@@ -680,3 +680,44 @@ export async function getActiveSosForCircle(circleId: string): Promise<ActiveSos
   throwIfError(error);
   return (data ?? []).map(mapActiveSos);
 }
+
+export type SosEventDetail = {
+  id: string;
+  userId: string;
+  circleId: string;
+  displayName: string | null;
+  lat: number;
+  lng: number;
+  placeId: string | null;
+  createdAt: string;
+  cancelledAt: string | null;
+};
+
+/**
+ * Fetches a single SOS event (active or cancelled) so notification map focus
+ * can confirm live vs resolved status and recover trigger coordinates for
+ * `sos_cancel` alerts. RLS restricts visibility to members of the same circle.
+ */
+export async function getSosEventById(eventId: string): Promise<SosEventDetail | null> {
+  const { data, error } = await supabase
+    .from("sos_events")
+    .select("id,user_id,circle_id,display_name,lat,lng,place_id,created_at,cancelled_at")
+    .eq("id", eventId)
+    .maybeSingle();
+  throwIfError(error);
+  if (!data) return null;
+  const lat = Number(data.lat);
+  const lng = Number(data.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return {
+    id: String(data.id),
+    userId: String(data.user_id),
+    circleId: String(data.circle_id),
+    displayName: typeof data.display_name === "string" ? data.display_name : null,
+    lat,
+    lng,
+    placeId: typeof data.place_id === "string" ? data.place_id : null,
+    createdAt: String(data.created_at),
+    cancelledAt: typeof data.cancelled_at === "string" ? data.cancelled_at : null,
+  };
+}

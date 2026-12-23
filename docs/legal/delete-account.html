@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Delete Account &amp; Data | SafeCordon</title>
+  <meta name="description" content="How to permanently delete your SafeCordon account and associated data in-app or from the web." />
+  <!--
+    SAMPLE PLACEHOLDERS TO REPLACE BEFORE PUBLISHING:
+    1. [Your Company / Developer Name]
+    2. support@safecordon.app
+  -->
+  <style>
+    :root {
+      --bg: #f8f7fc;
+      --surface: #ffffff;
+      --ink: #1e1b2e;
+      --muted: #5b5570;
+      --primary: #7c3aed;
+      --primary-dark: #240047;
+      --primary-soft: #f3eeff;
+      --danger: #be123c;
+      --danger-soft: #fff1f2;
+      --danger-border: #fecdd3;
+      --border: #e6e1f2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+    header {
+      background: linear-gradient(135deg, var(--primary-dark) 0%, #4c1d95 60%, var(--primary) 100%);
+      color: #ffffff;
+      padding: 40px 20px 32px;
+    }
+    .container {
+      max-width: 820px;
+      margin: 0 auto;
+    }
+    .brand {
+      display: inline-block;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      opacity: 0.88;
+      margin-bottom: 8px;
+    }
+    header h1 {
+      margin: 0 0 8px;
+      font-size: 32px;
+      line-height: 1.2;
+    }
+    .meta {
+      margin: 0;
+      font-size: 14px;
+      opacity: 0.9;
+    }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 20px;
+    }
+    nav a {
+      color: #ffffff;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+    }
+    nav a.active {
+      background: #ffffff;
+      color: var(--primary-dark);
+      border-color: #ffffff;
+    }
+    main {
+      padding: 28px 20px 48px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 26px;
+      box-shadow: 0 6px 24px rgba(36, 0, 71, 0.05);
+    }
+    section + section {
+      margin-top: 28px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 20px;
+      color: var(--primary-dark);
+      line-height: 1.3;
+    }
+    p {
+      margin: 0 0 12px;
+    }
+    ol, ul {
+      margin: 8px 0 0;
+      padding-left: 22px;
+    }
+    li {
+      margin-bottom: 8px;
+    }
+    .cta-button {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 12px 20px;
+      border-radius: 10px;
+      background: var(--danger);
+      color: #ffffff;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .cta-button:hover {
+      opacity: 0.92;
+    }
+    .warning {
+      background: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+      border-left: 4px solid var(--danger);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-top: 14px;
+      color: #881337;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+      font-size: 14px;
+    }
+    th, td {
+      text-align: left;
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+      font-weight: 700;
+    }
+    .table-wrap {
+      overflow-x: auto;
+    }
+    .placeholder {
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+      padding: 1px 5px;
+      border-radius: 4px;
+      border-bottom: 1px dashed var(--primary);
+      font-weight: 600;
+    }
+    a {
+      color: var(--primary);
+    }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      padding: 0 20px 36px;
+    }
+    footer a {
+      color: var(--primary);
+      text-decoration: none;
+    }
+    footer a:hover {
+      text-decoration: underline;
+    }
+    @media (max-width: 600px) {
+      header { padding: 28px 16px 24px; }
+      header h1 { font-size: 26px; }
+      main { padding: 20px 14px 36px; }
+      .card { padding: 20px 18px; }
+      th, td { padding: 10px 8px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container">
+      <div class="brand">SafeCordon Account &amp; Privacy</div>
+      <h1>Delete Your SafeCordon Account</h1>
+      <p class="meta">App: SafeCordon (<code>com.safecordon.app</code>) &middot; Developer: <span class="placeholder">[Your Company / Developer Name]</span></p>
+      <nav aria-label="Legal documents">
+        <a href="privacy-policy.html">Privacy Policy</a>
+        <a href="terms-of-service.html">Terms of Service</a>
+        <a href="delete-account.html" class="active">Delete Account</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="container">
+      <article class="card">
+        <section id="in-app">
+          <h2>Option 1: Delete Immediately Inside the App (Recommended)</h2>
+          <p>If you still have SafeCordon installed, you can permanently delete your account yourself in a few seconds:</p>
+          <ol>
+            <li>Open <strong>SafeCordon</strong> on your Android phone and sign in with your Google account.</li>
+            <li>Open <strong>Settings</strong> from the bottom or profile menu.</li>
+            <li>(Optional) Tap <strong>Data Export</strong> if you want to download a JSON copy of your data first.</li>
+            <li>Tap <strong>Delete Account</strong> and confirm the permanent deletion prompt.</li>
+          </ol>
+          <div class="warning">
+            <strong>Warning:</strong> Account deletion is permanent and cannot be undone. All local app data on your phone is cleared immediately after the server confirms deletion.
+          </div>
+        </section>
+
+        <section id="web-request">
+          <h2>Option 2: Request Deletion Without the App</h2>
+          <p>
+            If you have already uninstalled SafeCordon or can no longer access your device,
+            email us from the Google email address connected to your SafeCordon account with
+            the subject <strong>"Delete my SafeCordon account"</strong>.
+          </p>
+          <a class="cta-button" href="mailto:support@safecordon.app?subject=Delete%20my%20SafeCordon%20account&amp;body=Please%20permanently%20delete%20my%20SafeCordon%20account%20associated%20with%20this%20email%20address.">
+            Email Deletion Request
+          </a>
+          <p style="margin-top: 12px;">
+            Email address: <a href="mailto:support@safecordon.app">support@safecordon.app</a><br />
+            Verification: Please send the request from the exact Google email address used to sign in so we can prevent unauthorized deletion requests.<br />
+            Processing time: We verify and complete web/email deletion requests within <strong>30 days</strong>.
+          </p>
+        </section>
+
+        <section id="data-impact">
+          <h2>What Happens to Your Data</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Data Category</th>
+                  <th>Action on Account Deletion</th>
+                  <th>Timeframe</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Account, sign-in identity, profile (display name, phone), and uploaded avatar photo files</td>
+                  <td>Permanently deleted from Supabase Auth, database, and avatar storage bucket.</td>
+                  <td>Immediate (in-app) or within 30 days (email request)</td>
+                </tr>
+                <tr>
+                  <td>Live location, location history (up to 30 days), and device health snapshot</td>
+                  <td>Permanently deleted from the server database and local SQLite storage.</td>
+                  <td>Immediate (in-app) or within 30 days (email request)</td>
+                </tr>
+                <tr>
+                  <td>Emergency contacts (up to 5 manual contacts), notification preferences, quiet hours, and Notification Inbox</td>
+                  <td>Permanently deleted.</td>
+                  <td>Immediate (in-app) or within 30 days (email request)</td>
+                </tr>
+                <tr>
+                  <td>Signed-in devices (<code>user_devices</code>) and FCM push tokens</td>
+                  <td>Permanently deleted; background uploads and push alerts stop immediately.</td>
+                  <td>Immediate (in-app) or within 30 days (email request)</td>
+                </tr>
+                <tr>
+                  <td>Empty circles you created</td>
+                  <td>Automatically deleted when no other members remain.</td>
+                  <td>Immediate (in-app) or within 30 days (email request)</td>
+                </tr>
+                <tr>
+                  <td>Shared circles with other active members</td>
+                  <td>You are removed from the circle. If you were the owner, ownership transfers to the earliest remaining member. Saved circle places stay with the circle so other members do not lose shared places, with your creator link (<code>created_by</code>) cleared to null.</td>
+                  <td>Immediate on deletion</td>
+                </tr>
+                <tr>
+                  <td>Automated retention logs &amp; residual event records</td>
+                  <td>Any unlinked history or operational delivery logs not already removed by cascade are automatically purged by our daily retention cleanup job.</td>
+                  <td>Within 30 days maximum</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="partial-controls">
+          <h2>Want to Stop Sharing Without Deleting Your Account?</h2>
+          <ul>
+            <li><strong>Pause location sharing:</strong> Settings -&gt; turn off <em>Share my location</em>.</li>
+            <li><strong>Remove a specific device:</strong> Settings -&gt; <em>Signed-in Devices</em> -&gt; tap <em>Sign out</em> on that phone.</li>
+            <li><strong>Remove your profile photo or emergency contacts:</strong> edit or remove them directly inside the app anytime.</li>
+            <li><strong>Read the full Privacy Policy:</strong> <a href="privacy-policy.html">privacy-policy.html</a>.</li>
+          </ul>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer>
+    <p>
+      <a href="privacy-policy.html">Privacy Policy</a> &middot;
+      <a href="terms-of-service.html">Terms of Service</a> &middot;
+      <a href="delete-account.html">Delete Account</a>
+    </p>
+    <p>&copy; 2026 <span class="placeholder">[Your Company / Developer Name]</span>. SafeCordon.</p>
+  </footer>
+</body>
+</html>

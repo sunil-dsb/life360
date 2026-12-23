@@ -164,8 +164,30 @@ export function parseMapFocusFromPayload(
     (typeof data.kind === "string" && data.kind) ||
     fallback?.kind ||
     null;
+  const placeId =
+    typeof data.place_id === "string" && data.place_id.trim()
+      ? data.place_id.trim()
+      : null;
+  const placeName =
+    typeof data.place_name === "string" && data.place_name.trim()
+      ? data.place_name.trim()
+      : null;
+  const rawEventType =
+    typeof data.event_type === "string" ? data.event_type.trim().toLowerCase() : null;
+  const eventType =
+    rawEventType === "arrived" || rawEventType === "left" ? rawEventType : null;
+  const rawBattery =
+    data.battery_level != null && data.battery_level !== ""
+      ? typeof data.battery_level === "number"
+        ? data.battery_level
+        : Number(data.battery_level)
+      : NaN;
+  const batteryLevel =
+    Number.isFinite(rawBattery) && rawBattery >= 0 && rawBattery <= 100
+      ? Math.round(rawBattery)
+      : null;
 
-  if (!circleId && !userId && !eventId && (lat === null || lng === null)) {
+  if (!circleId && !userId && !eventId && !placeId && (lat === null || lng === null)) {
     return null;
   }
   return {
@@ -175,6 +197,10 @@ export function parseMapFocusFromPayload(
     lng,
     ...(kindRaw ? { kind: kindRaw.toLowerCase() } : {}),
     ...(eventId ? { eventId } : {}),
+    ...(placeId ? { placeId } : {}),
+    ...(placeName ? { placeName } : {}),
+    ...(eventType ? { eventType } : {}),
+    ...(batteryLevel !== null ? { batteryLevel } : {}),
   };
 }
 
@@ -182,11 +208,22 @@ export function parseMapFocusFromPayload(
 export function resolveNotificationMapFocus(
   item: UserNotificationDto
 ): PendingMapFocus | null {
-  return parseMapFocusFromPayload(item.payload, {
+  const base = parseMapFocusFromPayload(item.payload, {
     circleId: item.circleId,
     userId: item.actorUserId,
     kind: item.kind,
   });
+  if (!base) return null;
+  const eventId = base.eventId ?? (item.eventRef?.trim() || null);
+  return {
+    ...base,
+    ...(eventId ? { eventId } : {}),
+    ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+    ...(item.title ? { title: item.title } : {}),
+    ...(item.body ? { body: item.body } : {}),
+    ...(item.actorName ? { actorName: item.actorName } : {}),
+    fromInbox: true,
+  };
 }
 
 function startOfLocalDay(date: Date): Date {

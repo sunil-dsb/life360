@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { signOutUser } from "@/features/auth/services/auth";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
+import { useConnectionStore } from "@/shared/store/connectionStore";
 import {
   applySharingPaused,
   syncPendingSharingState,
@@ -54,6 +55,7 @@ export default function SettingsScreen() {
   const storeAvatar = useAuthStore((s) => s.avatarUrl);
   const clearAuth = useAuthStore((s) => s.clearAuth);
   const unreadNotifications = useNotificationInboxStore((s) => s.unreadCount);
+  const connStatus = useConnectionStore((s) => s.status);
   const refreshUnreadNotifications = useNotificationInboxStore(
     (s) => s.refreshUnreadCount
   );
@@ -121,6 +123,19 @@ export default function SettingsScreen() {
         message: e instanceof Error ? e.message : "Could not update location sharing.",
         confirmLabel: "OK",
       });
+    } finally {
+      setSharingBusy(false);
+    }
+  };
+
+  const handleRetrySharingSync = async () => {
+    if (sharingBusy) return;
+    setSharingBusy(true);
+    try {
+      const synced = await syncPendingSharingState();
+      setSharingSyncPending(!synced);
+    } catch {
+      setSharingSyncPending(true);
     } finally {
       setSharingBusy(false);
     }
@@ -227,11 +242,24 @@ export default function SettingsScreen() {
                 When off, this device stops sending your location. Your circle will
                 see that you paused sharing.
               </Text>
-              {sharingSyncPending && (
-                <Text style={styles.syncHint}>
-                  Saved on this device. Will update your circle when you&apos;re back online.
-                </Text>
-              )}
+              {sharingSyncPending &&
+                (connStatus === "offline" ? (
+                  <Text style={styles.syncHint}>
+                    Saved on this device. Will update your circle when you&apos;re back online.
+                  </Text>
+                ) : (
+                  <TouchableOpacity
+                    activeOpacity={0.7}
+                    disabled={sharingBusy}
+                    onPress={() => void handleRetrySharingSync()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry syncing location sharing state"
+                  >
+                    <Text style={styles.syncHint}>
+                      Waiting to sync with your circle. Tap to retry.
+                    </Text>
+                  </TouchableOpacity>
+                ))}
             </View>
             <Switch
               value={!sharingPaused}
@@ -285,7 +313,7 @@ export default function SettingsScreen() {
               <Text style={styles.navSub}>
                 {unreadNotifications > 0
                   ? `${unreadNotifications} unread alert${unreadNotifications === 1 ? "" : "s"}`
-                  : "View delivered SOS and place alerts"}
+                  : "View SOS, place and low battery alerts"}
               </Text>
             </View>
             {unreadNotifications > 0 && (

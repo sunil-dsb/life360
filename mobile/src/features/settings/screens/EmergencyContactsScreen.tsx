@@ -134,8 +134,8 @@ export default function EmergencyContactsScreen() {
       >
         <View style={styles.introRow}>
           <Text style={styles.helperText}>
-            People you can reach quickly in an emergency. Only you can see this
-            list.
+            Private list only you can see. Tapping Call opens your phone dialer
+            (no automatic SMS is sent).
           </Text>
           {contacts.length > 0 && (
             <View style={styles.countPill}>

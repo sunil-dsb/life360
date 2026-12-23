@@ -30,6 +30,7 @@ function loadDevicePolicy() {
 
 const {
   formatHardwareDeviceKey,
+  formatOsVersionLabel,
   resolveDeviceKeyTransition,
   isPassiveSyncRevoked,
   isDeviceRowRevokedForClient,
@@ -106,4 +107,14 @@ test("isDeviceRowRevokedForClient only triggers for exact user, device, and non-
     false
   );
   assert.equal(isDeviceRowRevokedForClient(null, "user-1", "android:phone-b"), false);
+});
+
+test("formatOsVersionLabel maps Android API levels to readable OS versions", () => {
+  assert.equal(formatOsVersionLabel("Android 37"), "Android 17");
+  assert.equal(formatOsVersionLabel("Android 36"), "Android 16");
+  assert.equal(formatOsVersionLabel("Android 34"), "Android 14");
+  assert.equal(formatOsVersionLabel("Android 17"), "Android 17");
+  assert.equal(formatOsVersionLabel("Android 42"), "Android (API 42)");
+  assert.equal(formatOsVersionLabel("iOS 18.2"), "iOS 18.2");
+  assert.equal(formatOsVersionLabel(null), null);
 });

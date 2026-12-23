@@ -15,6 +15,7 @@ import {
   StyleSheet,
   Text,
   useWindowDimensions,
+  Vibration,
   View,
 } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -69,6 +70,7 @@ import { useLocationStore } from "@/features/locations/store/locationStore";
 import {
   cancelSOS,
   getActiveSosForCircle,
+  getSosEventById,
 } from "@/features/locations/services/locations";
 import type { CircleActivityItem, LocationPoint } from "@/features/locations/types";
 import type { PendingMapFocus } from "@/features/notifications/types";
@@ -101,6 +103,9 @@ import {
   DevPinSimulator,
   MemberCallout,
   MemberSheet,
+  NotificationEventMapOverlay,
+  NotificationEventBanner,
+  NotificationEventCard,
 } from "@/features/locations/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { useAuthStore } from "@/features/auth/store/authStore";
@@ -110,8 +115,21 @@ import { isDevDummyUserId } from "@/features/locations/dev/devSimulatorStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
 import { useClusterFanController } from "@/features/locations/hooks/useClusterFanController";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
-import { circlePolygon } from "@/features/locations/utils/geo";
+import { circlePolygon, haversineMeters } from "@/features/locations/utils/geo";
 import { openGoogleMapsDirections } from "@/features/locations/utils/directions";
+import {
+  EVENT_FIT_BOTH_MAX_METERS,
+  buildEventFocusDeltaText,
+  buildEventTrailGeoJson,
+  computeCircleBounds,
+  computePairBounds,
+  fallbackEventTitle,
+  formatEventTimestamp,
+  extractFocusCoords,
+  isNotificationEventFocus,
+  resolveEventBody,
+  resolveEventFocusTheme,
+} from "@/features/locations/utils/notificationEventFocus";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
 import {
   cancelPermissionReminderNotification,
@@ -339,6 +357,34 @@ export default function MapScreen() {
   const lastPlaceEventIdRef = useRef<number | null>(null);
   const placeEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  type ActiveEventFocus = {
+    id: number;
+    focus: PendingMapFocus;
+    resolvedLat: number | null;
+    resolvedLng: number | null;
+    resolvedPlaceId: string | null;
+    isSosActive: boolean | null;
+    sosCancelledAt: string | null;
+    viewMode: "event" | "live";
+  };
+  const [eventFocus, setEventFocus] = useState<ActiveEventFocus | null>(null);
+  const eventFocusSeqRef = useRef(0);
+  const lastFramedEventKeyRef = useRef<string | null>(null);
+
+  const clearEventFocus = useCallback((clearMatchingPlace = true) => {
+    eventFocusSeqRef.current += 1;
+    lastFramedEventKeyRef.current = null;
+    setEventFocus((current) => {
+      if (clearMatchingPlace && current) {
+        const placeIdToClear = current.resolvedPlaceId ?? current.focus.placeId ?? null;
+        if (placeIdToClear) {
+          setSelectedPlaceId((prev) => (prev === placeIdToClear ? null : prev));
+        }
+      }
+      return null;
+    });
+  }, []);
+
   const { members, setMember, setMembers, setMemberSharingPaused } = useLocationStore();
   const membersArray = Object.values(members).filter(Boolean);
   const authUserId = useAuthStore((s) => s.userId);
@@ -439,6 +485,7 @@ export default function MapScreen() {
 
   // --- Place geofence circles and pins ---
   const handlePlacePress = useCallback((place: MapPlace) => {
+    clearEventFocus(false);
     setSelectedPlaceId(place.id);
     setSelectedMember(null);
     setPlaceEventsReloadKey((k) => k + 1);
@@ -459,7 +506,25 @@ export default function MapScreen() {
         duration: 700,
       }
     );
-  }, []);
+  }, [clearEventFocus]);
+
+  const eventFocusTheme = useMemo(
+    () =>
+      eventFocus
+        ? resolveEventFocusTheme(eventFocus.focus, eventFocus.isSosActive)
+        : null,
+    [eventFocus]
+  );
+
+  const eventPlaceId =
+    eventFocus?.resolvedPlaceId ?? eventFocus?.focus.placeId ?? null;
+  const activeEventPlace = useMemo(
+    () =>
+      eventPlaceId && eventFocusTheme?.isPlaceEvent
+        ? places.find((place) => place.id === eventPlaceId) ?? null
+        : null,
+    [eventFocusTheme?.isPlaceEvent, eventPlaceId, places]
+  );
 
   const activeSelectedPlaceId =
     selectedPlaceId && places.some((place) => place.id === selectedPlaceId)
@@ -469,26 +534,57 @@ export default function MapScreen() {
     ? places.find((place) => place.id === activeSelectedPlaceId) ?? null
     : null;
 
+  const placeCircleAccent =
+    activeEventPlace && activeSelectedPlaceId === activeEventPlace.id
+      ? eventFocusTheme?.color ?? null
+      : null;
+  const placeMarkerSoftBg =
+    activeEventPlace && activeSelectedPlaceId === activeEventPlace.id
+      ? eventFocusTheme?.softBg ?? null
+      : null;
+  const placeMarkerIconOverride =
+    activeEventPlace &&
+    activeSelectedPlaceId === activeEventPlace.id &&
+    eventFocusTheme?.isPlaceEvent &&
+    (eventFocusTheme.icon === "enter-outline" ||
+      eventFocusTheme.icon === "exit-outline")
+      ? eventFocusTheme.icon
+      : null;
+  const placeMarkerPrefix =
+    activeEventPlace && activeSelectedPlaceId === activeEventPlace.id
+      ? eventFocusTheme?.badgeLabel ?? null
+      : null;
+
   const placeCircles = (
-    <PlaceCircles places={places} selectedPlaceId={activeSelectedPlaceId} />
+    <PlaceCircles
+      places={places}
+      selectedPlaceId={activeSelectedPlaceId}
+      accentColor={placeCircleAccent}
+      dashed={Boolean(placeCircleAccent)}
+    />
   );
   const placeMarkers = (
     <PlaceMarkers
       places={places}
       selectedPlaceId={activeSelectedPlaceId}
+      accentColor={placeCircleAccent}
+      accentSoftBg={placeMarkerSoftBg}
+      iconOverride={placeMarkerIconOverride}
+      selectedLabelPrefix={placeMarkerPrefix}
       onPlacePress={handlePlacePress}
     />
   );
 
   // --- My marker: skip it when our own member pin already marks us ---
   const showMyDot = location != null && !(myUserId && members[myUserId]);
+  const myDotDimmed = Boolean(eventFocus && eventFocus.focus.userId !== myUserId);
   const myMarker = showMyDot && location ? (
     <Marker
       id="me"
       lngLat={[location.coords.longitude, location.coords.latitude]}
       anchor="center"
     >
-      <View style={styles.meMarker}>
+      <View style={[styles.meMarker, myDotDimmed && { opacity: 0.42 }]}>
         <View style={styles.meDot} />
       </View>
     </Marker>
@@ -505,12 +601,14 @@ export default function MapScreen() {
   );
 
   const sosAlertUserId = sosAlert?.userId ?? null;
+  const eventFocusUserId = eventFocus?.focus.userId ?? null;
   const excludeFromGrouping = useMemo(() => {
     const ids = new Set<string>();
     if (selectedMember) ids.add(selectedMember);
     if (sosAlertUserId) ids.add(sosAlertUserId);
+    if (eventFocusUserId) ids.add(eventFocusUserId);
     return ids;
-  }, [selectedMember, sosAlertUserId]);
+  }, [eventFocusUserId, selectedMember, sosAlertUserId]);
 
   const memberDeselectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -542,11 +640,12 @@ export default function MapScreen() {
   }, [cancelPendingMemberDeselect, selectedMember]);
 
   const handleSelectMemberFromFan = useCallback((userId: string) => {
+    clearEventFocus();
     cancelPendingMemberDeselect();
     setSelectedPlaceId(null);
     setSelectedMember(userId);
     setActivePanel("member");
-  }, [cancelPendingMemberDeselect]);
+  }, [cancelPendingMemberDeselect, clearEventFocus]);
 
   const mapSafeInsets = useMemo(
     () => ({
@@ -600,6 +699,7 @@ export default function MapScreen() {
       id={cluster.id}
       lat={cluster.centerLngLat[1]}
       lng={cluster.centerLngLat[0]}
+      dimmed={Boolean(eventFocus)}
       members={cluster.members.map((m) => {
         const resolved = resolveMemberProfile(m.member);
         return {
@@ -608,13 +708,28 @@ export default function MapScreen() {
           avatarUrl: resolved.avatarUrl,
         };
       })}
-      onPress={() => handleClusterPress(cluster)}
+      onPress={() => {
+        clearEventFocus();
+        handleClusterPress(cluster);
+      }}
     />
   ));
 
   const memberMarkers = groupedSingles.map((member: any) => {
     const isSelected = selectedMember === member.userId;
     const isUrgent = sosAlertUserId === member.userId;
+    const isDimmed = Boolean(eventFocus && member.userId !== eventFocusUserId);
+    const hideLabelNearFocusedPlace = Boolean(
+      eventFocusTheme?.isPlaceEvent &&
+        activeEventPlace &&
+        member.userId === eventFocusUserId &&
+        haversineMeters(
+          member.lat,
+          member.lng,
+          activeEventPlace.lat,
+          activeEventPlace.lng
+        ) <= 220
+    );
     const resolved = resolveMemberProfile(member);
     return (
       <MemberPin
@@ -632,7 +747,10 @@ export default function MapScreen() {
         sharingPaused={member.sharingPaused === true}
         isSelected={isSelected}
         isUrgent={isUrgent}
+        dimmed={isDimmed}
+        showLabel={!hideLabelNearFocusedPlace}
         onPress={() => {
+          clearEventFocus();
           dismissFan();
           setSelectedPlaceId(null);
           if (selectedMember === member.userId) {
@@ -781,12 +899,13 @@ export default function MapScreen() {
 
   const recenter = useCallback(() => {
     if (!location) return;
+    clearEventFocus();
     dismissFan();
     setSelectedPlaceId(null);
     clearSelectedMember();
     setActivePanel(null);
     focusCamera(location.coords.latitude, location.coords.longitude, APP_CONFIG.defaultMapZoom, false);
-  }, [clearSelectedMember, dismissFan, focusCamera, location]);
+  }, [clearEventFocus, clearSelectedMember, dismissFan, focusCamera, location]);
 
   const openPermissionChecklist = useCallback(() => {
     setShowChecklistSheet(true);
@@ -1263,12 +1382,14 @@ export default function MapScreen() {
   const applyMapFocus = useCallback(
     (
       focusTarget: PendingMapFocus | null,
-      latest: any,
+      latest: any | null,
       activeCircleId: string | null
     ) => {
       if (!focusTarget) {
-        setCircleIdState(latest.id);
-        applyCircle(latest);
+        if (latest) {
+          setCircleIdState(latest.id);
+          applyCircle(latest);
+        }
         return;
       }
 
@@ -1293,11 +1414,92 @@ export default function MapScreen() {
         };
       }
 
-      if (focusTarget.circleId && focusTarget.circleId !== activeCircleId) {
-        void setCircleId(latest.id).catch(() => undefined);
+      if (latest) {
+        if (focusTarget.circleId && focusTarget.circleId !== activeCircleId) {
+          void setCircleId(latest.id).catch(() => undefined);
+        }
+        setCircleIdState(latest.id);
+        applyCircle(latest);
       }
-      setCircleIdState(latest.id);
-      applyCircle(latest);
+
+      // Rich notification focus opens temporary Event Focus mode instead of the
+      // plain live MemberSheet so users see exactly what happened and where.
+      if (isNotificationEventFocus(focusTarget)) {
+        dismissFan();
+        cancelPendingMemberDeselect();
+        setSelectedMember(null);
+        setActivePanel(null);
+        const focusId = ++eventFocusSeqRef.current;
+        lastFramedEventKeyRef.current = null;
+        const initialCoords = extractFocusCoords(focusTarget.lat, focusTarget.lng);
+        const initialLat = initialCoords ? initialCoords.lat : null;
+        const initialLng = initialCoords ? initialCoords.lng : null;
+        const kind = focusTarget.kind?.toLowerCase();
+        const matchesLiveSos =
+          kind === "sos" &&
+          Boolean(focusTarget.eventId) &&
+          (sosAlert?.eventId === focusTarget.eventId ||
+            myActiveSos?.id === focusTarget.eventId);
+        // Avoid flashing red for past SOS alerts: wait for getSosEventById unless
+        // this exact event is already known to be actively ringing locally.
+        const initialSosActive =
+          kind === "sos"
+            ? matchesLiveSos
+              ? true
+              : null
+            : kind === "sos_cancel"
+              ? false
+              : null;
+
+        setSelectedPlaceId(
+          kind === "place_event" ? focusTarget.placeId ?? null : null
+        );
+        setEventFocus({
+          id: focusId,
+          focus: focusTarget,
+          resolvedLat: initialLat,
+          resolvedLng: initialLng,
+          resolvedPlaceId: focusTarget.placeId ?? null,
+          isSosActive: initialSosActive,
+          sosCancelledAt: null,
+          viewMode: "event",
+        });
+
+        try {
+          if (initialSosActive === true) {
+            Vibration.vibrate([0, 60, 40, 60]);
+          } else {
+            Vibration.vibrate(15);
+          }
+        } catch {
+          // Vibration is best-effort only.
+        }
+
+        if ((kind === "sos" || kind === "sos_cancel") && focusTarget.eventId) {
+          void getSosEventById(focusTarget.eventId)
+            .then((detail) => {
+              if (!detail || !mountedRef.current || eventFocusSeqRef.current !== focusId) {
+                return;
+              }
+              setEventFocus((current) => {
+                if (!current || current.id !== focusId) return current;
+                return {
+                  ...current,
+                  resolvedLat: detail.lat,
+                  resolvedLng: detail.lng,
+                  resolvedPlaceId: detail.placeId ?? current.resolvedPlaceId,
+                  isSosActive: detail.cancelledAt === null,
+                  sosCancelledAt: detail.cancelledAt,
+                };
+              });
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+
+      if (!latest) return;
+      clearEventFocus();
       setSelectedPlaceId(null);
 
       const matched = focusTarget.userId
@@ -1319,7 +1521,15 @@ export default function MapScreen() {
         setActivePanel(null);
       }
     },
-    [applyCircle, focusCamera]
+    [
+      applyCircle,
+      cancelPendingMemberDeselect,
+      clearEventFocus,
+      dismissFan,
+      focusCamera,
+      myActiveSos?.id,
+      sosAlert?.eventId,
+    ]
   );
 
   const focusCircleAndTarget = useCallback(
@@ -1329,29 +1539,266 @@ export default function MapScreen() {
       focusTarget: PendingMapFocus | null,
       isCancelled: () => boolean
     ) => {
+      if (isNotificationEventFocus(focusTarget)) {
+        // Show the event pin, banner, and card immediately with the notification's
+        // own metadata so tapping "View on map" feels instant and never waits on
+        // or gets dropped by the circle refresh.
+        applyMapFocus(focusTarget, null, currentActiveCircleId);
+        const seqAfterApply = eventFocusSeqRef.current;
+        if (focusTarget?.circleId && focusTarget.circleId !== currentActiveCircleId) {
+          void setCircleId(targetCircleId).catch(() => undefined);
+        }
+        const latest = await apiGetCircle(targetCircleId).catch(() => null);
+        if (isCancelled() || !latest || eventFocusSeqRef.current !== seqAfterApply) {
+          return;
+        }
+        setCircleIdState(latest.id);
+        applyCircle(latest);
+        return;
+      }
+
+      const seqBeforeFetch = eventFocusSeqRef.current;
       const latest = await apiGetCircle(targetCircleId).catch(() => null);
-      if (isCancelled() || !latest) return;
+      if (isCancelled() || !latest || eventFocusSeqRef.current !== seqBeforeFetch) {
+        return;
+      }
       applyMapFocus(focusTarget, latest, currentActiveCircleId);
     },
-    [applyMapFocus]
+    [applyCircle, applyMapFocus]
   );
+
+  // Derived visuals & actions for active notification Event Focus mode
+  const eventTargetMember = eventFocus?.focus.userId
+    ? membersArray.find((m: any) => m.userId === eventFocus.focus.userId) ?? null
+    : null;
+
+  const eventSpotCoords = useMemo(() => {
+    if (!eventFocus) return null;
+    if (eventFocusTheme?.isPlaceEvent && activeEventPlace) {
+      return { lat: activeEventPlace.lat, lng: activeEventPlace.lng };
+    }
+    return extractFocusCoords(eventFocus.resolvedLat, eventFocus.resolvedLng);
+  }, [activeEventPlace, eventFocus, eventFocusTheme?.isPlaceEvent]);
+
+  const eventCrossingCoords = useMemo(() => {
+    if (!eventFocus || !eventFocusTheme?.isPlaceEvent || !activeEventPlace) {
+      return null;
+    }
+    return extractFocusCoords(eventFocus.resolvedLat, eventFocus.resolvedLng);
+  }, [activeEventPlace, eventFocus, eventFocusTheme?.isPlaceEvent]);
+
+  const eventLiveCoords = eventTargetMember
+    ? extractFocusCoords(eventTargetMember.lat, eventTargetMember.lng)
+    : null;
+  const eventLiveLat = eventLiveCoords?.lat ?? null;
+  const eventLiveLng = eventLiveCoords?.lng ?? null;
+  const eventSpotLat = eventSpotCoords?.lat ?? null;
+  const eventSpotLng = eventSpotCoords?.lng ?? null;
+  const eventLiveBattery = eventTargetMember?.batteryLevel ?? null;
+  const eventLiveCharging = eventTargetMember?.isCharging ?? null;
+
+  let eventTrail: ReturnType<typeof buildEventTrailGeoJson> = null;
+  if (
+    eventFocus &&
+    eventSpotLat != null &&
+    eventSpotLng != null &&
+    eventLiveLat != null &&
+    eventLiveLng != null
+  ) {
+    const insideFocusedPlace =
+      Boolean(eventFocusTheme?.isPlaceEvent && activeEventPlace) &&
+      activeEventPlace != null &&
+      haversineMeters(
+        eventLiveLat,
+        eventLiveLng,
+        activeEventPlace.lat,
+        activeEventPlace.lng
+      ) <= activeEventPlace.radiusMeters;
+    if (!insideFocusedPlace) {
+      eventTrail = buildEventTrailGeoJson(
+        eventSpotLat,
+        eventSpotLng,
+        eventLiveLat,
+        eventLiveLng
+      );
+    }
+  }
+
+  const frameEventSpot = useCallback(
+    (
+      mode: "auto" | "event" | "live",
+      spot: { lat: number; lng: number } | null,
+      live: { lat: number; lng: number } | null,
+      place: MapPlace | null,
+      isPlaceEvent: boolean
+    ) => {
+      if (!cameraRef.current) return;
+      const padding = { top: 130, bottom: 265, left: 52, right: 52 };
+
+      if (mode === "live" && live) {
+        cameraRef.current.flyTo({
+          center: [live.lng, live.lat],
+          zoom: Math.min(APP_CONFIG.maxMapZoom, 16),
+          duration: CAMERA_FOCUS_DURATION_MS,
+        });
+        return;
+      }
+
+      if (isPlaceEvent && place) {
+        cameraRef.current.fitBounds(
+          computeCircleBounds(place.lat, place.lng, place.radiusMeters),
+          { padding, duration: 750 }
+        );
+        return;
+      }
+
+      if (mode === "auto" && spot && live) {
+        const dist = haversineMeters(spot.lat, spot.lng, live.lat, live.lng);
+        if (dist >= 50 && dist <= EVENT_FIT_BOTH_MAX_METERS) {
+          cameraRef.current.fitBounds(
+            computePairBounds(spot.lat, spot.lng, live.lat, live.lng),
+            { padding, duration: 750 }
+          );
+          return;
+        }
+      }
+
+      if (spot) {
+        cameraRef.current.flyTo({
+          center: [spot.lng, spot.lat],
+          zoom: Math.min(APP_CONFIG.maxMapZoom, 16),
+          duration: CAMERA_FOCUS_DURATION_MS,
+        });
+      } else if (live) {
+        cameraRef.current.flyTo({
+          center: [live.lng, live.lat],
+          zoom: Math.min(APP_CONFIG.maxMapZoom, 16),
+          duration: CAMERA_FOCUS_DURATION_MS,
+        });
+      }
+    },
+    []
+  );
+
+  // Frame the camera once when a notification opens (and once again only if
+  // delayed place/SOS coordinates resolve), never fighting user pans afterward.
+  useEffect(() => {
+    if (!eventFocus || !mapReady || !cameraRef.current) return;
+    const isPlace = Boolean(eventFocusTheme?.isPlaceEvent);
+    const coordKind = activeEventPlace
+      ? "place"
+      : eventSpotLat != null && eventSpotLng != null
+        ? "spot"
+        : eventLiveLat != null && eventLiveLng != null
+          ? "live"
+          : "none";
+    if (coordKind === "none") return;
+    const frameKey = `${eventFocus.id}:${coordKind}`;
+    if (lastFramedEventKeyRef.current === frameKey) return;
+    lastFramedEventKeyRef.current = frameKey;
+    const spot =
+      eventSpotLat != null && eventSpotLng != null
+        ? { lat: eventSpotLat, lng: eventSpotLng }
+        : null;
+    const live =
+      eventLiveLat != null && eventLiveLng != null
+        ? { lat: eventLiveLat, lng: eventLiveLng }
+        : null;
+    frameEventSpot("auto", spot, live, activeEventPlace, isPlace);
+  }, [
+    activeEventPlace,
+    eventFocus,
+    eventFocusTheme?.isPlaceEvent,
+    eventLiveLat,
+    eventLiveLng,
+    eventSpotLat,
+    eventSpotLng,
+    frameEventSpot,
+    mapReady,
+  ]);
+
+  const handleSelectEventViewMode = (mode: "event" | "live") => {
+    setEventFocus((current) =>
+      current ? { ...current, viewMode: mode } : current
+    );
+    frameEventSpot(
+      mode,
+      eventSpotCoords,
+      eventLiveCoords,
+      activeEventPlace,
+      Boolean(eventFocusTheme?.isPlaceEvent)
+    );
+  };
+
+  const eventDeltaText = eventFocus
+    ? buildEventFocusDeltaText({
+        focus: eventFocus.focus,
+        isSosActive: eventFocus.isSosActive,
+        sosCancelledAt: eventFocus.sosCancelledAt,
+        liveBatteryLevel: eventLiveBattery,
+        liveIsCharging: eventLiveCharging,
+        liveLat: eventLiveLat,
+        liveLng: eventLiveLng,
+        movedDistanceMeters: eventTrail?.distanceMeters ?? null,
+        place: activeEventPlace,
+      })
+    : null;
+
+  const eventTitle = eventFocus
+    ? fallbackEventTitle(eventFocus.focus, eventFocus.isSosActive)
+    : "";
+  const eventBody = eventFocus
+    ? resolveEventBody(eventFocus.focus, eventFocus.isSosActive)
+    : null;
+  const eventTimeLabel = eventFocus
+    ? formatEventTimestamp(eventFocus.focus.createdAt)
+    : "";
+  const eventDirectionsTarget =
+    eventFocus?.viewMode === "live"
+      ? eventLiveCoords ?? eventSpotCoords
+      : eventSpotCoords ?? eventLiveCoords;
+  const eventSecondaryLabel = eventFocusTheme?.isPlaceEvent
+    ? activeEventPlace
+      ? "Place activity"
+      : null
+    : eventFocus?.focus.userId
+      ? "History"
+      : null;
+
+  const handleEventSecondaryAction = useCallback(() => {
+    if (!eventFocus) return;
+    if (eventFocusTheme?.isPlaceEvent && activeEventPlace) {
+      setSelectedPlaceId(activeEventPlace.id);
+      setPlaceEventsReloadKey((k) => k + 1);
+      clearEventFocus(false);
+      setActivePanel("place-events");
+      return;
+    }
+    const uid = eventFocus.focus.userId;
+    if (uid) {
+      router.push(`/member/${uid}`);
+    }
+  }, [activeEventPlace, clearEventFocus, eventFocus, eventFocusTheme?.isPlaceEvent, router]);
 
   // --- Refresh permissions, circle snapshot, notifications, and device status on focus ---
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
+      const focusSeqAtStart = eventFocusSeqRef.current;
       (async () => {
         void refreshUnreadNotifications();
         await refreshPermissionState();
         if (cancelled || !mountedRef.current) return;
         const activeId = await getCircleId().catch(() => null);
-        const focusTarget = consumePendingMapFocus();
-        const targetCircleId = focusTarget?.circleId ?? activeId;
-        if (!cancelled && targetCircleId) {
+        // Do not consume pendingMapFocus here: the dedicated effect below owns it
+        // so navigation transitions and async permission checks can never race or
+        // cancel an incoming notification focus. Also skip overwriting the circle
+        // if a notification focus started while we awaited permissions.
+        if (!cancelled && activeId && eventFocusSeqRef.current === focusSeqAtStart) {
           await focusCircleAndTarget(
-            targetCircleId,
             activeId,
-            focusTarget,
+            activeId,
+            null,
             () => cancelled || !mountedRef.current
           );
         }
@@ -1363,16 +1810,16 @@ export default function MapScreen() {
         cancelled = true;
       };
     }, [
-      consumePendingMapFocus,
       focusCircleAndTarget,
       refreshPermissionState,
       refreshUnreadNotifications,
     ])
   );
 
-  // Focus the map when tapping an OS push notification or deep link while
-  // already on Map. Wait until auth/permission setup is ready; the URL/payload
-  // can arrive before MapScreen is usable.
+  // Focus the map when tapping an OS push notification, deep link, or inbox
+  // "View on map" button. Intentionally do NOT tie cancellation to this
+  // effect's cleanup because consuming pendingMapFocus sets it to null and
+  // immediately re-runs cleanup before async fetches finish.
   useEffect(() => {
     if (
       !pendingMapFocus ||
@@ -1382,29 +1829,29 @@ export default function MapScreen() {
     ) {
       return;
     }
-    let cancelled = false;
     const focusTarget = consumePendingMapFocus();
     if (!focusTarget) return;
     void (async () => {
       const activeId = await getCircleId().catch(() => null);
+      if (!mountedRef.current) return;
       const targetCircleId = focusTarget.circleId ?? activeId;
-      if (!cancelled && targetCircleId) {
+      if (targetCircleId) {
         await focusCircleAndTarget(
           targetCircleId,
           activeId,
           focusTarget,
-          () => cancelled || !mountedRef.current
+          () => !mountedRef.current
         );
+      } else if (isNotificationEventFocus(focusTarget)) {
+        applyMapFocus(focusTarget, null, activeId);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
   }, [
     pendingMapFocus,
     appState,
     authStatus,
     permissionSetupDone,
+    applyMapFocus,
     consumePendingMapFocus,
     focusCircleAndTarget,
   ]);
@@ -1700,6 +2147,7 @@ export default function MapScreen() {
   // --- Circle switcher: save, reseed members, resubscribe Realtime ---
   const handleCircleChange = useCallback(
     async (id: string, name: string) => {
+      clearEventFocus();
       setActivePanel(null);
       setSelectedPlaceId(null);
       setCircleIdState(id);
@@ -1721,7 +2169,7 @@ export default function MapScreen() {
         );
       }
     },
-    [applyCircle]
+    [applyCircle, clearEventFocus]
   );
 
   const uploadForegroundPoint = useCallback(
@@ -1860,8 +2308,9 @@ export default function MapScreen() {
 
   const handleSOS = useCallback(async () => {
     if (!circleId || (!location && !myActiveSos)) return;
+    clearEventFocus();
     setActivePanel("sos");
-  }, [circleId, location, myActiveSos]);
+  }, [circleId, clearEventFocus, location, myActiveSos]);
 
   const handleSosSent = useCallback((eventId: string) => {
     setMyActiveSos({ id: eventId, createdAt: Date.now() });
@@ -2020,6 +2469,26 @@ export default function MapScreen() {
           />
           {placeCircles}
           {placeMarkers}
+          {eventFocus && eventFocusTheme && (
+            <NotificationEventMapOverlay
+              focusKey={eventFocus.id}
+              theme={eventFocusTheme}
+              eventLat={eventSpotCoords?.lat ?? null}
+              eventLng={eventSpotCoords?.lng ?? null}
+              crossingPoint={eventCrossingCoords}
+              trail={eventTrail}
+              hidePointPin={Boolean(eventFocusTheme.isPlaceEvent && activeEventPlace)}
+              onPinPress={() =>
+                frameEventSpot(
+                  "event",
+                  eventSpotCoords,
+                  eventLiveCoords,
+                  activeEventPlace,
+                  Boolean(eventFocusTheme?.isPlaceEvent)
+                )
+              }
+            />
+          )}
           {myMarker}
           {clusterMarkers}
           {memberMarkers}
@@ -2139,8 +2608,19 @@ export default function MapScreen() {
           </View>
         </View>
 
-        {/* Place arrival/left banner (foreground only; background via FCM later) */}
-        {placeEventBanner && (
+        {/* Top floating Event Mode indicator when inspecting a notification */}
+        {eventFocus && eventFocusTheme && (
+          <View style={[styles.eventBannerWrap, { top: insets.top + 64 }]}>
+            <NotificationEventBanner
+              theme={eventFocusTheme}
+              timeLabel={eventTimeLabel}
+              onClose={() => clearEventFocus()}
+            />
+          </View>
+        )}
+
+        {/* Place arrival/left banner (foreground only; hidden while inspecting an alert) */}
+        {!eventFocus && placeEventBanner && (
           <View style={[styles.placeEventWrap, { top: insets.top + 64 }]}>
             <GlassPill>
               <Text style={styles.placeEventText}>{placeEventBanner}</Text>
@@ -2275,7 +2755,7 @@ export default function MapScreen() {
           )}
         </View>
 
-        {__DEV__ && (
+        {__DEV__ && !eventFocus && (
           <DevPinSimulator
             topOffset={insets.top + 64}
             resolveAnchor={async () => {
@@ -2307,7 +2787,7 @@ export default function MapScreen() {
         )}
 
         {/* Bottom-left: locating feedback */}
-        {permissionChecked && !location && !permissionDenied && (
+        {!eventFocus && permissionChecked && !location && !permissionDenied && (
           <GlassPill
             onPress={handleLocatingPress}
             style={[styles.locatingPill, { bottom: insets.bottom + 85 }]}
@@ -2325,7 +2805,7 @@ export default function MapScreen() {
           </GlassPill>
         )}
         {/* Single permission entry point: opens the full permissions modal. */}
-        {missingKeys.length > 0 && (
+        {!eventFocus && missingKeys.length > 0 && (
           <GlassPill
             wash="purple"
             onPress={openPermissionChecklist}
@@ -2346,53 +2826,85 @@ export default function MapScreen() {
         )}
 
         {/* Paused sharing chip , tap to resume */}
-        {sharingPaused && (
+        {!eventFocus && sharingPaused && (
           <GlassPill
             onPress={() => void handleResumeSharing()}
-            style={[styles.sharingChip, { bottom: insets.bottom + 150 }]}
+            style={[
+              styles.sharingChip,
+              { bottom: insets.bottom + (missingKeys.length > 0 ? 150 : 88) },
+            ]}
           >
             <Text style={styles.locatingText}>Sharing paused · Resume</Text>
           </GlassPill>
         )}
 
-        <View style={[styles.bottomBar, { bottom: insets.bottom + 20 }]}>
-          <GlassPill
-            onPress={handleSOS}
-            wash="rose"
-            disabled={!circleId || (!location && !myActiveSos)}
-          >
-            <Text style={styles.sosText}>
-              {myActiveSos
-                ? "Cancel SOS"
-                : !location
-                  ? "Locating…"
-                  : !circleId
-                    ? "Set Up SOS"
-                    : "SOS"}
-            </Text>
-          </GlassPill>
-          <GlassPill
-            onPress={() => setActivePanel("members")}
-            accessibilityLabel="Circle members"
-          >
-            <Ionicons name="people-outline" size={16} color={GLASS_PURPLE} />
-            <Text style={styles.bottomPillText}>Members</Text>
-          </GlassPill>
-          <GlassPill
-            onPress={() => {
-              setSelectedPlaceId(null);
-              setPlaceEventsReloadKey((k) => k + 1);
-              setActivePanel("place-events");
-            }}
-            accessibilityLabel="Circle activity"
-          >
-            <Ionicons name="pulse-outline" size={16} color={GLASS_INK} />
-            <Text style={styles.bottomPillText}>Activity</Text>
-          </GlassPill>
-        </View>
+        {eventFocus && eventFocusTheme ? (
+          <View style={[styles.eventCardWrap, { bottom: insets.bottom + 16 }]}>
+            <NotificationEventCard
+              theme={eventFocusTheme}
+              title={eventTitle}
+              body={eventBody}
+              deltaText={eventDeltaText}
+              viewMode={eventFocus.viewMode}
+              hasLiveTarget={Boolean(eventLiveCoords)}
+              hasEventTarget={Boolean(eventSpotCoords)}
+              canDirections={Boolean(eventDirectionsTarget)}
+              secondaryLabel={eventSecondaryLabel}
+              onSelectViewMode={handleSelectEventViewMode}
+              onSecondaryAction={handleEventSecondaryAction}
+              onDirections={
+                eventDirectionsTarget
+                  ? () =>
+                      handleMemberDirections(
+                        eventDirectionsTarget.lat,
+                        eventDirectionsTarget.lng
+                      )
+                  : undefined
+              }
+              onClose={() => clearEventFocus()}
+            />
+          </View>
+        ) : (
+          <View style={[styles.bottomBar, { bottom: insets.bottom + 20 }]}>
+            <GlassPill
+              onPress={handleSOS}
+              wash="rose"
+              disabled={!circleId || (!location && !myActiveSos)}
+            >
+              <Text style={styles.sosText}>
+                {myActiveSos
+                  ? "Cancel SOS"
+                  : !location
+                    ? "Locating…"
+                    : !circleId
+                      ? "Set Up SOS"
+                      : "SOS"}
+              </Text>
+            </GlassPill>
+            <GlassPill
+              onPress={() => setActivePanel("members")}
+              accessibilityLabel="Circle members"
+            >
+              <Ionicons name="people-outline" size={16} color={GLASS_PURPLE} />
+              <Text style={styles.bottomPillText}>Members</Text>
+            </GlassPill>
+            <GlassPill
+              onPress={() => {
+                setSelectedPlaceId(null);
+                setPlaceEventsReloadKey((k) => k + 1);
+                setActivePanel("place-events");
+              }}
+              accessibilityLabel="Circle activity"
+            >
+              <Ionicons name="pulse-outline" size={16} color={GLASS_INK} />
+              <Text style={styles.bottomPillText}>Activity</Text>
+            </GlassPill>
+          </View>
+        )}
 
         {/* Member callout overlay: absolute positioned by pixel projection */}
-        {selectedMemberData &&
+        {!eventFocus &&
+          selectedMemberData &&
           selectedMember &&
           mapReady &&
           calloutLngLat && (
@@ -2429,6 +2941,7 @@ export default function MapScreen() {
         {/* Sheets: only one panel visible at a time; opening a panel closes CircleMenu */}
         <GlassSheet
           visible={activePanel === "members"}
+          surface="solid"
           onClose={() => setActivePanel(null)}
         >
           <MembersSheet
@@ -2445,6 +2958,7 @@ export default function MapScreen() {
         </GlassSheet>
         <GlassSheet
           visible={activePanel === "place-events"}
+          surface="solid"
           onClose={() => {
             setActivePanel(null);
             setSelectedPlaceId(null);
@@ -2667,6 +3181,12 @@ const styles = StyleSheet.create({
     right: 16,
     alignItems: "center",
   },
+  eventBannerWrap: {
+    position: "absolute",
+    left: 16,
+    right: 72,
+    alignItems: "flex-start",
+  },
   placeEventText: {
     fontSize: 13,
     fontWeight: "600",
@@ -2692,6 +3212,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
+  },
+  eventCardWrap: {
+    position: "absolute",
+    left: 16,
+    right: 16,
   },
   bottomPillText: {
     fontSize: 13,

@@ -3,7 +3,7 @@ import { Platform } from "react-native";
 
 import { getLocalValue, getOrCreateDeviceKey, setLocalValue } from "@/lib/db";
 import { getCurrentUserId, requireUserId, supabase } from "@/lib/supabase";
-import { isPassiveSyncRevoked } from "./devicePolicy";
+import { formatOsVersionLabel, isPassiveSyncRevoked } from "./devicePolicy";
 import type { UserDeviceDto } from "../types";
 
 let loginSyncDepth = 0;
@@ -36,7 +36,19 @@ function currentDeviceMetadata() {
   const rawName = Constants.deviceName?.trim();
   const deviceName =
     rawName || (platform === "android" ? "Android phone" : platform === "ios" ? "iPhone" : "Device");
-  const osVersion = Platform.Version != null ? `${platform === "android" ? "Android" : "OS"} ${Platform.Version}` : null;
+  const rawRelease =
+    platform === "android"
+      ? (Platform.constants as { Release?: string | number } | undefined)?.Release
+      : undefined;
+  const releaseStr =
+    rawRelease != null && String(rawRelease).trim().length > 0
+      ? String(rawRelease).trim()
+      : null;
+  const osVersion = releaseStr
+    ? `Android ${releaseStr}`
+    : Platform.Version != null
+      ? formatOsVersionLabel(`${platform === "android" ? "Android" : "OS"} ${Platform.Version}`)
+      : null;
   const appVersion = Constants.expoConfig?.version ?? "1.0.0";
   return { deviceName, platform, osVersion, appVersion };
 }

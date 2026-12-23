@@ -30,6 +30,8 @@ type MemberClusterPinProps = {
   members: ClusterPinMember[];
   /** Fallback count if members array is omitted. */
   count?: number;
+  /** Subtle fade applied while inspecting an unrelated notification event. */
+  dimmed?: boolean;
   onPress?: () => void;
 };
 
@@ -72,6 +74,7 @@ export function MemberClusterPin({
   lng,
   members,
   count,
+  dimmed = false,
   onPress,
 }: MemberClusterPinProps) {
   const totalCount = Math.max(members.length, count ?? 0);
@@ -86,14 +89,14 @@ export function MemberClusterPin({
       lngLat={[lng, lat]}
       anchor="bottom"
       offset={[0, PIN_LABEL_OFFSET]}
-      style={{ zIndex: 5 }}
+      style={{ zIndex: dimmed ? 1 : 5 }}
       onPress={(event) => {
         event.stopPropagation?.();
         onPress?.();
       }}
     >
       <View
-        style={styles.marker}
+        style={[styles.marker, dimmed && { opacity: 0.42 }]}
         accessible
         accessibilityRole="button"
         accessibilityLabel={`${label}, ${totalCount} members here`}

@@ -50,10 +50,24 @@ export function parseMapFocusUrl(
   const userId = cleanParam(params.get("userId") ?? params.get("user_id"));
   const eventId = cleanParam(params.get("eventId") ?? params.get("event_id"));
   const kind = cleanParam(params.get("kind") ?? params.get("focus"));
+  const placeId = cleanParam(params.get("placeId") ?? params.get("place_id"));
+  const placeName = cleanParam(params.get("placeName") ?? params.get("place_name"));
+  const rawEventType = cleanParam(
+    params.get("eventType") ?? params.get("event_type"),
+  )?.toLowerCase();
+  const eventType =
+    rawEventType === "arrived" || rawEventType === "left" ? rawEventType : null;
+  const rawBattery = params.get("batteryLevel") ?? params.get("battery_level");
+  const parsedBattery =
+    rawBattery != null && rawBattery.trim() !== "" ? Number(rawBattery) : NaN;
+  const batteryLevel =
+    Number.isFinite(parsedBattery) && parsedBattery >= 0 && parsedBattery <= 100
+      ? Math.round(parsedBattery)
+      : null;
   const lat = parseCoordinate(params.get("lat"), -90, 90);
   const lng = parseCoordinate(params.get("lng"), -180, 180);
 
-  if (!circleId && !userId && !eventId && lat == null && lng == null) {
+  if (!circleId && !userId && !eventId && !placeId && lat == null && lng == null) {
     return null;
   }
 
@@ -64,5 +78,9 @@ export function parseMapFocusUrl(
     lng,
     eventId,
     kind: kind ? kind.toLowerCase() : null,
+    ...(placeId ? { placeId } : {}),
+    ...(placeName ? { placeName } : {}),
+    ...(eventType ? { eventType } : {}),
+    ...(batteryLevel !== null ? { batteryLevel } : {}),
   };
 }

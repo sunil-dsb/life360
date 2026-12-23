@@ -130,13 +130,14 @@ test("extracts map focus target from inbox payload or FCM string data without co
       payload: { lat: 30.7046, lng: 76.7179, circle_id: "c-2", user_id: "u-2" },
     })
   );
-  assert.deepEqual(focus, {
-    circleId: "c-2",
-    userId: "u-2",
-    lat: 30.7046,
-    lng: 76.7179,
-    kind: "sos",
-  });
+  assert.equal(focus?.circleId, "c-2");
+  assert.equal(focus?.userId, "u-2");
+  assert.equal(focus?.lat, 30.7046);
+  assert.equal(focus?.lng, 76.7179);
+  assert.equal(focus?.kind, "sos");
+  assert.equal(focus?.fromInbox, true);
+  assert.equal(focus?.eventId, "e-1");
+  assert.equal(focus?.title, "SOS from Amit");
 
   const sosEventFocus = resolveNotificationMapFocus(
     makeNotification({
@@ -201,4 +202,55 @@ test("formats recent times cleanly and exposes active filters only", () => {
     NOTIFICATION_FILTERS.map((f) => f.id),
     ["all", "unread", "sos", "places", "battery"]
   );
+});
+
+test("preserves rich place and battery metadata when resolving inbox focus", () => {
+  const placeFocus = resolveNotificationMapFocus(
+    makeNotification({
+      kind: "place_event",
+      category: "places",
+      title: "Place alert",
+      body: "Amit Narwal arrived at Ground Floor",
+      actorName: "Amit Narwal",
+      eventRef: "42",
+      payload: {
+        circle_id: "c-1",
+        user_id: "u-amit",
+        place_id: "p-ground",
+        place_name: "Ground Floor",
+        event_type: "arrived",
+        lat: 30.7052,
+        lng: 76.7184,
+      },
+    })
+  );
+  assert.equal(placeFocus?.fromInbox, true);
+  assert.equal(placeFocus?.placeId, "p-ground");
+  assert.equal(placeFocus?.placeName, "Ground Floor");
+  assert.equal(placeFocus?.eventType, "arrived");
+  assert.equal(placeFocus?.lat, 30.7052);
+  assert.equal(placeFocus?.lng, 76.7184);
+  assert.equal(placeFocus?.eventId, "42");
+  assert.equal(placeFocus?.actorName, "Amit Narwal");
+  assert.equal(placeFocus?.title, "Place alert");
+
+  const batteryFocus = resolveNotificationMapFocus(
+    makeNotification({
+      kind: "low_battery",
+      category: "battery",
+      title: "Low battery alert",
+      body: "Amit Narwal's phone battery is at 12%",
+      payload: {
+        circle_id: "c-1",
+        user_id: "u-amit",
+        battery_level: 12,
+        lat: 30.7,
+        lng: 76.7,
+      },
+    })
+  );
+  assert.equal(batteryFocus?.batteryLevel, 12);
+  assert.equal(batteryFocus?.lat, 30.7);
+  assert.equal(batteryFocus?.lng, 76.7);
+  assert.equal(batteryFocus?.fromInbox, true);
 });

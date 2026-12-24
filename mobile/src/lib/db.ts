@@ -9,9 +9,138 @@ import { getAndroidId } from "../../modules/sos-alarm";
 
 const DB_NAME = "safecordon_v1.db";
 const MAX_OFFLINE_QUEUE = 200;
+const BUSY_TIMEOUT_MS = 10_000;
+const BUSY_RETRY_DELAYS_MS = [50, 150, 400];
 
 let db: SQLite.SQLiteDatabase | null = null;
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
+let serializedTaskChain: Promise<void> = Promise.resolve();
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isDatabaseBusyError(error: unknown): boolean {
+  const e = error as { code?: number | string; message?: string } | null;
+  const rawCode =
+    typeof e?.code === "number"
+      ? e.code
+      : typeof e?.code === "string"
+        ? parseInt(e.code, 10)
+        : Number.NaN;
+  if (Number.isFinite(rawCode)) {
+    const code = rawCode & 0xff;
+    if (code === 5 || code === 6) return true; // SQLITE_BUSY / SQLITE_LOCKED
+  }
+  const message = (e?.message ?? String(error)).toLowerCase();
+  return (
+    message.includes("database is locked") ||
+    message.includes("database table is locked") ||
+    message.includes("database schema is locked") ||
+    message.includes("sqlite_busy") ||
+    message.includes("sqlite_locked")
+  );
+}
+
+async function retryOnDatabaseBusy<T>(task: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await task();
+    } catch (error) {
+      if (
+        !isDatabaseBusyError(error) ||
+        attempt >= BUSY_RETRY_DELAYS_MS.length
+      ) {
+        throw error;
+      }
+      await delay(BUSY_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+
+/**
+ * Serializes database writes (including read-modify-write flows and
+ * transactions) in this JS runtime. Use this instead of
+ * `withExclusiveTransactionAsync`, which opens a second connection and makes
+ * concurrent writes fail immediately with `database is locked`.
+ */
+export function runSerializedDatabaseTask<T>(task: () => Promise<T>): Promise<T> {
+  const run = serializedTaskChain.then(task, task);
+  serializedTaskChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function runWrite(
+  database: SQLite.SQLiteDatabase,
+  source: string,
+  params?: any[]
+) {
+  return retryOnDatabaseBusy(() =>
+    params === undefined
+      ? database.runAsync(source)
+      : database.runAsync(source, params)
+  );
+}
+
+async function setLocalValueRaw(
+  database: SQLite.SQLiteDatabase,
+  key: string,
+  value: string | null
+) {
+  if (value == null) {
+    await runWrite(database, "DELETE FROM local_identity WHERE key = ?", [key]);
+    return;
+  }
+  await runWrite(
+    database,
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    [key, value]
+  );
+}
+
+async function incrementDroppedPointsRaw(
+  database: SQLite.SQLiteDatabase,
+  count: number
+) {
+  if (count <= 0) return;
+  const rows = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["droppedPointsCount"]
+  );
+  const prev = parseInt(rows[0]?.value ?? "0", 10) || 0;
+  await setLocalValueRaw(database, "droppedPointsCount", String(prev + count));
+}
+
+/**
+ * Runs a write transaction on the shared connection. The transaction is
+ * serialized with all other queued writes, rolls back on failure, and retries
+ * safely if another JS runtime briefly holds the SQLite write lock.
+ */
+export function runInDatabaseTransaction<T>(
+  task: (database: SQLite.SQLiteDatabase) => Promise<T>
+): Promise<T> {
+  return runSerializedDatabaseTask(() =>
+    retryOnDatabaseBusy(async () => {
+      const database = await getDatabase();
+      await database.execAsync("BEGIN IMMEDIATE;");
+      try {
+        const result = await task(database);
+        await database.execAsync("COMMIT;");
+        return result;
+      } catch (error) {
+        try {
+          await database.execAsync("ROLLBACK;");
+        } catch {
+          // SQLite may already have rolled back after an interrupted write.
+        }
+        throw error;
+      }
+    })
+  );
+}
 
 export interface QueuedOfflinePoint {
   id: number;
@@ -196,6 +325,27 @@ export async function getDatabase() {
   if (!dbPromise) {
     dbPromise = (async () => {
       const database = await SQLite.openDatabaseAsync(DB_NAME);
+      // WAL lets readers proceed during writes; busy_timeout waits for a
+      // concurrent writer instead of throwing `database is locked` at once.
+      await database.execAsync(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+      if (Platform.OS !== "web") {
+        const walReady = await retryOnDatabaseBusy(async () => {
+          const row = await database.getFirstAsync<{ journal_mode: string }>(
+            "PRAGMA journal_mode = WAL;"
+          );
+          const mode = row?.journal_mode?.toLowerCase();
+          if (mode !== "wal") {
+            throw new Error(`WAL mode not enabled (got ${mode ?? "unknown"})`);
+          }
+          return true;
+        }).catch(() => false);
+        if (!walReady) {
+          // Keep the busy timeout but continue; SQLite can still operate in
+          // rollback-journal mode if WAL is unavailable on this device.
+        } else {
+          await database.execAsync("PRAGMA synchronous = NORMAL;");
+        }
+      }
       await database.execAsync(`
         CREATE TABLE IF NOT EXISTS local_identity (
           key TEXT PRIMARY KEY,
@@ -228,16 +378,14 @@ export async function getLocalValue(key: string): Promise<string | null> {
   return result.length > 0 ? result[0].value : null;
 }
 
-export async function setLocalValue(key: string, value: string | null) {
+/** Raw local_identity write for callers already inside runSerializedDatabaseTask. */
+export async function setLocalValueWithinTask(key: string, value: string | null) {
   const database = await getDatabase();
-  if (value == null) {
-    await database.runAsync("DELETE FROM local_identity WHERE key = ?", [key]);
-    return;
-  }
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    [key, value]
-  );
+  await setLocalValueRaw(database, key, value);
+}
+
+export function setLocalValue(key: string, value: string | null): Promise<void> {
+  return runSerializedDatabaseTask(() => setLocalValueWithinTask(key, value));
 }
 
 function pointIdFor(point: Record<string, any>): string {
@@ -255,54 +403,63 @@ export async function enqueueOfflinePoints(
   userId: string,
   points: Record<string, any>[]
 ): Promise<{ queued: number; dropped: number }> {
-  const database = await getDatabase();
-  let queued = 0;
-  const now = Date.now();
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    let queued = 0;
+    const now = Date.now();
 
-  for (const raw of points) {
-    if (!raw || typeof raw.lat !== "number" || typeof raw.lng !== "number") continue;
-    const pointId = pointIdFor(raw);
-    const point: Record<string, any> = { ...raw, pointId };
-    const parsed = point.recordedAt ? Date.parse(point.recordedAt) : now;
-    // Clamp future clock skew to now so uploads stay inside the server's
-    // recordedAt validation window.
-    const recordedMs = Number.isFinite(parsed) ? Math.min(parsed, now) : now;
-    const result = await database.runAsync(
-      `INSERT OR IGNORE INTO offline_queue
-        (point_id, user_id, payload, recorded_at, created_at, attempts, next_attempt_at)
-       VALUES (?, ?, ?, ?, ?, 0, 0)`,
-      [pointId, userId, JSON.stringify(point), recordedMs, now]
-    );
-    queued += result.changes ?? 0;
-  }
-
-  const countRows = await database.getAllAsync<{ count: number }>(
-    "SELECT COUNT(*) as count FROM offline_queue WHERE user_id = ?",
-    [userId]
-  );
-  const count = countRows[0]?.count ?? 0;
-  let dropped = 0;
-  if (count > MAX_OFFLINE_QUEUE) {
-    const toDrop = count - MAX_OFFLINE_QUEUE;
-    const oldest = await database.getAllAsync<{ id: number }>(
-      `SELECT id FROM offline_queue WHERE user_id = ?
-       ORDER BY recorded_at ASC, id ASC LIMIT ?`,
-      [userId, toDrop]
-    );
-    for (const row of oldest) {
-      const del = await database.runAsync("DELETE FROM offline_queue WHERE id = ?", [row.id]);
-      dropped += del.changes ?? 0;
+    for (const raw of points) {
+      if (!raw || typeof raw.lat !== "number" || typeof raw.lng !== "number") continue;
+      const pointId = pointIdFor(raw);
+      const point: Record<string, any> = { ...raw, pointId };
+      const parsed = point.recordedAt ? Date.parse(point.recordedAt) : now;
+      // Clamp future clock skew to now so uploads stay inside the server's
+      // recordedAt validation window.
+      const recordedMs = Number.isFinite(parsed) ? Math.min(parsed, now) : now;
+      const result = await runWrite(
+        database,
+        `INSERT OR IGNORE INTO offline_queue
+          (point_id, user_id, payload, recorded_at, created_at, attempts, next_attempt_at)
+         VALUES (?, ?, ?, ?, ?, 0, 0)`,
+        [pointId, userId, JSON.stringify(point), recordedMs, now]
+      );
+      queued += result.changes ?? 0;
     }
-    if (dropped > 0) await incrementDroppedPoints(dropped);
-  }
 
-  return { queued, dropped };
+    const countRows = await database.getAllAsync<{ count: number }>(
+      "SELECT COUNT(*) as count FROM offline_queue WHERE user_id = ?",
+      [userId]
+    );
+    const count = countRows[0]?.count ?? 0;
+    let dropped = 0;
+    if (count > MAX_OFFLINE_QUEUE) {
+      const toDrop = count - MAX_OFFLINE_QUEUE;
+      const oldest = await database.getAllAsync<{ id: number }>(
+        `SELECT id FROM offline_queue WHERE user_id = ?
+         ORDER BY recorded_at ASC, id ASC LIMIT ?`,
+        [userId, toDrop]
+      );
+      for (const row of oldest) {
+        const del = await runWrite(
+          database,
+          "DELETE FROM offline_queue WHERE id = ?",
+          [row.id]
+        );
+        dropped += del.changes ?? 0;
+      }
+      if (dropped > 0) await incrementDroppedPointsRaw(database, dropped);
+    }
+
+    return { queued, dropped };
+  });
 }
 
-export async function incrementDroppedPoints(count: number): Promise<void> {
-  if (count <= 0) return;
-  const prev = parseInt((await getLocalValue("droppedPointsCount")) ?? "0", 10) || 0;
-  await setLocalValue("droppedPointsCount", String(prev + count));
+export function incrementDroppedPoints(count: number): Promise<void> {
+  if (count <= 0) return Promise.resolve();
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    await incrementDroppedPointsRaw(database, count);
+  });
 }
 
 export async function getOfflineQueueCount(userId?: string): Promise<number> {
@@ -332,43 +489,48 @@ export async function getDueOfflinePoints(
   );
 }
 
-export async function removeOfflineQueueItems(ids: number[]) {
-  if (ids.length === 0) return;
-  const database = await getDatabase();
-  for (const id of ids) {
-    await database.runAsync("DELETE FROM offline_queue WHERE id = ?", [id]);
-  }
+export function removeOfflineQueueItems(ids: number[]): Promise<void> {
+  if (ids.length === 0) return Promise.resolve();
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    for (const id of ids) {
+      await runWrite(database, "DELETE FROM offline_queue WHERE id = ?", [id]);
+    }
+  });
 }
 
 /**
  * Record a failed upload attempt and schedule the next timestamped retry with
  * exponential backoff + jitter: 15s, 60s, 4m, 15m (capped).
  */
-export async function markOfflineAttempt(
+export function markOfflineAttempt(
   ids: number[],
   errorMessage: string
 ): Promise<number> {
-  if (ids.length === 0) return 0;
-  const database = await getDatabase();
-  let maxDelay = 0;
-  for (const id of ids) {
-    const rows = await database.getAllAsync<{ attempts: number }>(
-      "SELECT attempts FROM offline_queue WHERE id = ?",
-      [id]
-    );
-    const attempts = (rows[0]?.attempts ?? 0) + 1;
-    const base = Math.min(15_000 * Math.pow(4, attempts - 1), 15 * 60 * 1000);
-    const jitter = Math.floor(base * 0.2 * Math.random());
-    const delay = base + jitter;
-    maxDelay = Math.max(maxDelay, delay);
-    await database.runAsync(
-      `UPDATE offline_queue
-       SET attempts = ?, next_attempt_at = ?, last_error = ?
-       WHERE id = ?`,
-      [attempts, Date.now() + delay, errorMessage.slice(0, 300), id]
-    );
-  }
-  return maxDelay;
+  if (ids.length === 0) return Promise.resolve(0);
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    let maxDelay = 0;
+    for (const id of ids) {
+      const rows = await database.getAllAsync<{ attempts: number }>(
+        "SELECT attempts FROM offline_queue WHERE id = ?",
+        [id]
+      );
+      const attempts = (rows[0]?.attempts ?? 0) + 1;
+      const base = Math.min(15_000 * Math.pow(4, attempts - 1), 15 * 60 * 1000);
+      const jitter = Math.floor(base * 0.2 * Math.random());
+      const delayMs = base + jitter;
+      maxDelay = Math.max(maxDelay, delayMs);
+      await runWrite(
+        database,
+        `UPDATE offline_queue
+         SET attempts = ?, next_attempt_at = ?, last_error = ?
+         WHERE id = ?`,
+        [attempts, Date.now() + delayMs, errorMessage.slice(0, 300), id]
+      );
+    }
+    return maxDelay;
+  });
 }
 
 export async function getDroppedPointsCount(): Promise<number> {
@@ -384,16 +546,8 @@ export async function getCircleId(): Promise<string | null> {
   return result.length > 0 ? result[0].value : null;
 }
 
-export async function setCircleId(circleId: string | null) {
-  const database = await getDatabase();
-  if (!circleId) {
-    await database.runAsync("DELETE FROM local_identity WHERE key = ?", ["circleId"]);
-    return;
-  }
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["circleId", circleId]
-  );
+export function setCircleId(circleId: string | null): Promise<void> {
+  return runSerializedDatabaseTask(() => setLocalValueWithinTask("circleId", circleId));
 }
 
 export async function getLastSentLocation(): Promise<{
@@ -418,20 +572,25 @@ export async function getLastSentLocation(): Promise<{
   };
 }
 
-export async function setLastSentLocation(lat: number, lng: number, sentAt: number) {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["lastSentLat", String(lat)]
-  );
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["lastSentLng", String(lng)]
-  );
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["lastSentAt", String(sentAt)]
-  );
+export function setLastSentLocation(
+  lat: number,
+  lng: number,
+  sentAt: number
+): Promise<void> {
+  return runInDatabaseTransaction(async (database) => {
+    await database.runAsync(
+      "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+      ["lastSentLat", String(lat)]
+    );
+    await database.runAsync(
+      "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+      ["lastSentLng", String(lng)]
+    );
+    await database.runAsync(
+      "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+      ["lastSentAt", String(sentAt)]
+    );
+  });
 }
 
 /** Last fix accepted into the capture/upload pipeline (regardless of send success). */
@@ -458,20 +617,25 @@ export async function getLastCapturedLocation(): Promise<{
   };
 }
 
-export async function setLastCapturedLocation(lat: number, lng: number, capturedAt: number) {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["lastCapturedLat", String(lat)]
-  );
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["lastCapturedLng", String(lng)]
-  );
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["lastCapturedAt", String(capturedAt)]
-  );
+export function setLastCapturedLocation(
+  lat: number,
+  lng: number,
+  capturedAt: number
+): Promise<void> {
+  return runInDatabaseTransaction(async (database) => {
+    await database.runAsync(
+      "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+      ["lastCapturedLat", String(lat)]
+    );
+    await database.runAsync(
+      "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+      ["lastCapturedLng", String(lng)]
+    );
+    await database.runAsync(
+      "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+      ["lastCapturedAt", String(capturedAt)]
+    );
+  });
 }
 
 export async function getLocationConfigVersion(): Promise<number | null> {
@@ -483,11 +647,9 @@ export async function getLocationConfigVersion(): Promise<number | null> {
   return result.length > 0 ? parseInt(result[0].value, 10) : null;
 }
 
-export async function setLocationConfigVersion(version: number) {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["locationConfigVersion", String(version)]
+export function setLocationConfigVersion(version: number): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("locationConfigVersion", String(version))
   );
 }
 
@@ -505,15 +667,9 @@ export async function getPendingInviteToken(): Promise<string | null> {
   return result.length > 0 ? result[0].value : null;
 }
 
-export async function setPendingInviteToken(token: string | null) {
-  const database = await getDatabase();
-  if (!token) {
-    await database.runAsync("DELETE FROM local_identity WHERE key = ?", ["pendingInviteToken"]);
-    return;
-  }
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["pendingInviteToken", token]
+export function setPendingInviteToken(token: string | null): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("pendingInviteToken", token)
   );
 }
 
@@ -526,11 +682,9 @@ export async function getSharingPaused(): Promise<boolean> {
   return result.length > 0 && result[0].value === "1";
 }
 
-export async function setSharingPaused(paused: boolean) {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["sharingPaused", paused ? "1" : "0"]
+export function setSharingPaused(paused: boolean): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("sharingPaused", paused ? "1" : "0")
   );
 }
 
@@ -544,11 +698,9 @@ export async function getSharingSyncPending(): Promise<boolean> {
   return result.length > 0 && result[0].value === "1";
 }
 
-export async function setSharingSyncPending(pending: boolean) {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["sharingSyncPending", pending ? "1" : "0"]
+export function setSharingSyncPending(pending: boolean): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("sharingSyncPending", pending ? "1" : "0")
   );
 }
 
@@ -561,11 +713,9 @@ export async function getBgRationaleShown(): Promise<boolean> {
   return result.length > 0 && result[0].value === "1";
 }
 
-export async function setBgRationaleShown() {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["bgRationaleShown", "1"]
+export function setBgRationaleShown(): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("bgRationaleShown", "1")
   );
 }
 
@@ -582,11 +732,9 @@ export async function getPermissionSetupDone(): Promise<boolean> {
   return result.length > 0 && result[0].value === "1";
 }
 
-export async function setPermissionSetupDone() {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["permissionSetupDone", "1"]
+export function setPermissionSetupDone(): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("permissionSetupDone", "1")
   );
 }
 
@@ -599,11 +747,9 @@ export async function getNotificationsPrompted(): Promise<boolean> {
   return result.length > 0 && result[0].value === "1";
 }
 
-export async function setNotificationsPrompted() {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["notificationsPrompted", "1"]
+export function setNotificationsPrompted(): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("notificationsPrompted", "1")
   );
 }
 
@@ -616,30 +762,33 @@ export async function getBatteryPrompted(): Promise<boolean> {
   return result.length > 0 && result[0].value === "1";
 }
 
-export async function setBatteryPrompted() {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["batteryPrompted", "1"]
+export function setBatteryPrompted(): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("batteryPrompted", "1")
   );
 }
 
-export async function clearLastSentLocation() {
-  const database = await getDatabase();
-  // Session-scoped pipeline state must not leak across accounts or app data.
-  await database.runAsync(
-    `DELETE FROM local_identity WHERE key IN
-      ('lastSentLat', 'lastSentLng', 'lastSentAt',
-       'lastCapturedLat', 'lastCapturedLng', 'lastCapturedAt',
-       'samplingState', 'appliedSamplingMode',
-       'droppedPointsCount', 'pendingDeviceHealth',
-       'lastPushToken', 'lastPushProvider')`
-  );
+export function clearLastSentLocation(): Promise<void> {
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    // Session-scoped pipeline state must not leak across accounts or app data.
+    await runWrite(
+      database,
+      `DELETE FROM local_identity WHERE key IN
+        ('lastSentLat', 'lastSentLng', 'lastSentAt',
+         'lastCapturedLat', 'lastCapturedLng', 'lastCapturedAt',
+         'samplingState', 'appliedSamplingMode',
+         'droppedPointsCount', 'pendingDeviceHealth',
+         'lastPushToken', 'lastPushProvider')`
+    );
+  });
 }
 
-export async function clearOfflineQueueForUser(userId: string) {
-  const database = await getDatabase();
-  await database.runAsync("DELETE FROM offline_queue WHERE user_id = ?", [userId]);
+export function clearOfflineQueueForUser(userId: string): Promise<void> {
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    await runWrite(database, "DELETE FROM offline_queue WHERE user_id = ?", [userId]);
+  });
 }
 
 const GEOCODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -661,12 +810,15 @@ export async function getCachedGeocode(key: string): Promise<string | null> {
   return row.value;
 }
 
-export async function setCachedGeocode(key: string, value: string) {
-  const database = await getDatabase();
-  await database.runAsync(
-    "INSERT OR REPLACE INTO geocode_cache (key, value, created_at) VALUES (?, ?, ?)",
-    [key, value, Date.now()]
-  );
+export function setCachedGeocode(key: string, value: string): Promise<void> {
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    await runWrite(
+      database,
+      "INSERT OR REPLACE INTO geocode_cache (key, value, created_at) VALUES (?, ?, ?)",
+      [key, value, Date.now()]
+    );
+  });
 }
 
 let cachedDeviceKey: string | null = null;
@@ -691,7 +843,7 @@ export async function getOrCreateDeviceKey(): Promise<string> {
   if (cachedDeviceKey) return cachedDeviceKey;
   if (deviceKeyInFlight) return deviceKeyInFlight;
 
-  deviceKeyInFlight = (async () => {
+  deviceKeyInFlight = runSerializedDatabaseTask(async () => {
     const database = await getDatabase();
     const existing = await database.getAllAsync<{ value: string }>(
       "SELECT value FROM local_identity WHERE key = ?",
@@ -707,23 +859,17 @@ export async function getOrCreateDeviceKey(): Promise<string> {
     const transition = resolveDeviceKeyTransition(existingKey, hardwareKey);
 
     if (transition.legacyKeyToRetire) {
-      await database.runAsync(
-        "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-        ["legacyDeviceKey", transition.legacyKeyToRetire]
-      );
+      await setLocalValueRaw(database, "legacyDeviceKey", transition.legacyKeyToRetire);
     }
 
     const finalKey = transition.nextKey ?? generateUuidV4();
     if (transition.needsPersist) {
-      await database.runAsync(
-        "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-        ["deviceKey", finalKey]
-      );
+      await setLocalValueRaw(database, "deviceKey", finalKey);
     }
 
     cachedDeviceKey = finalKey;
     return finalKey;
-  })().finally(() => {
+  }).finally(() => {
     deviceKeyInFlight = null;
   });
 
@@ -731,17 +877,21 @@ export async function getOrCreateDeviceKey(): Promise<string> {
 }
 
 /** Wipes all local SQLite tables/state after permanent account deletion. */
-export async function clearAllLocalData(): Promise<void> {
-  const database = await getDatabase();
-  await database.execAsync(
-    `DELETE FROM local_identity;
-     DELETE FROM offline_queue;
-     DELETE FROM geocode_cache;
-     DELETE FROM place_cache;
-     DELETE FROM place_state;
-     DELETE FROM location_buffer;
-     DELETE FROM place_event_queue;`
-  );
-  cachedDeviceKey = null;
-  deviceKeyInFlight = null;
+export function clearAllLocalData(): Promise<void> {
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    await retryOnDatabaseBusy(() =>
+      database.execAsync(
+        `DELETE FROM local_identity;
+         DELETE FROM offline_queue;
+         DELETE FROM geocode_cache;
+         DELETE FROM place_cache;
+         DELETE FROM place_state;
+         DELETE FROM location_buffer;
+         DELETE FROM place_event_queue;`
+      )
+    );
+    cachedDeviceKey = null;
+    deviceKeyInFlight = null;
+  });
 }

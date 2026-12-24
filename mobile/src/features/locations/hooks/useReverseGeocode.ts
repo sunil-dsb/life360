@@ -27,9 +27,27 @@ export function useReverseGeocode(lat: number | null, lng: number | null) {
     }
 
     const key = geocodeKey(lat, lng);
-    const cached = await getCachedGeocode(key);
+    let cached: string | null = null;
+    try {
+      cached = await getCachedGeocode(key);
+    } catch {
+      cached = null;
+    }
     if (cached) {
       if (mountedRef.current) setAddress(cached);
+      return;
+    }
+
+    // The platform geocoder requires foreground location permission. Skip it
+    // quietly when the user has not granted access instead of logging a failure.
+    try {
+      const permission = await Location.getForegroundPermissionsAsync();
+      if (permission.status !== "granted") {
+        if (mountedRef.current) setAddress(null);
+        return;
+      }
+    } catch {
+      if (mountedRef.current) setAddress(null);
       return;
     }
 
@@ -48,7 +66,7 @@ export function useReverseGeocode(lat: number | null, lng: number | null) {
       const parts = [first.street, first.city, first.district, first.region].filter(Boolean);
       const formatted = parts.length > 0 ? parts.join(", ") : first.country || null;
       if (formatted) {
-        await setCachedGeocode(key, formatted);
+        await setCachedGeocode(key, formatted).catch(() => undefined);
         if (mountedRef.current) setAddress(formatted);
       } else {
         if (mountedRef.current) setAddress(null);

@@ -1,3 +1,4 @@
+import { runSerializedDatabaseTask } from "@/lib/db";
 import type { LocationPoint } from "../types";
 import { newPointId } from "./locationQueue";
 import { evaluatePlaceGeofence, type GeofenceFix } from "./localGeofenceEngine";
@@ -15,22 +16,15 @@ import {
   type LocalPlaceEvent,
 } from "./localGeofenceStore";
 
-let geofenceChain: Promise<void> = Promise.resolve();
-
 function runExclusive<T>(task: () => Promise<T>): Promise<T> {
-  const run = geofenceChain.then(task, task);
-  geofenceChain = run.then(
-    () => undefined,
-    () => undefined
-  );
-  return run;
+  return runSerializedDatabaseTask(task);
 }
 
 export function syncPlaceCache(
   circleId: string,
   places: CachedPlaceInput[]
 ): Promise<void> {
-  return runExclusive(() => replacePlaceCache(circleId, places));
+  return replacePlaceCache(circleId, places);
 }
 
 export function clearLocalGeofenceForCircleSwitch(): Promise<void> {

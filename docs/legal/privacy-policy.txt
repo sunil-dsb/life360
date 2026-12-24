@@ -1,0 +1,105 @@
+SAFECORDON PRIVACY POLICY
+Package: com.safecordon.app
+Last updated: December 22, 2026
+
+Placeholders to replace before publishing:
+- [Your Company / Developer Name]
+- [City, State, Country]
+- [Grievance Officer Name]
+- support@safecordon.app
+- https://[your-domain.example]/delete-account.html
+
+----------------------------------------------------------------
+
+1. Overview and Operator
+SafeCordon ("we", "our", or "us"), operated by [Your Company / Developer Name], [City, State, Country], provides a private family and circle safety app (Android package: com.safecordon.app) that lets you share your live location, receive place arrival/departure and low-battery alerts, and send emergency SOS alerts to people you choose.
+
+This Privacy Policy explains what information we collect, why we collect it, how it is shared, how long we keep it, and the privacy controls available to you. For any privacy questions or data requests, contact us at support@safecordon.app.
+
+2. Information We Collect
+- Account and sign-in information: when you sign in with Google, we receive your Google account email address, name, unique Google account identifier, and Google profile photo URL.
+- Profile information: display name, optional phone number, and optional profile photo you choose to add or upload.
+- Precise and approximate location (including background location): GPS coordinates, speed, horizontal accuracy, timestamps, phone battery level, and charging state collected while location sharing is enabled.
+- Circle, place, and safety activity data: circles you create or join, member roles, invite links/codes/QR data, saved circle places and geofence radii, arrival and departure events (including distance from the place and pass-through status), emergency SOS events (coordinates, optional matched place, trigger/cancellation time, and who cancelled), and your delivered notification inbox.
+- Emergency contacts (private): up to 5 names, phone numbers, and optional relationship labels that you manually type into the app. We do NOT access, read, or upload your phone's Contacts address book.
+- Notification preferences: alert toggles (place arrivals/departures, low-battery alerts), quiet-hours schedule, and your device's IANA timezone.
+- Device identifiers, session records, and push tokens: a persistent app-scoped device identifier (Android ANDROID_ID, or an app-generated UUID fallback on other platforms) used to recognize your phone across reinstalls and support remote sign-out, plus device model/name, platform, OS version, app version, active/revoked session timestamps, and Firebase Cloud Messaging (FCM) push tokens.
+- Tracking health diagnostics: one latest status snapshot per account containing app state, tracking state, sampling mode, foreground service status, location/notification permission states, battery-optimization exemption status, offline upload queue count, dropped-point count, last upload/success timestamps, and the latest error message (if any).
+- Camera and photo picker access: Camera is used solely on-device to scan circle invite QR codes (no camera images or video are uploaded or saved). Photos are accessed only when you choose a profile picture, which is compressed on your device before upload.
+- Local on-device storage (SQLite): an offline queue of up to 200 pending GPS points when disconnected, a 7-day reverse-geocode address cache, local device/circle flags, and sharing-pause/prompt flags stored only on your phone.
+
+3. Background Location (Prominent Disclosure)
+SafeCordon collects precise and approximate location data even when the app is closed or not in use, as long as location sharing is turned on and background location permission is granted.
+
+This background location collection is strictly required for core safety features:
+- Keeping your live pin updated on the map for trusted members of your private circles.
+- Detecting arrivals and departures for saved circle places on your device so circle members receive timely place alerts.
+- Monitoring your phone's battery level alongside updates to send a low-battery safety alert when it drops below 15% while unplugged.
+- Recording recent location history (up to 30 days) and attaching accurate coordinates if you trigger an SOS alert.
+
+4. App Permissions (Android)
+- Location (ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION, ACCESS_BACKGROUND_LOCATION, FOREGROUND_SERVICE_LOCATION): displays your live position, detects saved-place arrivals/departures, and supports SOS. While active in the background, Android displays an ongoing notification ('SafeCordon Location Tracking').
+- Notifications (POST_NOTIFICATIONS): delivers place alerts, low-battery alerts, SOS alerts, and permission reminders.
+- SOS Alarm & Do Not Disturb Access (ACCESS_NOTIFICATION_POLICY, FOREGROUND_SERVICE_MEDIA_PLAYBACK, WAKE_LOCK, VIBRATE): used strictly to sound urgent emergency SOS alarms, vibrate, and play an offline on-device Text-to-Speech announcement naming the sender (for example, 'Emergency! Amit needs help.'). No microphone audio is recorded or uploaded.
+- Camera (CAMERA): used only while scanning circle invite QR codes.
+- Photos / Media Picker: used only when you select a profile photo from your device.
+- Ignore Battery Optimizations (REQUEST_IGNORE_BATTERY_OPTIMIZATIONS): optional exemption that helps Android avoid delaying background safety updates and SOS alerts.
+- What we do NOT access: SafeCordon does not read your Contacts address book, does not read SMS or call logs, does not record microphone audio, and does not place silent calls. Tapping 'Call' on an emergency contact only opens your phone dialer with the number pre-filled.
+
+5. How We Use Your Information
+- Provide core app functionality: live map sharing, circle management, saved places, history timeline, and activity feed.
+- Deliver safety notifications: arrival/departure alerts, low-battery (< 15%) alerts with anti-spam cooldowns, and emergency SOS alerts/cancellations.
+- Respect your alert preferences and quiet hours in your local timezone (SOS alerts always bypass quiet hours).
+- Manage signed-in devices, prevent duplicate device entries, and enforce instant remote sign-out when you revoke a device.
+- Provide account data export, account deletion, security protections, and service reliability diagnostics.
+- We do NOT sell or rent your personal data, do NOT display third-party advertising, and do NOT track you across other companies' apps or websites.
+
+6. Sharing Within Your Circle and Visibility
+Information shared with your circle(s): circle members can see your display name, profile photo, live location, battery level, charging state, sharing-paused status (with your last shared location), saved circle places, arrival/departure events, SOS alerts, circle activity feed, and up to 30 days of location history.
+
+Profile photos: uploaded avatar files are stored in a cloud storage bucket accessible via a unique public URL so circle members can load your picture. Anyone holding that exact URL may view the image; you may remove or avoid uploading a photo at any time.
+
+Information kept private to your account: your email address (used for authentication only), emergency contacts, notification preferences and quiet hours, delivered Notification Inbox, signed-in devices list, and raw device health diagnostics are never shown to other circle members.
+
+7. Third-Party Service Providers
+We rely on trusted infrastructure providers only to operate SafeCordon. We do not use ad networks (such as AdMob) or third-party behavioral analytics trackers.
+- Supabase Inc.: authentication, PostgreSQL database, avatar file storage, Realtime updates, serverless Edge Functions, and scheduled retention jobs.
+- Google LLC: Google Sign-In (OAuth authentication) and Firebase Cloud Messaging (FCM) for delivering Android push notifications.
+- Map tile providers: OpenFreeMap (Streets and Fiord vector maps), OpenStreetMap contributors (OSM Standard tiles), and Esri / ArcGIS (Satellite imagery, boundaries, and road overlays). Loading map tiles sends standard network requests (such as IP address and requested map tile coordinates).
+- Place search and geocoding: Photon (photon.komoot.io) and Android's built-in geocoder receive place queries or coordinates to turn map stops into readable place names (cached locally on your device for 7 days).
+
+8. Data Retention and Automatic Deletion
+- Location history: stored at full detail for 48 hours, automatically thinned to 1 point per minute from 48 hours to 30 days, and permanently deleted after 30 days by our daily cleanup job.
+- Notification Inbox, low-battery events, push delivery logs, and revoked signed-in devices: automatically deleted after 30 days.
+- Live location and device health snapshot: only 1 latest row per user is stored and overwritten as new updates arrive; deleted when your account is deleted.
+- Profile, emergency contacts, notification preferences, and active devices: retained while your account remains active or until you edit or delete them.
+- Local phone SQLite data: offline GPS points are removed once uploaded (capped at 200 pending points); geocode cache expires after 7 days; session state is cleared on sign-out, and all local tables are wiped on account deletion.
+- Shared circles when you delete your account: if other members remain in a circle you created, ownership transfers to the earliest remaining member and saved places remain with the circle (with your creator link cleared). Empty circles are deleted automatically.
+
+9. Your Controls, Data Export, and Account Deletion
+- Pause sharing anytime: turn off 'Share my location' in Settings (or revoke location permission in Android system settings). Circle members will see a paused indicator alongside your last shared location.
+- Manage devices: view all active phones under Settings -> Signed-in Devices and remotely sign out any device immediately (which also stops its push tokens and background uploads).
+- Export your data: open Settings -> Data Export to download or share a JSON copy of your profile, circles, places, emergency contacts, preferences, devices, live location, and last 30 days of location history.
+- Delete your account in-app: open Settings -> Delete Account to permanently delete your SafeCordon account, profile, uploaded avatar files, emergency contacts, notification inbox/preferences, push tokens, signed-in devices, live location, and location history.
+- Delete your account outside the app: if you have already uninstalled SafeCordon, visit https://[your-domain.example]/delete-account.html or email support@safecordon.app from your sign-in email address with the subject 'Delete my SafeCordon account'. Requests are processed within 30 days.
+- Legal rights (including India DPDP Act, GDPR, and US state privacy laws): you may request access, correction, export, erasure, or withdrawal of consent for your personal data by emailing us.
+
+10. Security
+Data is transmitted over encrypted HTTPS/TLS connections and protected at rest by our cloud infrastructure provider. Access is enforced through strict database Row Level Security (RLS) so accounts can only read their own private data and data shared inside circles they belong to. Internal push webhooks are protected by server-only secrets, and remote device revocation removes push tokens immediately.
+
+No online service can guarantee absolute security, so please protect your Google account and phone lock screen.
+
+11. Children's Privacy
+SafeCordon is not directed to children under 13, and we do not knowingly collect personal information from children under 13. Users under 18 (or the applicable age of digital consent in their country, including under India's Digital Personal Data Protection Act) must have verifiable consent from a parent or legal guardian. If you believe a child has used the app without required consent, email us so we can remove their account and data.
+
+12. International Transfers
+Because SafeCordon uses global cloud and push infrastructure (such as Supabase and Google/Firebase), your data may be processed on servers located outside your home country with contractual and technical safeguards in place.
+
+13. Changes to This Policy
+We may update this Privacy Policy as SafeCordon adds features or legal requirements change. The 'Last updated' date at the top will reflect the latest version, and we will provide notice in the app for material changes.
+
+14. Contact and Grievance Officer
+Operator: [Your Company / Developer Name], [City, State, Country]
+Privacy & Support Email: support@safecordon.app
+Grievance Officer (India DPDP / Complaints): [Grievance Officer Name] (support@safecordon.app)
+We aim to acknowledge privacy and deletion requests promptly and resolve them within 30 days.

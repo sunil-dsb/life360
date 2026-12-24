@@ -143,6 +143,8 @@ import { PermissionChecklistSheet } from "@/features/permissions/components/Perm
 import { LocationSettingsModal } from "@/features/permissions/components/LocationSettingsModal";
 import { stopSosAlarm } from "@/features/notifications/services/sosAlarm";
 import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
+import { getNotificationPreferences } from "@/features/settings/services/notifications";
+import { isSosAlarmMutedNow } from "@/features/settings/services/sosMutePolicy";
 
 const WATCH_DISTANCE_INTERVAL = 0; // meters , time-based, live feel
 const WATCH_TIME_INTERVAL = 3000; // ms , 3s sampling
@@ -329,6 +331,14 @@ export default function MapScreen() {
     lng: number;
     receivedAt: number;
   } | null>(null);
+  // Quiet banner shown instead of the ringing modal when SOS alarm is muted.
+  const [sosMutedBanner, setSosMutedBanner] = useState<{
+    eventId: string | null;
+    userId: string;
+    displayName: string | null;
+    lat: number;
+    lng: number;
+  } | null>(null);
   // Active SOS owned by this user, so the sender can cancel it later.
   const [myActiveSos, setMyActiveSos] = useState<{
     id: string;
@@ -397,6 +407,9 @@ export default function MapScreen() {
   );
   const refreshUnreadNotifications = useNotificationInboxStore(
     (s) => s.refreshUnreadCount
+  );
+  const setSosMutedUntil = useNotificationInboxStore(
+    (s) => s.setSosMutedUntil
   );
   const pendingMapFocus = useNotificationInboxStore((s) => s.pendingMapFocus);
   const consumePendingMapFocus = useNotificationInboxStore(
@@ -1407,6 +1420,14 @@ export default function MapScreen() {
             !!focusTarget.userId && current.userId === focusTarget.userId;
           return sameEvent || sameUser ? null : current;
         });
+        setSosMutedBanner((current) => {
+          if (!current) return current;
+          const sameEvent =
+            !!focusTarget.eventId && current.eventId === focusTarget.eventId;
+          const sameUser =
+            !!focusTarget.userId && current.userId === focusTarget.userId;
+          return sameEvent || sameUser ? null : current;
+        });
         lastSosRef.current = {
           eventId: focusTarget.eventId ?? null,
           userId: focusTarget.userId ?? "",
@@ -1531,6 +1552,28 @@ export default function MapScreen() {
       sosAlert?.eventId,
     ]
   );
+
+  const handleViewMutedSos = useCallback(() => {
+    if (!sosMutedBanner) return;
+    const target = sosMutedBanner;
+    setSosMutedBanner(null);
+    const name = target.displayName || "Someone";
+    applyMapFocus(
+      {
+        kind: "sos",
+        eventId: target.eventId,
+        userId: target.userId,
+        circleId,
+        lat: target.lat,
+        lng: target.lng,
+        title: `SOS from ${name}`,
+        body: `${name} needs help. Your SOS alarm is muted right now.`,
+        fromInbox: true,
+      },
+      null,
+      circleId
+    );
+  }, [applyMapFocus, circleId, sosMutedBanner]);
 
   const focusCircleAndTarget = useCallback(
     async (
@@ -1787,6 +1830,11 @@ export default function MapScreen() {
       const focusSeqAtStart = eventFocusSeqRef.current;
       (async () => {
         void refreshUnreadNotifications();
+        void getNotificationPreferences()
+          .then((prefs) => {
+            if (!cancelled) setSosMutedUntil(prefs.sosMutedUntil);
+          })
+          .catch(() => undefined);
         await refreshPermissionState();
         if (cancelled || !mountedRef.current) return;
         const activeId = await getCircleId().catch(() => null);
@@ -1813,6 +1861,7 @@ export default function MapScreen() {
       focusCircleAndTarget,
       refreshPermissionState,
       refreshUnreadNotifications,
+      setSosMutedUntil,
     ])
   );
 
@@ -1885,19 +1934,40 @@ export default function MapScreen() {
             userId: other.userId,
             receivedAt,
           };
-          setSosAlert((current) =>
-            current ?? {
-              eventId: other.id,
-              userId: other.userId,
-              displayName: other.displayName,
-              lat: other.lat,
-              lng: other.lng,
-              receivedAt,
-            }
+          const sosMuted = isSosAlarmMutedNow(
+            useNotificationInboxStore.getState().sosMutedUntil
           );
+          if (sosMuted) {
+            setSosMutedBanner((current) =>
+              current ?? {
+                eventId: other.id,
+                userId: other.userId,
+                displayName: other.displayName,
+                lat: other.lat,
+                lng: other.lng,
+              }
+            );
+          } else {
+            setSosAlert((current) =>
+              current ?? {
+                eventId: other.id,
+                userId: other.userId,
+                displayName: other.displayName,
+                lat: other.lat,
+                lng: other.lng,
+                receivedAt,
+              }
+            );
+          }
         }
       } else {
         setSosAlert((current) => {
+          if (!current) return current;
+          return active.some((event) => event.id === current.eventId)
+            ? current
+            : null;
+        });
+        setSosMutedBanner((current) => {
           if (!current) return current;
           return active.some((event) => event.id === current.eventId)
             ? current
@@ -2091,14 +2161,30 @@ export default function MapScreen() {
             userId: payload.userId,
             receivedAt: now,
           };
-          setSosAlert({
-            eventId,
-            userId: payload.userId,
-            displayName: payload.displayName ?? null,
-            lat: typeof payload.lat === "number" ? payload.lat : 0,
-            lng: typeof payload.lng === "number" ? payload.lng : 0,
-            receivedAt: now,
-          });
+          const sosMuted = isSosAlarmMutedNow(
+            useNotificationInboxStore.getState().sosMutedUntil
+          );
+          if (sosMuted) {
+            setSosMutedBanner({
+              eventId,
+              userId: payload.userId,
+              displayName:
+                payload.displayName ??
+                useLocationStore.getState().members[payload.userId]?.displayName ??
+                null,
+              lat: typeof payload.lat === "number" ? payload.lat : 0,
+              lng: typeof payload.lng === "number" ? payload.lng : 0,
+            });
+          } else {
+            setSosAlert({
+              eventId,
+              userId: payload.userId,
+              displayName: payload.displayName ?? null,
+              lat: typeof payload.lat === "number" ? payload.lat : 0,
+              lng: typeof payload.lng === "number" ? payload.lng : 0,
+              receivedAt: now,
+            });
+          }
           setPlaceEventsReloadKey((k) => k + 1);
         })
         .on("broadcast", { event: "sos_cancelled" }, ({ payload }: any) => {
@@ -2116,6 +2202,13 @@ export default function MapScreen() {
           }
           stopSosAlarm();
           setSosAlert((current) => {
+            if (!current) return null;
+            if (eventId && current.eventId && current.eventId !== eventId) {
+              return current;
+            }
+            return null;
+          });
+          setSosMutedBanner((current) => {
             if (!current) return null;
             if (eventId && current.eventId && current.eventId !== eventId) {
               return current;
@@ -2148,6 +2241,7 @@ export default function MapScreen() {
   const handleCircleChange = useCallback(
     async (id: string, name: string) => {
       clearEventFocus();
+      setSosMutedBanner(null);
       setActivePanel(null);
       setSelectedPlaceId(null);
       setCircleIdState(id);
@@ -2619,8 +2713,37 @@ export default function MapScreen() {
           </View>
         )}
 
+        {/* Quiet tappable SOS banner when this device's SOS alarm is muted */}
+        {!eventFocus && sosMutedBanner && (
+          <View style={[styles.sosMutedBannerWrap, { top: insets.top + 64 }]}>
+            <View style={styles.sosMutedBanner}>
+              <Pressable
+                style={styles.sosMutedBannerMain}
+                accessibilityRole="button"
+                accessibilityLabel={`SOS from ${sosMutedBanner.displayName || "Someone"}, alarm muted. View on map`}
+                onPress={handleViewMutedSos}
+              >
+                <Ionicons name="volume-mute" size={16} color="#B45309" />
+                <Text style={styles.sosMutedBannerText} numberOfLines={1}>
+                  SOS from {sosMutedBanner.displayName || "Someone"} (alarm muted)
+                </Text>
+                <Text style={styles.sosMutedBannerAction}>View</Text>
+              </Pressable>
+              <Pressable
+                style={styles.sosMutedBannerClose}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss muted SOS banner"
+                hitSlop={8}
+                onPress={() => setSosMutedBanner(null)}
+              >
+                <Ionicons name="close" size={16} color="#92400E" />
+              </Pressable>
+            </View>
+          </View>
+        )}
+
         {/* Place arrival/left banner (foreground only; hidden while inspecting an alert) */}
-        {!eventFocus && placeEventBanner && (
+        {!eventFocus && !sosMutedBanner && placeEventBanner && (
           <View style={[styles.placeEventWrap, { top: insets.top + 64 }]}>
             <GlassPill>
               <Text style={styles.placeEventText}>{placeEventBanner}</Text>
@@ -3186,6 +3309,51 @@ const styles = StyleSheet.create({
     left: 16,
     right: 72,
     alignItems: "flex-start",
+  },
+  sosMutedBannerWrap: {
+    position: "absolute",
+    left: 16,
+    right: 72,
+    alignItems: "flex-start",
+  },
+  sosMutedBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    maxWidth: "100%",
+    backgroundColor: "rgba(254, 243, 199, 0.96)",
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: "rgba(217, 119, 6, 0.35)",
+    paddingLeft: 12,
+    paddingRight: 8,
+    paddingVertical: 8,
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
+  },
+  sosMutedBannerMain: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    gap: 6,
+  },
+  sosMutedBannerText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: "#92400E",
+    flexShrink: 1,
+  },
+  sosMutedBannerAction: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: "#B45309",
+    marginLeft: 2,
+  },
+  sosMutedBannerClose: {
+    marginLeft: 6,
+    padding: 2,
   },
   placeEventText: {
     fontSize: 13,

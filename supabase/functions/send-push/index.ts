@@ -59,6 +59,7 @@ type NotificationPrefRow = {
   quiet_start?: string | null;
   quiet_end?: string | null;
   timezone?: string | null;
+  sos_muted_until?: string | null;
 };
 
 type TokenRow = {
@@ -484,6 +485,16 @@ async function getRecipientTargets(event: ClaimedEvent): Promise<RecipientTarget
   return targets;
 }
 
+export function isSosAlarmMuted(
+  pref: NotificationPrefRow | undefined,
+  now = new Date(),
+): boolean {
+  const raw = pref?.sos_muted_until;
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > now.getTime();
+}
+
 async function getNotificationPreferencesByUser(
   userIds: string[],
 ): Promise<Map<string, NotificationPrefRow>> {
@@ -491,7 +502,7 @@ async function getNotificationPreferencesByUser(
   if (userIds.length === 0) return map;
 
   const rows = await restJson<NotificationPrefRow[]>(
-    `notification_preferences?user_id=in.(${userIds.join(",")})&select=user_id,place_alerts,low_battery_alerts,quiet_hours_enabled,quiet_start,quiet_end,timezone`,
+    `notification_preferences?user_id=in.(${userIds.join(",")})&select=user_id,place_alerts,low_battery_alerts,quiet_hours_enabled,quiet_start,quiet_end,timezone,sos_muted_until`,
   );
   for (const row of rows ?? []) {
     if (row?.user_id) map.set(row.user_id, row);
@@ -590,6 +601,7 @@ function sosMapDeepLink(event: ClaimedEvent, circleId: string): string {
 export function buildFcmMessage(
   recipient: TokenRow | string,
   event: ClaimedEvent,
+  options?: { sosMuted?: boolean },
 ): Record<string, unknown> {
   const token = typeof recipient === "string" ? recipient : recipient.token;
   const targetCircleId =
@@ -618,6 +630,7 @@ export function buildFcmMessage(
   }
 
   const isSos = event.kind === "sos";
+  const isSosMuted = isSos && options?.sosMuted === true;
   const isLowBattery = event.kind === "low_battery";
   const name = isSos
     ? clip(event.display_name || "Someone", 80)
@@ -631,14 +644,26 @@ export function buildFcmMessage(
   let title: string;
   let body: string;
   const data: Record<string, string> = {
-    type: isSos ? "sos" : isLowBattery ? "low_battery" : "place_event",
+    type: isSosMuted
+      ? "sos_muted"
+      : isSos
+        ? "sos"
+        : isLowBattery
+          ? "low_battery"
+          : "place_event",
     event_id: event.id,
     circle_id: targetCircleId,
     user_id: event.user_id,
     url: isSos ? sosMapDeepLink(event, targetCircleId) : "safecordon://map",
   };
 
-  if (isSos) {
+  if (isSosMuted) {
+    title = `SOS from ${name} (muted)`;
+    body = `${name} needs help. Your SOS alarm is muted right now.`;
+    data.lat = String(event.lat ?? "");
+    data.lng = String(event.lng ?? "");
+    data.sos_muted = "true";
+  } else if (isSos) {
     title = `SOS from ${name}`;
     body = `${name} needs help. Tap to see their location.`;
     data.lat = String(event.lat ?? "");
@@ -664,13 +689,20 @@ export function buildFcmMessage(
 
   // Include the display text and sender name in `data`: the Android app's
   // native FCM handler uses these for the notification and spoken SOS alert.
-  if (isSos) {
+  // Muted SOS pushes intentionally omit type="sos" so the native siren never fires.
+  if (isSos && !isSosMuted) {
     data.display_name = name;
     data.title = clip(title, 100);
     data.body = clip(body, 220);
   }
 
-  const channelId = isSos ? "sos_ring" : isLowBattery ? "battery" : "places";
+  const channelId = isSosMuted
+    ? "places"
+    : isSos
+      ? "sos_ring"
+      : isLowBattery
+        ? "battery"
+        : "places";
 
   return {
     token,
@@ -684,9 +716,13 @@ export function buildFcmMessage(
       ttl: isSos ? "1800s" : "3600s",
       notification: {
         channel_id: channelId,
-        sound: isSos ? "sos_alarm" : "default",
+        sound: isSos && !isSosMuted ? "sos_alarm" : "default",
         tag: `${event.kind}:${event.id}`,
-        notification_priority: isSos ? "PRIORITY_MAX" : "PRIORITY_HIGH",
+        notification_priority: isSosMuted
+          ? "PRIORITY_DEFAULT"
+          : isSos
+            ? "PRIORITY_MAX"
+            : "PRIORITY_HIGH",
         visibility: "PUBLIC",
       },
     },
@@ -775,7 +811,9 @@ async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
   }
 
   const requiresPrefs =
-    event.kind === "place_event" || event.kind === "low_battery";
+    event.kind === "place_event" ||
+    event.kind === "low_battery" ||
+    event.kind === "sos";
   const prefsByUser = requiresPrefs
     ? await getNotificationPreferencesByUser(targets.map((t) => t.userId))
     : new Map<string, NotificationPrefRow>();
@@ -826,17 +864,22 @@ async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
     const batch = pending.slice(offset, offset + 10);
     const results = await Promise.all(
       batch.map(async (recipient) => {
+        const message = buildFcmMessage(recipient, event, {
+          sosMuted:
+            event.kind === "sos" &&
+            isSosAlarmMuted(prefsByUser.get(recipient.user_id), now),
+        });
         let result = await sendFcmMessage(
           account.project_id,
           accessToken,
-          buildFcmMessage(recipient, event),
+          message,
         );
         if (result.status === 401) {
           accessToken = await getGoogleAccessToken(true);
           result = await sendFcmMessage(
             account.project_id,
             accessToken,
-            buildFcmMessage(recipient, event),
+            message,
           );
         }
         return { recipient, result };

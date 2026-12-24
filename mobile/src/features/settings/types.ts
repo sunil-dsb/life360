@@ -144,6 +144,10 @@ export interface NotificationPreferencesDto {
   /** Local time in "HH:MM" format. */
   quietEnd: string;
   timezone: string;
+  /** ISO timestamp when the daily SOS alarm mute expires (null when active). */
+  sosMutedUntil: string | null;
+  /** Local calendar date ("YYYY-MM-DD") when today's single pause was used. */
+  sosMuteDay: string | null;
   updatedAt: string;
 }
 

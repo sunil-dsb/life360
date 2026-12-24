@@ -21,7 +21,7 @@ import {
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
-import { Map, Camera, Marker, GeoJSONSource, Layer, type MapRef } from "@maplibre/maplibre-react-native";
+import { Map, Camera, GeoJSONSource, Layer, type MapRef } from "@maplibre/maplibre-react-native";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -101,6 +101,7 @@ import {
   SosAlertDialog,
   MemberPin,
   MemberClusterPin,
+  MyLocationMarker,
   PinFanOverlay,
   DevPinSimulator,
   MemberCallout,
@@ -119,6 +120,7 @@ import { useConnectionStore } from "@/shared/store/connectionStore";
 import { isDevDummyUserId } from "@/features/locations/dev/devSimulatorStore";
 import { useMemberPresence } from "@/features/locations/hooks/useMemberPresence";
 import { useClusterFanController } from "@/features/locations/hooks/useClusterFanController";
+import { useMapLayerPresence } from "@/features/locations/hooks/useMapLayerPresence";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 import { circlePolygon, haversineMeters } from "@/features/locations/utils/geo";
 import { openGoogleMapsDirections } from "@/features/locations/utils/directions";
@@ -490,16 +492,27 @@ export default function MapScreen() {
             radiusMeters: Number(
               p.radiusMeters ?? APP_CONFIG.defaultPlaceRadiusMeters
             ),
+            assignedToAll: p.assignedToAll !== false,
+            assignedMemberIds: Array.isArray(p.assignedMemberIds)
+              ? (p.assignedMemberIds as string[])
+              : [],
           }));
         setPlaces(mappedPlaces);
         if (circle.id) {
-          void syncPlaceCache(circle.id, mappedPlaces).catch((e) =>
+          // Admins/creators can see places they are not assigned to, but local
+          // geofencing must only evaluate places assigned to this member.
+          const geofencePlaces = mappedPlaces.filter(
+            (p: any) =>
+              p.assignedToAll ||
+              (!!myUserId && p.assignedMemberIds.includes(myUserId))
+          );
+          void syncPlaceCache(circle.id, geofencePlaces).catch((e) =>
             console.warn("Place cache sync failed:", e instanceof Error ? e.message : e)
           );
         }
       }
     },
-    [setMembers, setMyRole, setRoles]
+    [setMembers, setMyRole, setRoles, myUserId]
   );
 
   // --- Place geofence circles and pins ---
@@ -553,6 +566,11 @@ export default function MapScreen() {
   const showPlacesOnMap = eventFocusActive || mapFilter !== "people";
   const showPeopleOnMap = eventFocusActive || mapFilter !== "places";
 
+  // Keep marker layers mounted through their exit and drive all pins from one
+  // shared progress value per layer (fade + slight settle, no camera change).
+  const peopleLayer = useMapLayerPresence(showPeopleOnMap);
+  const placesLayer = useMapLayerPresence(showPlacesOnMap);
+
   const activeSelectedPlaceId =
     showPlacesOnMap &&
     selectedPlaceId &&
@@ -592,7 +610,7 @@ export default function MapScreen() {
       dashed={Boolean(placeCircleAccent)}
     />
   ) : null;
-  const placeMarkers = showPlacesOnMap ? (
+  const placeMarkers = placesLayer.mounted ? (
     <PlaceMarkers
       places={places}
       selectedPlaceId={activeSelectedPlaceId}
@@ -600,6 +618,8 @@ export default function MapScreen() {
       accentSoftBg={placeMarkerSoftBg}
       iconOverride={placeMarkerIconOverride}
       selectedLabelPrefix={placeMarkerPrefix}
+      visibility={placesLayer.progress}
+      interactive={placesLayer.interactive}
       onPlacePress={handlePlacePress}
     />
   ) : null;
@@ -607,17 +627,16 @@ export default function MapScreen() {
   // --- My marker: skip it when our own member pin already marks us ---
   const showMyDot = location != null && !(myUserId && members[myUserId]);
   const myDotDimmed = Boolean(eventFocus && eventFocus.focus.userId !== myUserId);
-  const myMarker = showPeopleOnMap && showMyDot && location ? (
-    <Marker
-      id="me"
-      lngLat={[location.coords.longitude, location.coords.latitude]}
-      anchor="center"
-    >
-      <View style={[styles.meMarker, myDotDimmed && { opacity: 0.42 }]}>
-        <View style={styles.meDot} />
-      </View>
-    </Marker>
-  ) : null;
+  const myMarker =
+    peopleLayer.mounted && showMyDot && location ? (
+      <MyLocationMarker
+        lng={location.coords.longitude}
+        lat={location.coords.latitude}
+        dimmed={myDotDimmed}
+        visibility={peopleLayer.progress}
+        interactive={peopleLayer.interactive}
+      />
+    ) : null;
 
   // --- Member markers (<44dp grouping + animated ring fan-out) ---
   // Selected member and active SOS alerts are never merged into groups and draw on top.
@@ -700,7 +719,10 @@ export default function MapScreen() {
     mapRef,
     cameraRef,
     mapReady,
-    enabled: showPeopleOnMap,
+    // Keep clustering warm while the people layer is filtered out so it can
+    // fade back in immediately with the current viewport's grouping. Hidden
+    // pins are removed from the tree and cannot be interacted with.
+    enabled: true,
     members: renderableMembers,
     excludeUserIds: excludeFromGrouping,
     windowWidth,
@@ -764,7 +786,7 @@ export default function MapScreen() {
     [authUserId, authStatus, myAvatarUrl, myDisplayName]
   );
 
-  const clusterMarkers = showPeopleOnMap
+  const clusterMarkers = peopleLayer.mounted
     ? memberClusters.map((cluster) => (
         <MemberClusterPin
           key={cluster.id}
@@ -772,6 +794,8 @@ export default function MapScreen() {
           lat={cluster.centerLngLat[1]}
           lng={cluster.centerLngLat[0]}
           dimmed={Boolean(eventFocus)}
+          visibility={peopleLayer.progress}
+          interactive={peopleLayer.interactive}
           members={cluster.members.map((m) => {
             const resolved = resolveMemberProfile(m.member);
             return {
@@ -790,7 +814,7 @@ export default function MapScreen() {
       ))
     : null;
 
-  const memberMarkers = showPeopleOnMap
+  const memberMarkers = peopleLayer.mounted
     ? groupedSingles.map((member: any) => {
         const isSelected = selectedMember === member.userId;
         const isUrgent = sosAlertUserId === member.userId;
@@ -830,6 +854,8 @@ export default function MapScreen() {
             dimmed={isDimmed}
             showLabel={!hideLabelNearFocusedPlace}
             mapRef={mapRef}
+            visibility={peopleLayer.progress}
+            interactive={peopleLayer.interactive}
             onPress={() => {
               setMapFilter("both");
               setFilterMenuOpen(false);
@@ -2100,12 +2126,14 @@ export default function MapScreen() {
 
       const locationsTopic = `circle:${circleId}:locations`;
       const sosTopic = `circle:${circleId}:sos`;
+      const placesTopic = `circle:${circleId}:places`;
       const stalePrivate = supabase
         .getChannels()
         .filter(
           (ch) =>
             ch.topic === `realtime:${locationsTopic}` ||
-            ch.topic === `realtime:${sosTopic}`
+            ch.topic === `realtime:${sosTopic}` ||
+            ch.topic === `realtime:${placesTopic}`
         );
       if (stalePrivate.length > 0) {
         await Promise.all(
@@ -2113,6 +2141,20 @@ export default function MapScreen() {
         );
         if (cancelled) return;
       }
+
+      // Assignment changes must reach members who just lost access (their
+      // RLS-filtered places UPDATE/DELETE is not delivered). The server sends
+      // a lightweight circle broadcast; everyone refetches through RLS.
+      const placesBroadcastChannel = supabase.channel(placesTopic, {
+        config: { private: true },
+      });
+      placesBroadcastChannel
+        .on("broadcast", { event: "places_changed" }, ({ payload }: any) => {
+          if (payload?.circle_id && payload.circle_id !== circleId) return;
+          void reloadCircle();
+        })
+        .subscribe();
+      channels.push(placesBroadcastChannel);
 
       const liveChannel = supabase.channel(locationsTopic, {
         config: { private: true },
@@ -2629,7 +2671,7 @@ export default function MapScreen() {
         </Map>
       }>
 
-        {showPeopleOnMap && activeFan && (
+        {activeFan && (
           <PinFanOverlay
             key={activeFan.openId}
             spotPoint={activeFan.spotPoint}
@@ -3475,18 +3517,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
     color: GLASS_INK,
-  },
-  meMarker: {
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  meDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    backgroundColor: "#007AFF",
-    borderWidth: 2,
-    borderColor: "#fff",
   },
   permissionContainer: {
     flex: 1,

@@ -5,7 +5,6 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import React, { useCallback, useState } from "react";
 import {
-  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Switch,
@@ -26,7 +25,10 @@ import {
 import { getSharingPaused, getSharingSyncPending } from "@/lib/db";
 import {
   Collapsible,
+  ContentSwap,
   GlassButton,
+  Skeleton,
+  SkeletonGroup,
   SolidSurface,
   hideDialog,
   showDialog,
@@ -47,6 +49,99 @@ import { getMyProfile } from "../services/profile";
 import type { ProfileDto } from "../types";
 
 const APP_VERSION = Constants.expoConfig?.version ?? "1.0.0";
+
+function NavRowSkeleton({ wide = false }: { wide?: boolean }) {
+  return (
+    <View style={styles.navRow}>
+      <Skeleton width={38} height={38} radius={11} />
+      <View style={styles.navTextWrap}>
+        <Skeleton width={wide ? 170 : 128} height={15} radius={5} />
+        <Skeleton
+          width={wide ? 224 : 172}
+          height={12}
+          radius={5}
+          style={styles.skeletonGapSmall}
+        />
+      </View>
+      <Skeleton width={16} height={16} radius={8} />
+    </View>
+  );
+}
+
+function SettingsSkeleton() {
+  return (
+    <ScrollView
+      scrollEnabled={false}
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={styles.skeletonScroll}
+    >
+      <SkeletonGroup>
+        <View style={styles.sectionLabel}>
+          <Skeleton width={68} height={16} radius={5} />
+        </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <View style={styles.profileRow}>
+            <Skeleton width={56} height={56} radius={28} />
+            <View style={styles.profileInfo}>
+              <Skeleton width={148} height={18} radius={5} />
+              <Skeleton
+                width={186}
+                height={13}
+                radius={5}
+                style={styles.skeletonGap}
+              />
+            </View>
+            <Skeleton width={62} height={30} radius={15} />
+          </View>
+        </SolidSurface>
+
+        <View style={styles.sectionLabel}>
+          <Skeleton width={136} height={16} radius={5} />
+        </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <View style={styles.rowInner}>
+            <View style={styles.rowTextWrap}>
+              <Skeleton width={132} height={15} radius={5} />
+              <Skeleton
+                width="100%"
+                height={12}
+                radius={5}
+                style={styles.skeletonGap}
+              />
+              <Skeleton
+                width="82%"
+                height={12}
+                radius={5}
+                style={styles.skeletonGapSmall}
+              />
+            </View>
+            <Skeleton width={48} height={28} radius={14} />
+          </View>
+        </SolidSurface>
+
+        <View style={styles.sectionLabel}>
+          <Skeleton width={86} height={16} radius={5} />
+        </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <NavRowSkeleton wide />
+          <View style={styles.divider} />
+          <NavRowSkeleton wide />
+        </SolidSurface>
+
+        <View style={styles.sectionLabel}>
+          <Skeleton width={150} height={16} radius={5} />
+        </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <NavRowSkeleton />
+          <View style={styles.divider} />
+          <NavRowSkeleton />
+          <View style={styles.divider} />
+          <NavRowSkeleton />
+        </SolidSurface>
+      </SkeletonGroup>
+    </ScrollView>
+  );
+}
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -160,29 +255,13 @@ export default function SettingsScreen() {
     });
   };
 
-  if (loading && !profile) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color={GLASS_PURPLE} />
-      </View>
-    );
-  }
-
-  if (error && !profile) {
-    return (
-      <View style={styles.errorWrap}>
-        <ErrorNotice
-          title="Couldn't load account settings"
-          message={error}
-          onRetry={() => {
-            setLoading(true);
-            setError(null);
-            void loadSettings();
-          }}
-        />
-      </View>
-    );
-  }
+  const stateKey = profile
+    ? "ready"
+    : loading
+      ? "loading"
+      : error
+        ? "error"
+        : "ready";
 
   const displayName = profile?.displayName ?? storeName ?? "Your Profile";
   const avatarUri = profile?.avatarUrl ?? storeAvatar ?? null;
@@ -191,6 +270,22 @@ export default function SettingsScreen() {
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
+      <ContentSwap stateKey={stateKey} fill>
+        {stateKey === "loading" ? (
+          <SettingsSkeleton />
+        ) : stateKey === "error" && error ? (
+          <View style={styles.errorWrap}>
+            <ErrorNotice
+              title="Couldn't load account settings"
+              message={error}
+              onRetry={() => {
+                setLoading(true);
+                setError(null);
+                void loadSettings();
+              }}
+            />
+          </View>
+        ) : (
       <ScrollView
         contentContainerStyle={[
           styles.scrollContent,
@@ -539,6 +634,8 @@ export default function SettingsScreen() {
           </GlassButton>
         </View>
       </ScrollView>
+        )}
+      </ContentSwap>
     </View>
   );
 }
@@ -557,6 +654,16 @@ const styles = StyleSheet.create({
     backgroundColor: SCREEN_BACKGROUND,
     alignItems: "center",
     justifyContent: "center",
+  },
+  skeletonScroll: {
+    paddingTop: 12,
+    paddingBottom: 24,
+  },
+  skeletonGap: {
+    marginTop: 4,
+  },
+  skeletonGapSmall: {
+    marginTop: 3,
   },
   errorWrap: {
     flex: 1,

@@ -428,6 +428,25 @@ export function classifyRecipientDelivery(
 }
 
 async function getRecipientTargets(event: ClaimedEvent): Promise<RecipientTarget[]> {
+  if (event.kind === "place_event") {
+    // Place assignments live in Postgres: the database returns the same
+    // recipient set used for inbox fan-out (assigned members + creator/admins,
+    // minus the actor). Keeps FCM delivery from drifting from access rules.
+    if (!event.circle_id || !/^[0-9]+$/.test(event.id)) return [];
+    const recipientIds = await rpc<string[] | null>(
+      "get_place_event_alert_recipient_ids",
+      { p_event_id: Number(event.id) },
+    );
+    return Array.from(
+      new Set(
+        (recipientIds ?? []).filter(
+          (uid): uid is string =>
+            typeof uid === "string" && uid.length > 0 && uid !== event.user_id,
+        ),
+      ),
+    ).map((userId) => ({ userId, circleId: event.circle_id }));
+  }
+
   if (event.kind === "low_battery") {
     const actorCircles = await restJson<{ circle_id: string }[]>(
       `circle_members?user_id=eq.${encodeURIComponent(event.user_id)}&select=circle_id&order=joined_at.asc`,

@@ -20,6 +20,7 @@ import { scheduleOnRN } from "react-native-worklets";
 import Ionicons from "@expo/vector-icons/Ionicons";
 
 import { useReduceMotionEnabled } from "@/shared/hooks/useReduceMotionEnabled";
+import { ContentSwap, Presence } from "@/shared/components";
 import type { DayStory, HistoryItem } from "../dayStory";
 import type { HistoryPinData } from "../historyPins";
 import {
@@ -437,6 +438,23 @@ export function HistoryDaySheet({
 
   const summaryText = showErrorOnly ? "Couldn’t load this day." : summary;
   const toggleHint = snap === "peek" ? "Show" : "Hide";
+  const contentKey = showSkeleton
+    ? "loading"
+    : showErrorOnly
+      ? "error"
+      : showEmpty
+        ? "empty"
+        : hasPoints && story && story.items.length === 0
+          ? "brief"
+          : hasPoints && story
+            ? "timeline"
+            : "none";
+  const summaryKey = showSkeleton ? "summary-loading" : summaryText || "empty";
+  const legendKey = showSkeleton
+    ? "legend-loading"
+    : hasPoints && pinData
+      ? "legend"
+      : "legend-empty";
 
   return (
     <Animated.View
@@ -459,23 +477,29 @@ export function HistoryDaySheet({
             </Text>
 
             <View style={styles.summaryWrap}>
-              {showSkeleton ? (
-                <View style={styles.summarySkeleton} />
-              ) : (
-                <Text
-                  style={[styles.summary, showErrorOnly && styles.summaryError]}
-                  numberOfLines={2}
-                >
-                  {summaryText || " "}
-                </Text>
-              )}
+              <ContentSwap stateKey={summaryKey} animateHeight={false} rise={3}>
+                {showSkeleton ? (
+                  <View style={styles.summarySkeleton} />
+                ) : (
+                  <Text
+                    style={[styles.summary, showErrorOnly && styles.summaryError]}
+                    numberOfLines={2}
+                  >
+                    {summaryText || " "}
+                  </Text>
+                )}
+              </ContentSwap>
             </View>
 
-            {showSkeleton ? (
-              <HistoryPinLegendSkeleton />
-            ) : hasPoints && pinData ? (
-              <HistoryPinLegend pinData={pinData} />
-            ) : null}
+            <ContentSwap stateKey={legendKey} rise={3}>
+              {showSkeleton ? (
+                <HistoryPinLegendSkeleton />
+              ) : hasPoints && pinData ? (
+                <HistoryPinLegend pinData={pinData} />
+              ) : (
+                <View />
+              )}
+            </ContentSwap>
 
             <Pressable
               accessibilityRole="button"
@@ -486,13 +510,20 @@ export function HistoryDaySheet({
             >
               <Text style={styles.timelineToggleLabel}>Timeline</Text>
               <View style={styles.timelineToggleHint}>
-                {refreshing && !showSkeleton ? (
-                  <ActivityIndicator
-                    size="small"
-                    color={HISTORY_COLORS.faint}
-                    style={styles.refreshSpinner}
-                  />
-                ) : null}
+                <View style={styles.refreshSpinnerSlot}>
+                  <Presence
+                    visible={refreshing && !showSkeleton}
+                    from="none"
+                    duration={140}
+                    exitDuration={100}
+                  >
+                    <ActivityIndicator
+                      size="small"
+                      color={HISTORY_COLORS.faint}
+                      style={styles.refreshSpinner}
+                    />
+                  </Presence>
+                </View>
                 <Text style={styles.timelineToggleHintText}>{toggleHint}</Text>
                 <Ionicons
                   name={snap === "peek" ? "chevron-up" : "chevron-down"}
@@ -515,7 +546,7 @@ export function HistoryDaySheet({
           showsVerticalScrollIndicator={false}
           overScrollMode="never"
         >
-          {content}
+          <ContentSwap stateKey={contentKey}>{content}</ContentSwap>
         </ScrollView>
       </View>
     </Animated.View>
@@ -621,8 +652,13 @@ const styles = StyleSheet.create({
     marginRight: 2,
   },
   refreshSpinner: {
-    marginRight: 6,
     transform: [{ scale: 0.75 }],
+  },
+  refreshSpinnerSlot: {
+    width: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 2,
   },
   list: {
     flex: 1,

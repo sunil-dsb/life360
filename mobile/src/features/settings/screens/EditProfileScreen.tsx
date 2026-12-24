@@ -17,9 +17,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
   Collapsible,
+  ContentSwap,
   GlassButton,
   GlassTextField,
   KeyboardSafeView,
+  Skeleton,
+  SkeletonGroup,
   SolidSurface,
   showDialog,
   useKeyboardFocusScroll,
@@ -47,6 +50,50 @@ import {
   validateProfilePhone,
 } from "../services/profile";
 import type { ProfileDto } from "../types";
+
+function EditProfileSkeleton() {
+  return (
+    <ScrollView
+      scrollEnabled={false}
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={styles.scrollContent}
+    >
+      <SkeletonGroup>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <View style={styles.avatarCard}>
+            <Skeleton width={88} height={88} radius={44} />
+            <View style={styles.photoActions}>
+              <Skeleton width={86} height={32} radius={16} />
+              <Skeleton width={104} height={32} radius={16} />
+            </View>
+          </View>
+        </SolidSurface>
+
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <View style={styles.formInner}>
+            <View style={styles.skeletonField}>
+              <Skeleton width={96} height={13} radius={5} />
+              <Skeleton width="100%" height={52} radius={16} />
+            </View>
+            <View style={styles.skeletonField}>
+              <Skeleton width={104} height={13} radius={5} />
+              <Skeleton width="100%" height={52} radius={16} />
+              <Skeleton width={188} height={11} radius={5} />
+            </View>
+            <View style={styles.skeletonField}>
+              <Skeleton width={110} height={13} radius={5} />
+              <Skeleton width="100%" height={46} radius={14} />
+            </View>
+          </View>
+        </SolidSurface>
+
+        <View style={styles.saveWrap}>
+          <Skeleton width="100%" height={50} radius={GLASS_RADIUS_MD} />
+        </View>
+      </SkeletonGroup>
+    </ScrollView>
+  );
+}
 
 export default function EditProfileScreen() {
   const router = useRouter();
@@ -190,42 +237,41 @@ export default function EditProfileScreen() {
     }
   };
 
-  if (loading && !profile) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color={GLASS_PURPLE} />
-      </View>
-    );
-  }
-
-  if (loadError && !profile) {
-    return (
-      <View style={styles.errorWrap}>
-        <ErrorNotice
-          title="Couldn't load profile"
-          message={loadError}
-          onRetry={() => {
-            setLoading(true);
-            setLoadError(null);
-            setReloadTick((t) => t + 1);
-          }}
-        />
-      </View>
-    );
-  }
-
-  if (!profile) return null;
-
+  const stateKey = profile
+    ? "ready"
+    : loading
+      ? "loading"
+      : loadError
+        ? "error"
+        : "empty";
   const trimmedName = name.trim();
   const normalizedPhone = phone.trim() || null;
-  const hasChanges =
-    trimmedName !== profile.displayName || normalizedPhone !== (profile.phone ?? null);
+  const hasChanges = profile
+    ? trimmedName !== profile.displayName ||
+      normalizedPhone !== (profile.phone ?? null)
+    : false;
   const canUseGooglePhoto =
-    !!profile.googlePhotoUrl && profile.avatarUrl !== profile.googlePhotoUrl;
+    !!profile?.googlePhotoUrl && profile.avatarUrl !== profile.googlePhotoUrl;
 
   return (
     <KeyboardSafeView style={styles.container}>
       <StatusBar style="dark" />
+      <ContentSwap stateKey={stateKey} fill>
+        {stateKey === "loading" ? (
+          <EditProfileSkeleton />
+        ) : stateKey === "error" && loadError ? (
+          <View style={styles.errorWrap}>
+            <ErrorNotice
+              title="Couldn't load profile"
+              message={loadError}
+              onRetry={() => {
+                setLoading(true);
+                setLoadError(null);
+                setReloadTick((t) => t + 1);
+              }}
+            />
+          </View>
+        ) : stateKey === "ready" && profile ? (
       <ScrollView
         ref={scrollRef}
         contentContainerStyle={[
@@ -369,6 +415,8 @@ export default function EditProfileScreen() {
           </GlassButton>
         </View>
       </ScrollView>
+        ) : null}
+      </ContentSwap>
     </KeyboardSafeView>
   );
 }
@@ -505,5 +553,8 @@ const styles = StyleSheet.create({
   saveWrap: {
     marginHorizontal: 16,
     marginTop: 4,
+  },
+  skeletonField: {
+    gap: 8,
   },
 });

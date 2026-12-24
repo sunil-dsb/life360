@@ -17,7 +17,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { supabase, syncRealtimeAuth } from "@/lib/supabase";
-import { SolidSurface, showDialog } from "@/shared/components";
+import {
+  ContentSwap,
+  Skeleton,
+  SkeletonGroup,
+  SolidSurface,
+  showDialog,
+} from "@/shared/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import {
   GLASS_INK,
@@ -81,6 +87,52 @@ function emptyStateCopy(filter: NotificationFilter): {
         body: "Circle SOS, place, and low battery alerts delivered to you will appear here.",
       };
   }
+}
+
+function NotificationCardSkeleton() {
+  return (
+    <SolidSurface style={styles.itemCard} washColor="#FFFFFF" shadowless>
+      <View style={styles.itemRow}>
+        <Skeleton width={42} height={42} radius={13} />
+        <View style={styles.itemContent}>
+          <View style={styles.itemTop}>
+            <Skeleton width="58%" height={15} radius={5} />
+            <Skeleton width={38} height={11} radius={5} />
+          </View>
+          <Skeleton
+            width="94%"
+            height={12}
+            radius={5}
+            style={styles.skeletonBodyGap}
+          />
+          <Skeleton
+            width="68%"
+            height={12}
+            radius={5}
+            style={styles.skeletonBodyGapSmall}
+          />
+          <View style={styles.itemMetaRow}>
+            <Skeleton width={54} height={18} radius={9} />
+            <Skeleton width={72} height={11} radius={5} />
+          </View>
+        </View>
+      </View>
+    </SolidSurface>
+  );
+}
+
+function NotificationListSkeleton() {
+  return (
+    <SkeletonGroup style={styles.skeletonList}>
+      <Skeleton width={72} height={12} radius={5} style={styles.skeletonSectionTitle} />
+      <NotificationCardSkeleton />
+      <NotificationCardSkeleton />
+      <NotificationCardSkeleton />
+      <Skeleton width={88} height={12} radius={5} style={styles.skeletonSectionTitle} />
+      <NotificationCardSkeleton />
+      <NotificationCardSkeleton />
+    </SkeletonGroup>
+  );
 }
 
 export default function NotificationsScreen() {
@@ -301,6 +353,15 @@ export default function NotificationsScreen() {
   const sections = useMemo(() => groupNotificationsByDay(items), [items]);
   const emptyCopy = useMemo(() => emptyStateCopy(filter), [filter]);
 
+  const stateKey =
+    loading && items.length === 0
+      ? "loading"
+      : error && items.length === 0
+        ? "error"
+        : items.length === 0
+          ? "empty"
+          : "ready";
+
   const headerRight = useCallback(
     () => (
       <View style={styles.headerActions}>
@@ -376,168 +437,181 @@ export default function NotificationsScreen() {
         </ScrollView>
       </View>
 
-      {loading && items.length === 0 ? (
-        <View style={styles.center}>
-          <ActivityIndicator size="large" color={GLASS_PURPLE} />
-        </View>
-      ) : error && items.length === 0 ? (
-        <View style={styles.errorWrap}>
-          <ErrorNotice
-            title="Couldn't load notifications"
-            message={error}
-            onRetry={() => void loadInitial(filter)}
-          />
-        </View>
-      ) : (
-        <SectionList
-          key={filter}
-          sections={sections}
-          keyExtractor={(item) => item.id}
-          stickySectionHeadersEnabled={false}
-          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-          contentContainerStyle={[
-            styles.listContent,
-            sections.length === 0 && styles.emptyListContent,
-            { paddingBottom: Math.max(insets.bottom, 20) + 16 },
-          ]}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={handleRefresh}
-              tintColor={GLASS_PURPLE}
-              colors={[GLASS_PURPLE]}
+      <ContentSwap stateKey={stateKey} fill>
+        {stateKey === "loading" ? (
+          <NotificationListSkeleton />
+        ) : stateKey === "error" && error ? (
+          <View style={styles.errorWrap}>
+            <ErrorNotice
+              title="Couldn't load notifications"
+              message={error}
+              onRetry={() => {
+                setError(null);
+                void loadInitial(filter);
+              }}
             />
-          }
-          renderSectionHeader={({ section }) => (
-            <Text style={styles.sectionTitle}>{section.title}</Text>
-          )}
-          renderItem={({ item }) => {
-            const visual = resolveNotificationVisual(item);
-            const isUnread = !item.readAt;
-            const isMappable = resolveNotificationMapFocus(item) !== null;
+          </View>
+        ) : (
+          <SectionList
+            style={styles.bodyFill}
+            key={filter}
+            sections={sections}
+            keyExtractor={(item) => item.id}
+            stickySectionHeadersEnabled={false}
+            maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+            contentContainerStyle={[
+              styles.listContent,
+              sections.length === 0 && styles.emptyListContent,
+              { paddingBottom: Math.max(insets.bottom, 20) + 16 },
+            ]}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefresh}
+                tintColor={GLASS_PURPLE}
+                colors={[GLASS_PURPLE]}
+              />
+            }
+            renderSectionHeader={({ section }) => (
+              <Text style={styles.sectionTitle}>{section.title}</Text>
+            )}
+            renderItem={({ item }) => {
+              const visual = resolveNotificationVisual(item);
+              const isUnread = !item.readAt;
+              const isMappable = resolveNotificationMapFocus(item) !== null;
 
-            return (
-              <SolidSurface
-                style={[styles.itemCard, isUnread && styles.itemCardUnread]}
-                washColor={isUnread ? "#FAF7FF" : "#FFFFFF"}
-                shadowless
-              >
-                <TouchableOpacity
-                  style={styles.itemRow}
-                  activeOpacity={0.75}
-                  onPress={() => handleOpenNotification(item)}
-                  onLongPress={() => handleRemoveNotification(item)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${item.title}. ${item.body}. ${
-                    isUnread ? "Unread" : "Read"
-                  }`}
+              return (
+                <SolidSurface
+                  style={[styles.itemCard, isUnread && styles.itemCardUnread]}
+                  washColor={isUnread ? "#FAF7FF" : "#FFFFFF"}
+                  shadowless
                 >
-                  <View
-                    style={[
-                      styles.iconTile,
-                      { backgroundColor: visual.softBg },
-                    ]}
+                  <TouchableOpacity
+                    style={styles.itemRow}
+                    activeOpacity={0.75}
+                    onPress={() => handleOpenNotification(item)}
+                    onLongPress={() => handleRemoveNotification(item)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${item.title}. ${item.body}. ${
+                      isUnread ? "Unread" : "Read"
+                    }`}
                   >
-                    <Ionicons
-                      name={visual.icon}
-                      size={20}
-                      color={visual.accentColor}
-                    />
-                  </View>
-
-                  <View style={styles.itemContent}>
-                    <View style={styles.itemTop}>
-                      <Text
-                        style={[
-                          styles.itemTitle,
-                          isUnread && styles.itemTitleUnread,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {item.title}
-                      </Text>
-                      <View style={styles.itemTimeWrap}>
-                        <Text style={styles.itemTime}>
-                          {formatNotificationTime(item.createdAt)}
-                        </Text>
-                        {isUnread && <View style={styles.unreadDot} />}
-                      </View>
+                    <View
+                      style={[
+                        styles.iconTile,
+                        { backgroundColor: visual.softBg },
+                      ]}
+                    >
+                      <Ionicons
+                        name={visual.icon}
+                        size={20}
+                        color={visual.accentColor}
+                      />
                     </View>
 
-                    <Text style={styles.itemBody} numberOfLines={2}>
-                      {item.body}
-                    </Text>
-
-                    <View style={styles.itemMetaRow}>
-                      <View
-                        style={[
-                          styles.kindBadge,
-                          { backgroundColor: visual.softBg },
-                        ]}
-                      >
+                    <View style={styles.itemContent}>
+                      <View style={styles.itemTop}>
                         <Text
                           style={[
-                            styles.kindBadgeText,
-                            { color: visual.accentColor },
+                            styles.itemTitle,
+                            isUnread && styles.itemTitleUnread,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.title}
+                        </Text>
+                        <View style={styles.itemTimeWrap}>
+                          <Text style={styles.itemTime}>
+                            {formatNotificationTime(item.createdAt)}
+                          </Text>
+                          {isUnread && <View style={styles.unreadDot} />}
+                        </View>
+                      </View>
+
+                      <Text style={styles.itemBody} numberOfLines={2}>
+                        {item.body}
+                      </Text>
+
+                      <View style={styles.itemMetaRow}>
+                        <View
+                          style={[
+                            styles.kindBadge,
+                            { backgroundColor: visual.softBg },
                           ]}
                         >
-                          {visual.badgeLabel}
-                        </Text>
+                          <Text
+                            style={[
+                              styles.kindBadgeText,
+                              { color: visual.accentColor },
+                            ]}
+                          >
+                            {visual.badgeLabel}
+                          </Text>
+                        </View>
+                        {isMappable && (
+                          <Text style={styles.tapHint}>View on map</Text>
+                        )}
                       </View>
-                      {isMappable && (
-                        <Text style={styles.tapHint}>View on map</Text>
-                      )}
                     </View>
-                  </View>
+                  </TouchableOpacity>
+                </SolidSurface>
+              );
+            }}
+            ListEmptyComponent={
+              <SolidSurface style={styles.emptyCard} washColor="#FFFFFF" shadowless>
+                <View style={styles.emptyIconTile}>
+                  <Ionicons
+                    name={emptyCopy.icon}
+                    size={28}
+                    color={GLASS_PURPLE}
+                  />
+                </View>
+                <Text style={styles.emptyTitle}>{emptyCopy.title}</Text>
+                <Text style={styles.emptyBody}>{emptyCopy.body}</Text>
+                <TouchableOpacity
+                  style={styles.prefsLink}
+                  activeOpacity={0.75}
+                  onPress={() => router.push("/notification-settings")}
+                  accessibilityRole="button"
+                  accessibilityLabel="Open alert preferences"
+                >
+                  <Ionicons
+                    name="options-outline"
+                    size={15}
+                    color={GLASS_PURPLE}
+                  />
+                  <Text style={styles.prefsLinkText}>Manage alert settings</Text>
                 </TouchableOpacity>
               </SolidSurface>
-            );
-          }}
-          ListEmptyComponent={
-            <SolidSurface style={styles.emptyCard} washColor="#FFFFFF" shadowless>
-              <View style={styles.emptyIconTile}>
-                <Ionicons
-                  name={emptyCopy.icon}
-                  size={28}
-                  color={GLASS_PURPLE}
-                />
-              </View>
-              <Text style={styles.emptyTitle}>{emptyCopy.title}</Text>
-              <Text style={styles.emptyBody}>{emptyCopy.body}</Text>
-              <TouchableOpacity
-                style={styles.prefsLink}
-                activeOpacity={0.75}
-                onPress={() => router.push("/notification-settings")}
-                accessibilityRole="button"
-                accessibilityLabel="Open alert preferences"
-              >
-                <Ionicons
-                  name="options-outline"
-                  size={15}
-                  color={GLASS_PURPLE}
-                />
-                <Text style={styles.prefsLinkText}>Manage alert settings</Text>
-              </TouchableOpacity>
-            </SolidSurface>
-          }
-          ListFooterComponent={
-            hasMore ? (
-              <TouchableOpacity
-                style={styles.loadMoreBtn}
-                activeOpacity={0.75}
-                disabled={loadingMore}
-                onPress={() => void handleLoadMore()}
-              >
-                {loadingMore ? (
-                  <ActivityIndicator size="small" color={GLASS_PURPLE} />
-                ) : (
-                  <Text style={styles.loadMoreText}>Load older alerts</Text>
-                )}
-              </TouchableOpacity>
-            ) : undefined
-          }
-        />
-      )}
+            }
+            ListFooterComponent={
+              hasMore ? (
+                <TouchableOpacity
+                  style={styles.loadMoreBtn}
+                  activeOpacity={0.75}
+                  disabled={loadingMore}
+                  onPress={() => void handleLoadMore()}
+                >
+                  <View style={styles.loadMoreInner}>
+                    <ContentSwap
+                      stateKey={loadingMore ? "loading" : "label"}
+                      animateHeight={false}
+                      rise={0}
+                      style={styles.loadMoreCenter}
+                    >
+                      {loadingMore ? (
+                        <ActivityIndicator size="small" color={GLASS_PURPLE} />
+                      ) : (
+                        <Text style={styles.loadMoreText}>Load older alerts</Text>
+                      )}
+                    </ContentSwap>
+                  </View>
+                </TouchableOpacity>
+              ) : undefined
+            }
+          />
+        )}
+      </ContentSwap>
     </View>
   );
 }
@@ -759,9 +833,37 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     marginTop: 4,
   },
+  loadMoreInner: {
+    minHeight: 22,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  loadMoreCenter: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
   loadMoreText: {
     fontSize: 14,
     fontWeight: "600",
     color: GLASS_PURPLE,
+  },
+  bodyFill: {
+    flex: 1,
+  },
+  skeletonList: {
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 24,
+  },
+  skeletonSectionTitle: {
+    marginTop: 12,
+    marginBottom: 12,
+    marginLeft: 2,
+  },
+  skeletonBodyGap: {
+    marginTop: 5,
+  },
+  skeletonBodyGapSmall: {
+    marginTop: 6,
   },
 });

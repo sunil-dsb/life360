@@ -81,6 +81,10 @@ function mapExport(raw: any, authUser: any): AccountDataExport {
     radiusMeters: asNumber(p.radius_meters),
     createdBy: p.created_by ?? null,
     createdAt: p.created_at ?? null,
+    assignedToAll: p.assigned_to_all !== false,
+    assignedMemberIds: Array.isArray(p.assigned_member_ids)
+      ? p.assigned_member_ids.filter((id: unknown): id is string => typeof id === "string")
+      : [],
   }));
 
   const emergencyContacts: DataExportEmergencyContact[] = asArray(

@@ -11,10 +11,12 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withTiming,
+  type SharedValue,
 } from "react-native-reanimated";
 
 import { GLASS_INK_ON_PURPLE, GLASS_PURPLE } from "@/shared/theme/glass";
 import { statusLabel } from "@/features/locations/utils/geo";
+import { MAP_LAYER_SETTLE_OFFSET } from "@/features/locations/utils/mapLayerMotion";
 import { useMotionPreference } from "@/shared/motion/MotionProvider";
 
 type MemberPinProps = ViewProps & {
@@ -48,6 +50,10 @@ type MemberPinProps = ViewProps & {
   offsetDp?: { x: number; y: number };
   /** Map handle used to glide short coordinate updates smoothly into place. */
   mapRef?: React.RefObject<MapRef | null>;
+  /** 0..1 layer visibility; lets filtered people pins fade instead of unmounting. */
+  visibility?: SharedValue<number>;
+  /** False while the layer is hidden or exiting so pins cannot capture touches. */
+  interactive?: boolean;
   onPress?: () => void;
 };
 
@@ -187,6 +193,8 @@ export function MemberPin({
   dimmed = false,
   offsetDp,
   mapRef,
+  visibility,
+  interactive = true,
   onPress,
 }: MemberPinProps) {
   const reduceMotion = useMotionPreference();
@@ -248,9 +256,19 @@ export function MemberPin({
     };
   }, [lng, lat, mapRef, moveX, moveY, reduceMotion]);
 
-  const moveStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: moveX.value }, { translateY: moveY.value }],
-  }));
+  const markerAnimStyle = useAnimatedStyle(() => {
+    const progress = visibility ? visibility.value : 1;
+    return {
+      opacity: progress * (dimmed ? 0.42 : 1),
+      transform: [
+        { translateX: moveX.value },
+        {
+          translateY:
+            moveY.value + (1 - progress) * MAP_LAYER_SETTLE_OFFSET,
+        },
+      ],
+    };
+  });
 
   const label = showLabel && !dimmed ? formatPinName(displayName) : null;
   const hasLabel = label !== null;
@@ -286,16 +304,28 @@ export function MemberPin({
       anchor="bottom"
       offset={nativeOffset}
       style={{ zIndex: isSelected ? 30 : isUrgent ? 20 : dimmed ? 1 : 2 }}
-      onPress={(event) => {
-        event.stopPropagation?.();
-        onPress?.();
-      }}
+      pointerEvents={interactive ? "auto" : "none"}
+      onPress={
+        interactive
+          ? (event) => {
+              event.stopPropagation?.();
+              onPress?.();
+            }
+          : undefined
+      }
     >
       <Animated.View
-        style={[markerStyle, dimmed && { opacity: 0.42 }, moveStyle]}
-        accessible
-        accessibilityRole="button"
-        accessibilityLabel={`${label ?? displayName ?? userId}${statusText ? `, ${statusText}` : ""}`}
+        style={[markerStyle, markerAnimStyle]}
+        pointerEvents={interactive ? "auto" : "none"}
+        accessible={interactive}
+        accessibilityRole={interactive ? "button" : undefined}
+        accessibilityLabel={
+          interactive
+            ? `${label ?? displayName ?? userId}${statusText ? `, ${statusText}` : ""}`
+            : undefined
+        }
+        accessibilityElementsHidden={!interactive}
+        importantForAccessibility={interactive ? "auto" : "no-hide-descendants"}
       >
         <View style={isThreaded ? styles.pinBodyThreaded : styles.pinBody}>
           <View style={[styles.ring, isSelected && styles.ringSelected]}>

@@ -4,7 +4,6 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import React, { useCallback, useState } from "react";
 import {
-  ActivityIndicator,
   Linking,
   ScrollView,
   StyleSheet,
@@ -14,7 +13,15 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { GlassButton, SolidSurface, showDialog } from "@/shared/components";
+import {
+  Collapsible,
+  ContentSwap,
+  GlassButton,
+  Skeleton,
+  SkeletonGroup,
+  SolidSurface,
+  showDialog,
+} from "@/shared/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import {
   BUTTON_ACCENT_PURPLE,
@@ -30,6 +37,61 @@ import {
   getEmergencyContacts,
 } from "../services/emergencyContacts";
 import type { EmergencyContactDto } from "../types";
+
+function ContactCardSkeleton() {
+  return (
+    <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+      <View style={styles.cardBody}>
+        <Skeleton width={44} height={44} radius={22} />
+        <View style={styles.info}>
+          <Skeleton width={132} height={16} radius={5} />
+          <Skeleton
+            width={116}
+            height={13}
+            radius={5}
+            style={styles.skeletonGapSmall}
+          />
+        </View>
+      </View>
+      <View style={styles.cardActions}>
+        <Skeleton width="32%" height={38} radius={12} />
+        <Skeleton width="32%" height={38} radius={12} />
+        <Skeleton width="32%" height={38} radius={12} />
+      </View>
+    </SolidSurface>
+  );
+}
+
+function EmergencyContactsSkeleton() {
+  return (
+    <ScrollView
+      scrollEnabled={false}
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={styles.scrollContent}
+    >
+      <SkeletonGroup>
+        <View style={styles.skeletonIntro}>
+          <Skeleton width="94%" height={12} radius={5} />
+          <Skeleton
+            width="82%"
+            height={12}
+            radius={5}
+            style={styles.skeletonGapSmall}
+          />
+          <Skeleton
+            width="58%"
+            height={12}
+            radius={5}
+            style={styles.skeletonGapSmall}
+          />
+        </View>
+        <ContactCardSkeleton />
+        <ContactCardSkeleton />
+        <ContactCardSkeleton />
+      </SkeletonGroup>
+    </ScrollView>
+  );
+}
 
 export default function EmergencyContactsScreen() {
   const router = useRouter();
@@ -96,37 +158,35 @@ export default function EmergencyContactsScreen() {
     });
   }, []);
 
-  if (loading && contacts.length === 0) {
-    return (
-      <View style={styles.center}>
-        <StatusBar style="dark" />
-        <ActivityIndicator size="large" color={GLASS_PURPLE} />
-      </View>
-    );
-  }
-
-  if (error && contacts.length === 0) {
-    return (
-      <View style={styles.errorWrap}>
-        <StatusBar style="dark" />
-        <ErrorNotice
-          title="Couldn't load emergency contacts"
-          message={error}
-          onRetry={() => {
-            setLoading(true);
-            setError(null);
-            void loadContacts();
-          }}
-        />
-      </View>
-    );
-  }
-
+  const stateKey =
+    contacts.length > 0
+      ? "ready"
+      : loading
+        ? "loading"
+        : error
+          ? "error"
+          : "empty";
   const atLimit = contacts.length >= MAX_EMERGENCY_CONTACTS;
 
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
+      <ContentSwap stateKey={stateKey} fill>
+        {stateKey === "loading" ? (
+          <EmergencyContactsSkeleton />
+        ) : stateKey === "error" && error ? (
+          <View style={styles.errorWrap}>
+            <ErrorNotice
+              title="Couldn't load emergency contacts"
+              message={error}
+              onRetry={() => {
+                setLoading(true);
+                setError(null);
+                void loadContacts();
+              }}
+            />
+          </View>
+        ) : (
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
@@ -146,25 +206,27 @@ export default function EmergencyContactsScreen() {
           )}
         </View>
 
-        {error && contacts.length > 0 && (
-          <View style={styles.inlineError}>
-            <Ionicons
-              name="alert-circle-outline"
-              size={16}
-              color={GLASS_RED}
-            />
-            <Text style={styles.inlineErrorText} numberOfLines={2}>
-              {error}
-            </Text>
-            <TouchableOpacity
-              onPress={() => void loadContacts()}
-              accessibilityRole="button"
-              accessibilityLabel="Retry loading emergency contacts"
-            >
-              <Text style={styles.inlineRetryText}>Retry</Text>
-            </TouchableOpacity>
-          </View>
-        )}
+        <Collapsible open={!!(error && contacts.length > 0)}>
+          {error && contacts.length > 0 ? (
+            <View style={styles.inlineError}>
+              <Ionicons
+                name="alert-circle-outline"
+                size={16}
+                color={GLASS_RED}
+              />
+              <Text style={styles.inlineErrorText} numberOfLines={2}>
+                {error}
+              </Text>
+              <TouchableOpacity
+                onPress={() => void loadContacts()}
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading emergency contacts"
+              >
+                <Text style={styles.inlineRetryText}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+        </Collapsible>
 
         {contacts.length === 0 ? (
           <SolidSurface style={styles.emptyCard} washColor="#FFFFFF" shadowless>
@@ -251,6 +313,8 @@ export default function EmergencyContactsScreen() {
           })
         )}
       </ScrollView>
+        )}
+      </ContentSwap>
 
       <View
         style={[
@@ -348,6 +412,13 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
     color: GLASS_PURPLE,
+  },
+  skeletonIntro: {
+    marginHorizontal: 16,
+    marginBottom: 14,
+  },
+  skeletonGapSmall: {
+    marginTop: 6,
   },
   emptyCard: {
     marginHorizontal: 16,

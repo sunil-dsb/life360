@@ -1,4 +1,4 @@
-import { ActivityIndicator, Text, TouchableOpacity, View } from "react-native";
+import { Text, TouchableOpacity, View } from "react-native";
 import { ScrollView } from "react-native-gesture-handler";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useRouter } from "expo-router";
@@ -11,6 +11,7 @@ import {
   GLASS_PURPLE,
   GLASS_RED,
 } from "@/shared/theme/glass";
+import { Collapsible, ContentSwap, Skeleton, SkeletonGroup } from "@/shared/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { SheetHeader } from "@/shared/components/SheetHeader";
 import { getCircleActivity } from "@/features/locations/services/locations";
@@ -63,6 +64,38 @@ function formatClock(iso: string): string {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+function ActivityRowSkeleton() {
+  return (
+    <View style={styles.skeletonRow}>
+      <Skeleton width={32} height={32} radius={16} />
+      <View style={styles.skeletonRowBody}>
+        <Skeleton width="72%" height={14} radius={5} />
+        <Skeleton
+          width="38%"
+          height={11}
+          radius={5}
+          style={styles.skeletonRowGap}
+        />
+      </View>
+    </View>
+  );
+}
+
+function ActivityListSkeleton() {
+  return (
+    <SkeletonGroup style={styles.skeletonList}>
+      <Skeleton width={64} height={10} radius={5} style={styles.skeletonGroupLabel} />
+      <ActivityRowSkeleton />
+      <ActivityRowSkeleton />
+      <ActivityRowSkeleton />
+      <Skeleton width={64} height={10} radius={5} style={styles.skeletonGroupLabel} />
+      <ActivityRowSkeleton />
+      <ActivityRowSkeleton />
+      <ActivityRowSkeleton />
+    </SkeletonGroup>
+  );
 }
 
 export function PlaceActivitySheet({
@@ -141,6 +174,20 @@ export function PlaceActivitySheet({
   };
 
   const isPlaceView = Boolean(placeId);
+  const stateKey =
+    error && events.length === 0
+      ? "error"
+      : loading && events.length === 0
+        ? "loading"
+        : events.length === 0
+          ? "empty"
+          : "ready";
+
+  const retry = () => {
+    setError(null);
+    setLoading(true);
+    setRetryKey((k) => k + 1);
+  };
 
   return (
     <View style={styles.container}>
@@ -167,23 +214,19 @@ export function PlaceActivitySheet({
         </View>
       ) : null}
 
-      {error && events.length === 0 ? (
-        <View style={styles.errorNoticeWrap}>
-          <ErrorNotice
-            title="Couldn't load activity"
-            message={error.message}
-            onRetry={() => {
-              setLoading(true);
-              setRetryKey((k) => k + 1);
-            }}
-          />
-        </View>
-      ) : loading && events.length === 0 ? (
-        <View style={styles.loading}>
-          <ActivityIndicator size="small" color={GLASS_INK_MUTED} />
-        </View>
-      ) : events.length === 0 ? (
-        isPlaceView ? (
+      <ContentSwap stateKey={stateKey} animateHeight={false}>
+        {stateKey === "error" && error ? (
+          <View style={styles.errorNoticeWrap}>
+            <ErrorNotice
+              title="Couldn't load activity"
+              message={error.message}
+              onRetry={retry}
+            />
+          </View>
+        ) : stateKey === "loading" ? (
+          <ActivityListSkeleton />
+        ) : stateKey === "empty" ? (
+          isPlaceView ? (
           <View style={styles.empty}>
             <View style={styles.emptyIcon}>
               <Ionicons name="pulse-outline" size={22} color={GLASS_PURPLE} />
@@ -237,23 +280,22 @@ export function PlaceActivitySheet({
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
         >
-          {error ? (
-            <View style={styles.refreshErrorRow}>
-              <Text style={styles.refreshErrorText}>
-                Couldn’t refresh activity. Showing what was already loaded.
-              </Text>
-              <TouchableOpacity
-                accessibilityRole="button"
-                onPress={() => {
-                  setLoading(true);
-                  setRetryKey((k) => k + 1);
-                }}
-                hitSlop={8}
-              >
-                <Text style={styles.refreshRetryText}>Retry</Text>
-              </TouchableOpacity>
-            </View>
-          ) : null}
+          <Collapsible open={!!error}>
+            {error ? (
+              <View style={styles.refreshErrorRow}>
+                <Text style={styles.refreshErrorText}>
+                  Couldn’t refresh activity. Showing what was already loaded.
+                </Text>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={retry}
+                  hitSlop={8}
+                >
+                  <Text style={styles.refreshRetryText}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+          </Collapsible>
           {groups.map((group) => (
             <View key={group.key}>
               <Text style={styles.groupLabel}>{group.label}</Text>
@@ -381,7 +423,8 @@ export function PlaceActivitySheet({
             </View>
           ))}
         </ScrollView>
-      )}
+        )}
+      </ContentSwap>
     </View>
   );
 }
@@ -440,10 +483,27 @@ const styles: Record<string, any> = {
     color: GLASS_INK_MUTED,
     marginTop: 1,
   },
-  loading: {
+  skeletonList: {
+    paddingHorizontal: 20,
+    paddingBottom: 24,
+  },
+  skeletonGroupLabel: {
+    marginTop: 12,
+    marginBottom: 6,
+  },
+  skeletonRow: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 40,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    marginBottom: 4,
+  },
+  skeletonRowBody: {
+    flex: 1,
+    marginLeft: 10,
+  },
+  skeletonRowGap: {
+    marginTop: 6,
   },
   list: {
     maxHeight: 440,

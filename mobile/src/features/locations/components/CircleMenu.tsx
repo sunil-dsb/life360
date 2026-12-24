@@ -18,7 +18,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 
-import { GlassPill } from "@/shared/components/GlassPill";
+import { ContentSwap, GlassPill } from "@/shared/components";
 import { showDialog } from "@/shared/store/dialogStore";
 import {
   GLASS_INK,
@@ -661,13 +661,19 @@ export function CircleMenu({
                   exiting={reduceMotion ? undefined : FadeOut.duration(120)}
                 >
                   {inviteNote ? (
-                    <Text
-                      style={styles.cardNote}
-                      maxFontSizeMultiplier={1.2}
-                      accessibilityLiveRegion="polite"
+                    <ContentSwap
+                      stateKey={inviteNote}
+                      animateHeight={false}
+                      rise={0}
                     >
-                      {inviteNote}
-                    </Text>
+                      <Text
+                        style={styles.cardNote}
+                        maxFontSizeMultiplier={1.2}
+                        accessibilityLiveRegion="polite"
+                      >
+                        {inviteNote}
+                      </Text>
+                    </ContentSwap>
                   ) : null}
 
                   <View style={styles.actionRow}>
@@ -720,59 +726,68 @@ export function CircleMenu({
               )}
             </Reveal>
 
-            {otherCircles.length > 0 && (
-              <Reveal
-                progress={progress}
-                range={[0.32, 0.95]}
-                reduceMotion={reduceMotion}
-                style={styles.otherSection}
+            <Reveal
+              progress={progress}
+              range={[0.32, 0.95]}
+              reduceMotion={reduceMotion}
+            >
+              <ContentSwap
+                stateKey={
+                  !circlesLoading && otherCircles.length > 0 ? "list" : "empty"
+                }
               >
-                <Text style={styles.otherHeading}>Other circles</Text>
-                <ScrollView
-                  style={{ maxHeight: otherListMaxHeight }}
-                  contentContainerStyle={styles.otherListContent}
-                  showsVerticalScrollIndicator={false}
-                  nestedScrollEnabled
-                >
-                  {otherCircles.map((c) => (
-                    <Pressable
-                      key={c.id}
-                      style={({ pressed }) => [
-                        styles.otherRow,
-                        pressed && styles.otherRowPressed,
-                      ]}
-                      onPress={() => handleSwitch(c.id, c.name)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Switch to ${c.name}, ${formatMemberCount(
-                        c.memberCount
-                      )}`}
+                {!circlesLoading && otherCircles.length > 0 ? (
+                  <View style={styles.otherContent}>
+                    <Text style={styles.otherHeading}>Other circles</Text>
+                    <ScrollView
+                      style={{ maxHeight: otherListMaxHeight }}
+                      contentContainerStyle={styles.otherListContent}
+                      showsVerticalScrollIndicator={false}
+                      nestedScrollEnabled
                     >
-                      <View style={styles.otherIcon}>
-                        <Ionicons
-                          name={normalizeCircleIcon(c.icon)}
-                          size={15}
-                          color={GLASS_INK_MUTED}
-                        />
-                      </View>
-                      <Text
-                        style={styles.otherName}
-                        numberOfLines={1}
-                        maxFontSizeMultiplier={1.2}
-                      >
-                        {c.name}
-                      </Text>
-                      <Text
-                        style={styles.otherMeta}
-                        numberOfLines={1}
-                        maxFontSizeMultiplier={1.2}
-                      >
-                        {formatMemberCount(c.memberCount)}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-              </Reveal>
-            )}
+                      {otherCircles.map((c) => (
+                        <Pressable
+                          key={c.id}
+                          style={({ pressed }) => [
+                            styles.otherRow,
+                            pressed && styles.otherRowPressed,
+                          ]}
+                          onPress={() => handleSwitch(c.id, c.name)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Switch to ${c.name}, ${formatMemberCount(
+                            c.memberCount
+                          )}`}
+                        >
+                          <View style={styles.otherIcon}>
+                            <Ionicons
+                              name={normalizeCircleIcon(c.icon)}
+                              size={15}
+                              color={GLASS_INK_MUTED}
+                            />
+                          </View>
+                          <Text
+                            style={styles.otherName}
+                            numberOfLines={1}
+                            maxFontSizeMultiplier={1.2}
+                          >
+                            {c.name}
+                          </Text>
+                          <Text
+                            style={styles.otherMeta}
+                            numberOfLines={1}
+                            maxFontSizeMultiplier={1.2}
+                          >
+                            {formatMemberCount(c.memberCount)}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </ScrollView>
+                  </View>
+                ) : (
+                  <View />
+                )}
+              </ContentSwap>
+            </Reveal>
           </View>
         </Animated.View>
       )}
@@ -996,6 +1011,10 @@ const styles = StyleSheet.create({
   },
   otherSection: {
     marginTop: 6,
+    paddingBottom: 2,
+  },
+  otherContent: {
+    paddingTop: 6,
     paddingBottom: 2,
   },
   otherHeading: {

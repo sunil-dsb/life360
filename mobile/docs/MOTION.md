@@ -57,9 +57,20 @@ Prefer these over hand-rolled conditionals:
   opacity.
 - `AnimatedHeightView` — eases container height whenever its content height
   changes (onboarding sheet content, multi-step bodies).
-- `GlassSheet` with `onClosed` — in-screen bottom sheets. Use the exit-completion
-  callback for work that must wait for the sheet to leave (clearing selected
-  state, for example), not a `setTimeout`.
+- `Skeleton` / `SkeletonGroup` (`src/shared/components/Skeleton.tsx`) —
+  layout-matched loading placeholders with one synced opacity pulse on the UI
+  thread (static under reduce motion). Build screens from real chrome plus
+  skeletons rather than a centered spinner branch.
+- `ContentSwap` (`src/shared/components/ContentSwap.tsx`) — fades through
+  between keyed states (`loading` / `error` / `empty` / `ready`) and eases
+  measured height between them. Use it for every data-state body; pass
+  `fill` for full-height screen bodies and `animateHeight={false}` inside a
+  `GlassSheet` (the sheet owns the height ease).
+- `GlassSheet` with `onClosed` — in-screen bottom sheets. The card eases its
+  top edge whenever content height changes, so loading rows, errors and lists
+  never snap the sheet to a new size. Use the exit-completion callback for
+  work that must wait for the sheet to leave (clearing selected state, for
+  example), not a `setTimeout`.
 - `ModalSheet` — native-Modal bottom sheets (date pickers, QR sheets) with a
   shared backdrop-fade + slide-up timeline and proper exit.
 - `KeyboardSafeView` / `useKeyboardOverlap` / `useKeyboardFocusScroll` — the
@@ -102,11 +113,54 @@ If content is always present in one state, reserve its slot or animate height.
 - Keep the header/subtitle in sync with the content transition; do not update
   it one frame before the body changes.
 
+### Loading → loaded
+
+Never write `loading ? <Spinner /> : <FullScreen />` — switching those branches
+mounts the entire screen in one frame and (in sheets) snaps the top edge. The
+same goes for `loading ? <Spinner /> : <List />` inside a panel.
+
+- Keep the real frame mounted: header, filters, panel header, footer buttons.
+- Render a layout-matched skeleton in the content slot (`SkeletonGroup` plus
+  `Skeleton` blocks shaped like the final rows/cards/fields). In a sheet, size
+  the skeleton close to the loaded body so the sheet opens near its final
+  height.
+- Move between `loading`, `error`, `empty` and `ready` with `ContentSwap`:
+
+  ```tsx
+  <ContentSwap stateKey={stateKey} fill> {/* fill for screen bodies */}
+    {stateKey === "loading" ? (
+      <ListSkeleton />
+    ) : stateKey === "error" ? (
+      <ErrorNotice ... />
+    ) : (
+      <ScrollView>...</ScrollView>
+    )}
+  </ContentSwap>
+  ```
+
+  Inside `GlassSheet`, pass `animateHeight={false}`; the sheet eases its own
+  top edge from the content's measured height.
+- Keep known data visible. If rows already exist in a store, render them
+  immediately with "Checking…" placeholders for late details; only use a
+  skeleton when the item list itself is unknown. Do not gate a member/place
+  list on an auxiliary presence or status request.
+- Reserve row geometry (`minHeight`, single-line meta) so data arriving later
+  cannot resize rows or shift the list. Inline errors/refresh banners expand
+  through `Collapsible`; refreshes keep existing rows and never replace them
+  with a loader.
+- State keys describe the kind of content (`loading`, `error`, `empty`,
+  `ready`), not each data update — rows updating inside `ready` render
+  immediately without replaying the transition.
+- Images/avatars resolve into fixed frames and crossfade; they must not shift
+  layout.
+- Under reduce motion, `ContentSwap` snaps states without movement and
+  skeletons hold still.
+
 ### Bottom sheets
 
 - Backdrop and sheet share one motion timeline.
 - Content height changes inside a sheet animate; the sheet's top edge should
-  never jump.
+  never jump (`GlassSheet` eases measured content height automatically).
 - Closing work belongs in `onClosed` (or animation completion).
 - Drag gestures must not fight list scrolling or nested pan gestures. Use
   gesture composition/exclusion rather than relying on fixed delays.
@@ -133,6 +187,11 @@ If content is always present in one state, reserve its slot or animate height.
 - **Pins move smoothly.** Short coordinate updates interpolate; large
   teleports cut/crossfade instead of flying across the map. Grouping/cluster
   changes never snap mid-gesture.
+- **Layer filters crossfade pins.** Filtering people/places keeps the exiting
+  layer mounted through a shared UI-thread progress and fades/settles its
+  markers; never conditionally mount/unmount a whole marker layer or clear its
+  data in the same frame. Layers already visible stay still; keep grouping
+  warm while hidden so a returning layer enters with the current layout.
 - **Fans and clusters live on the UI thread.** No `requestAnimationFrame` +
   `setState` loops in map hooks. Keep per-frame values in shared values and
   isolated leaf components.
@@ -163,7 +222,12 @@ If content is always present in one state, reserve its slot or animate height.
 - [ ] Is any per-frame JS work (`setState`, `requestAnimationFrame`, async
       `map.project`) running during map/gesture interactions?
 - [ ] Are loading, empty, error and ready states geometrically stable or
-      crossfaded?
+      crossfaded (skeleton in the real frame through `ContentSwap`, never a
+      spinner branch swapped for the full screen/sheet)?
+- [ ] Does no sheet/panel top edge jump when data finishes loading (skeleton
+      size matches the body and the sheet height eases)?
+- [ ] Does every list keep known rows visible during auxiliary queries and
+      refreshes instead of wiping/showing a loader?
 - [ ] Does reduce motion stay usable and free of movement?
 - [ ] Does interrupting/reopening/tapping rapidly mid-transition cause a snap?
 - [ ] Does keyboard open/close move content smoothly and keep the focused

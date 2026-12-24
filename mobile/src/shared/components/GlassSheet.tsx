@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/refs, react-hooks/immutability */
-import { BackHandler, StyleSheet, TouchableWithoutFeedback, View, ViewProps, useWindowDimensions } from "react-native";
+import { BackHandler, StyleSheet, TouchableWithoutFeedback, View, ViewProps, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { glassSheet } from "@/shared/theme/glass";
 import { useMotionPreference } from "@/shared/motion/MotionProvider";
+import { MOTION } from "@/shared/motion/tokens";
 import { GlassSurface } from "./GlassSurface";
 
 type GlassSheetProps = ViewProps & {
@@ -47,6 +48,44 @@ export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: p
   const renderedRef = useRef(visible);
   renderedRef.current = shouldRender;
 
+  // Content-driven height: when the body switches between loading, empty,
+  // error and ready states, the card's top edge eases to the new size instead
+  // of jumping in one frame.
+  const [heightReady, setHeightReady] = useState(false);
+  const cardHeight = useSharedValue(0);
+  const heightReadyRef = useRef(false);
+  const lastHeightRef = useRef(0);
+  const maxCardHeight = windowHeight * 0.88;
+
+  const handleContentLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const measured = Math.round(event.nativeEvent.layout.height);
+      const target = Math.min(measured, Math.round(maxCardHeight));
+      if (
+        heightReadyRef.current &&
+        Math.abs(target - lastHeightRef.current) < 0.5
+      ) {
+        return;
+      }
+      lastHeightRef.current = target;
+      if (!heightReadyRef.current) {
+        heightReadyRef.current = true;
+        cardHeight.value = target;
+        setHeightReady(true);
+        return;
+      }
+      if (reduceMotion) {
+        cardHeight.value = target;
+      } else {
+        cardHeight.value = withTiming(target, {
+          duration: MOTION.duration.layout,
+          easing: MOTION.easing.move,
+        });
+      }
+    },
+    [cardHeight, maxCardHeight, reduceMotion]
+  );
+
   useEffect(() => {
     reduceMotionSV.value = reduceMotion;
   }, [reduceMotion, reduceMotionSV]);
@@ -59,6 +98,9 @@ export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: p
 
   const handleCloseFinished = useCallback(() => {
     renderedRef.current = false;
+    heightReadyRef.current = false;
+    lastHeightRef.current = 0;
+    setHeightReady(false);
     setShouldRender(false);
     onClosedRef.current?.();
   }, []);
@@ -137,6 +179,10 @@ export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: p
     ),
   }));
 
+  const cardHeightStyle = useAnimatedStyle(() =>
+    heightReady ? { height: cardHeight.value } : {}
+  );
+
   const pan = Gesture.Pan()
     .enabled(!dismissDisabled)
     .activeOffsetY([-8, 8])
@@ -199,6 +245,8 @@ export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: p
                 styles.card,
                 surface === "solid" && styles.solidCard,
                 sheetStyle,
+                heightReady && styles.heightClip,
+                cardHeightStyle,
                 ...(props.style ? [props.style] : []),
               ]}
               onLayout={(e) => {
@@ -212,12 +260,14 @@ export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: p
                     styles.solidCardContent,
                     { paddingBottom: insets.bottom },
                   ]}
+                  onLayout={handleContentLayout}
                 >
                   {children}
                 </View>
               ) : (
                 <GlassSurface
                   style={[glassSheet(), { paddingBottom: insets.bottom }]}
+                  onLayout={handleContentLayout}
                 >
                   {children}
                 </GlassSurface>
@@ -264,5 +314,8 @@ const styles = StyleSheet.create({
   },
   solidCardContent: {
     width: "100%",
+  },
+  heightClip: {
+    overflow: "hidden",
   },
 });

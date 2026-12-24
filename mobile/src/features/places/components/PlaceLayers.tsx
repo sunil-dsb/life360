@@ -2,8 +2,13 @@ import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { GeoJSONSource, Layer, Marker } from "@maplibre/maplibre-react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import Animated, {
+  useAnimatedStyle,
+  type SharedValue,
+} from "react-native-reanimated";
 
 import { circlePolygon, iconForKind, placeKindFromName } from "@/features/locations/utils/geo";
+import { MAP_LAYER_SETTLE_OFFSET } from "@/features/locations/utils/mapLayerMotion";
 import { GLASS_PURPLE } from "@/shared/theme/glass";
 
 export type MapPlace = {
@@ -100,8 +105,126 @@ type PlaceMarkersProps = {
   accentSoftBg?: string | null;
   iconOverride?: keyof typeof Ionicons.glyphMap | null;
   selectedLabelPrefix?: string | null;
+  /** 0..1 layer visibility; lets filtered place pins fade instead of unmounting. */
+  visibility?: SharedValue<number>;
+  /** False while the layer is hidden or exiting so pins cannot capture touches. */
+  interactive?: boolean;
   onPlacePress?: (place: MapPlace) => void;
 };
+
+type PlaceMarkerItemProps = {
+  place: MapPlace;
+  selectedPlaceId: string | null;
+  accentColor: string | null;
+  accentSoftBg: string | null;
+  iconOverride: keyof typeof Ionicons.glyphMap | null;
+  selectedLabelPrefix: string | null;
+  visibility?: SharedValue<number>;
+  interactive: boolean;
+  onPlacePress?: (place: MapPlace) => void;
+};
+
+function PlaceMarkerItem({
+  place,
+  selectedPlaceId,
+  accentColor,
+  accentSoftBg,
+  iconOverride,
+  selectedLabelPrefix,
+  visibility,
+  interactive,
+  onPlacePress,
+}: PlaceMarkerItemProps) {
+  const visibilityStyle = useAnimatedStyle(() => {
+    const progress = visibility ? visibility.value : 1;
+    return {
+      opacity: progress,
+      transform: [
+        { translateY: (1 - progress) * MAP_LAYER_SETTLE_OFFSET },
+      ],
+    };
+  });
+
+  const isSelected = selectedPlaceId === place.id;
+  const defaultIcon = iconForKind(placeKindFromName(place.name)) as keyof typeof Ionicons.glyphMap;
+  const iconName = isSelected && iconOverride ? iconOverride : defaultIcon;
+  const pinColor = isSelected && accentColor ? accentColor : GLASS_PURPLE;
+  const pinBg = isSelected && accentSoftBg ? accentSoftBg : "#FFFFFF";
+  const labelText =
+    isSelected && selectedLabelPrefix
+      ? `${selectedLabelPrefix} · ${place.name}`
+      : place.name;
+
+  return (
+    <Marker
+      id={`place-${place.id}`}
+      lngLat={[place.lng, place.lat]}
+      anchor="bottom"
+      style={isSelected && accentColor ? { zIndex: 42 } : undefined}
+      pointerEvents={interactive ? "auto" : "none"}
+      onPress={
+        interactive && onPlacePress
+          ? (event) => {
+              event.stopPropagation?.();
+              onPlacePress(place);
+            }
+          : undefined
+      }
+    >
+      <Animated.View
+        style={[styles.markerWrap, visibilityStyle]}
+        pointerEvents={interactive ? "auto" : "none"}
+        accessible={interactive}
+        accessibilityRole={interactive ? "button" : undefined}
+        accessibilityLabel={interactive ? place.name : undefined}
+        accessibilityElementsHidden={!interactive}
+        importantForAccessibility={interactive ? "auto" : "no-hide-descendants"}
+      >
+        {isSelected && (
+          <View
+            style={[
+              styles.placeLabel,
+              accentColor ? styles.placeLabelAccent : null,
+            ]}
+            pointerEvents="none"
+          >
+            {accentColor ? (
+              <View
+                style={[
+                  styles.placeLabelDot,
+                  { backgroundColor: accentColor },
+                ]}
+              />
+            ) : null}
+            <Text
+              style={[
+                styles.placeLabelText,
+                accentColor ? { color: "#1B112B" } : null,
+              ]}
+              numberOfLines={1}
+              allowFontScaling={false}
+            >
+              {labelText}
+            </Text>
+          </View>
+        )}
+        <View
+          style={[
+            styles.placePin,
+            isSelected && styles.placePinSelected,
+            isSelected && { borderColor: pinColor, backgroundColor: pinBg },
+          ]}
+        >
+          <Ionicons
+            name={iconName}
+            size={isSelected ? 21 : 17}
+            color={pinColor}
+          />
+        </View>
+      </Animated.View>
+    </Marker>
+  );
+}
 
 /** Place icon pins. The selected place renders last with a name pill above it. */
 export function PlaceMarkers({
@@ -111,6 +234,8 @@ export function PlaceMarkers({
   accentSoftBg = null,
   iconOverride = null,
   selectedLabelPrefix = null,
+  visibility,
+  interactive = true,
   onPlacePress,
 }: PlaceMarkersProps) {
   const orderedPlaces = [
@@ -120,78 +245,20 @@ export function PlaceMarkers({
 
   return (
     <>
-      {orderedPlaces.map((place) => {
-        const isSelected = selectedPlaceId === place.id;
-        const defaultIcon = iconForKind(placeKindFromName(place.name)) as keyof typeof Ionicons.glyphMap;
-        const iconName = isSelected && iconOverride ? iconOverride : defaultIcon;
-        const pinColor = isSelected && accentColor ? accentColor : GLASS_PURPLE;
-        const pinBg = isSelected && accentSoftBg ? accentSoftBg : "#FFFFFF";
-        const labelText =
-          isSelected && selectedLabelPrefix
-            ? `${selectedLabelPrefix} · ${place.name}`
-            : place.name;
-        return (
-          <Marker
-            key={`place-${place.id}`}
-            id={`place-${place.id}`}
-            lngLat={[place.lng, place.lat]}
-            anchor="bottom"
-            style={isSelected && accentColor ? { zIndex: 42 } : undefined}
-            onPress={
-              onPlacePress
-                ? (event) => {
-                    event.stopPropagation?.();
-                    onPlacePress(place);
-                  }
-                : undefined
-            }
-          >
-            <View style={styles.markerWrap} accessibilityLabel={place.name}>
-              {isSelected && (
-                <View
-                  style={[
-                    styles.placeLabel,
-                    accentColor ? styles.placeLabelAccent : null,
-                  ]}
-                  pointerEvents="none"
-                >
-                  {accentColor ? (
-                    <View
-                      style={[
-                        styles.placeLabelDot,
-                        { backgroundColor: accentColor },
-                      ]}
-                    />
-                  ) : null}
-                  <Text
-                    style={[
-                      styles.placeLabelText,
-                      accentColor ? { color: "#1B112B" } : null,
-                    ]}
-                    numberOfLines={1}
-                    allowFontScaling={false}
-                  >
-                    {labelText}
-                  </Text>
-                </View>
-              )}
-              <View
-                style={[
-                  styles.placePin,
-                  isSelected && styles.placePinSelected,
-                  isSelected && { borderColor: pinColor, backgroundColor: pinBg },
-                ]}
-              >
-                <Ionicons
-                  name={iconName}
-                  size={isSelected ? 21 : 17}
-                  color={pinColor}
-                />
-              </View>
-            </View>
-          </Marker>
-        );
-      })}
+      {orderedPlaces.map((place) => (
+        <PlaceMarkerItem
+          key={`place-${place.id}`}
+          place={place}
+          selectedPlaceId={selectedPlaceId}
+          accentColor={accentColor}
+          accentSoftBg={accentSoftBg}
+          iconOverride={iconOverride}
+          selectedLabelPrefix={selectedLabelPrefix}
+          visibility={visibility}
+          interactive={interactive}
+          onPlacePress={onPlacePress}
+        />
+      ))}
     </>
   );
 }

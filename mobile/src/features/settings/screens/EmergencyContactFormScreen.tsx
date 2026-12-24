@@ -3,7 +3,6 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,9 +13,13 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
+  Collapsible,
+  ContentSwap,
   GlassButton,
   GlassTextField,
   KeyboardSafeView,
+  Skeleton,
+  SkeletonGroup,
   SolidSurface,
   useKeyboardFocusScroll,
 } from "@/shared/components";
@@ -24,7 +27,6 @@ import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
-  GLASS_PURPLE,
   GLASS_RED,
   SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
@@ -45,6 +47,59 @@ type FieldErrors = {
   relationship?: string;
   form?: string;
 };
+
+function ContactFormSkeleton({ bottomInset }: { bottomInset: number }) {
+  return (
+    <>
+      <ScrollView
+        scrollEnabled={false}
+        showsVerticalScrollIndicator={false}
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+      >
+        <SkeletonGroup>
+          <View style={styles.skeletonHelper}>
+            <Skeleton width="94%" height={12} radius={5} />
+            <Skeleton
+              width="78%"
+              height={12}
+              radius={5}
+              style={styles.skeletonGap}
+            />
+          </View>
+          <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+            <View style={styles.formInner}>
+              <View style={styles.skeletonField}>
+                <Skeleton width={62} height={13} radius={5} />
+                <Skeleton width="100%" height={52} radius={16} />
+              </View>
+              <View style={styles.skeletonField}>
+                <Skeleton width={104} height={13} radius={5} />
+                <Skeleton width="100%" height={52} radius={16} />
+              </View>
+              <View style={styles.skeletonField}>
+                <Skeleton width={98} height={13} radius={5} />
+                <Skeleton width="100%" height={52} radius={16} />
+                <Skeleton width={196} height={11} radius={5} />
+              </View>
+            </View>
+          </SolidSurface>
+        </SkeletonGroup>
+      </ScrollView>
+      <View
+        style={[
+          styles.footer,
+          { paddingBottom: Math.max(bottomInset, 16) },
+        ]}
+      >
+        <Skeleton width="100%" height={50} radius={999} />
+        <View style={styles.skeletonCancel}>
+          <Skeleton width={64} height={13} radius={5} />
+        </View>
+      </View>
+    </>
+  );
+}
 
 export default function EmergencyContactFormScreen() {
   const router = useRouter();
@@ -157,39 +212,29 @@ export default function EmergencyContactFormScreen() {
   };
 
   const headerTitle = isEditing ? "Edit Contact" : "Add Contact";
-
-  if (loading) {
-    return (
-      <View style={styles.center}>
-        <Stack.Screen options={{ headerTitle }} />
-        <StatusBar style="dark" />
-        <ActivityIndicator size="large" color={GLASS_PURPLE} />
-      </View>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <View style={styles.errorWrap}>
-        <Stack.Screen options={{ headerTitle }} />
-        <StatusBar style="dark" />
-        <ErrorNotice
-          title="Couldn't load contact"
-          message={loadError}
-          onRetry={() => {
-            setLoading(true);
-            setLoadError(null);
-            setReloadTick((t) => t + 1);
-          }}
-        />
-      </View>
-    );
-  }
+  const stateKey = loading ? "loading" : loadError ? "error" : "ready";
 
   return (
     <KeyboardSafeView style={styles.container}>
       <Stack.Screen options={{ headerTitle }} />
       <StatusBar style="dark" />
+      <ContentSwap stateKey={stateKey} fill>
+        {stateKey === "loading" ? (
+          <ContactFormSkeleton bottomInset={insets.bottom} />
+        ) : stateKey === "error" && loadError ? (
+          <View style={styles.errorWrap}>
+            <ErrorNotice
+              title="Couldn't load contact"
+              message={loadError}
+              onRetry={() => {
+                setLoading(true);
+                setLoadError(null);
+                setReloadTick((t) => t + 1);
+              }}
+            />
+          </View>
+        ) : (
+          <>
       <ScrollView
         ref={scrollRef}
         style={styles.scroll}
@@ -255,16 +300,18 @@ export default function EmergencyContactFormScreen() {
               onSubmitEditing={() => void handleSave()}
             />
 
-            {errors.form && (
-              <View style={styles.formError}>
-                <Ionicons
-                  name="alert-circle-outline"
-                  size={16}
-                  color={GLASS_RED}
-                />
-                <Text style={styles.formErrorText}>{errors.form}</Text>
-              </View>
-            )}
+            <Collapsible open={!!errors.form}>
+              {errors.form ? (
+                <View style={styles.formError}>
+                  <Ionicons
+                    name="alert-circle-outline"
+                    size={16}
+                    color={GLASS_RED}
+                  />
+                  <Text style={styles.formErrorText}>{errors.form}</Text>
+                </View>
+              ) : null}
+            </Collapsible>
           </View>
         </SolidSurface>
       </ScrollView>
@@ -297,6 +344,9 @@ export default function EmergencyContactFormScreen() {
           <Text style={styles.cancelText}>Cancel</Text>
         </TouchableOpacity>
       </View>
+          </>
+        )}
+      </ContentSwap>
     </KeyboardSafeView>
   );
 }
@@ -371,5 +421,21 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "600",
     color: GLASS_INK_MUTED,
+  },
+  skeletonHelper: {
+    marginHorizontal: 16,
+    marginBottom: 14,
+  },
+  skeletonGap: {
+    marginTop: 5,
+  },
+  skeletonField: {
+    gap: 8,
+  },
+  skeletonCancel: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 17,
+    marginTop: 4,
   },
 });

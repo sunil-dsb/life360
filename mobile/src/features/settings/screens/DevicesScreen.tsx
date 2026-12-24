@@ -3,7 +3,6 @@ import { useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import React, { useEffect, useState } from "react";
 import {
-  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,7 +14,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { signOutUser } from "@/features/auth/services/auth";
 import { handleRemoteDeviceRevoked } from "@/features/auth/services/remoteSignOut";
 import { useAuthStore } from "@/features/auth/store/authStore";
-import { SolidSurface, hideDialog, showDialog } from "@/shared/components";
+import {
+  ContentSwap,
+  Skeleton,
+  SkeletonGroup,
+  SolidSurface,
+  hideDialog,
+  showDialog,
+} from "@/shared/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import {
   BUTTON_INK_ROSE,
@@ -53,6 +59,50 @@ function platformIcon(platform: UserDeviceDto["platform"]): keyof typeof Ionicon
   if (platform === "android") return "logo-android";
   if (platform === "ios") return "logo-apple";
   return "phone-portrait-outline";
+}
+
+function DeviceCardSkeleton({ current = false }: { current?: boolean }) {
+  return (
+    <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+      <View style={styles.deviceRow}>
+        <Skeleton width={42} height={42} radius={12} />
+        <View style={styles.deviceInfo}>
+          <View style={styles.nameRow}>
+            <Skeleton width={current ? 118 : 104} height={15} radius={5} />
+            {current ? <Skeleton width={74} height={18} radius={9} /> : null}
+          </View>
+          <Skeleton width={156} height={12} radius={5} />
+          <Skeleton width={112} height={12} radius={5} />
+        </View>
+        <Skeleton width={68} height={30} radius={15} />
+      </View>
+    </SolidSurface>
+  );
+}
+
+function DevicesSkeleton() {
+  return (
+    <ScrollView
+      scrollEnabled={false}
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={styles.scrollContent}
+    >
+      <SkeletonGroup>
+        <View style={styles.skeletonHelper}>
+          <Skeleton width="94%" height={12} radius={5} />
+          <Skeleton
+            width="76%"
+            height={12}
+            radius={5}
+            style={styles.skeletonGapSmall}
+          />
+        </View>
+        <DeviceCardSkeleton current />
+        <DeviceCardSkeleton />
+        <DeviceCardSkeleton />
+      </SkeletonGroup>
+    </ScrollView>
+  );
 }
 
 export default function DevicesScreen() {
@@ -147,33 +197,34 @@ export default function DevicesScreen() {
     });
   };
 
-  if (loading && devices.length === 0) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color={GLASS_PURPLE} />
-      </View>
-    );
-  }
-
-  if (error && devices.length === 0) {
-    return (
-      <View style={styles.errorWrap}>
-        <ErrorNotice
-          title="Couldn't load devices"
-          message={error}
-          onRetry={() => {
-            setLoading(true);
-            setError(null);
-            setReloadTick((t) => t + 1);
-          }}
-        />
-      </View>
-    );
-  }
+  const stateKey =
+    devices.length === 0
+      ? loading
+        ? "loading"
+        : error
+          ? "error"
+          : "empty"
+      : "ready";
 
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
+      <ContentSwap stateKey={stateKey} fill>
+        {stateKey === "loading" ? (
+          <DevicesSkeleton />
+        ) : stateKey === "error" && error ? (
+          <View style={styles.errorWrap}>
+            <ErrorNotice
+              title="Couldn't load devices"
+              message={error}
+              onRetry={() => {
+                setLoading(true);
+                setError(null);
+                setReloadTick((t) => t + 1);
+              }}
+            />
+          </View>
+        ) : (
       <ScrollView
         contentContainerStyle={[
           styles.scrollContent,
@@ -268,6 +319,8 @@ export default function DevicesScreen() {
           </>
         )}
       </ScrollView>
+        )}
+      </ContentSwap>
     </View>
   );
 }
@@ -300,6 +353,13 @@ const styles = StyleSheet.create({
     color: GLASS_INK_MUTED,
     marginHorizontal: 16,
     marginBottom: 12,
+  },
+  skeletonHelper: {
+    marginHorizontal: 16,
+    marginBottom: 14,
+  },
+  skeletonGapSmall: {
+    marginTop: 5,
   },
   card: {
     marginHorizontal: 16,

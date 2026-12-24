@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -12,7 +11,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 
-import { Collapsible, GlassButton } from "@/shared/components";
+import {
+  Collapsible,
+  ContentSwap,
+  GlassButton,
+  Skeleton,
+  SkeletonGroup,
+} from "@/shared/components";
 import { GLASS_INK_ON_PURPLE, GLASS_PURPLE, GLASS_RADIUS_MD } from "@/shared/theme/glass";
 import { useInviteStore } from "../store/inviteStore";
 import { parseInviteInput } from "../services/invites";
@@ -71,96 +76,146 @@ export default function QrScannerScreen() {
     }
   };
 
-  if (!permission) {
-    return (
-      <View style={[styles.center, styles.darkBg]}>
-        <StatusBar style="light" />
-        <ActivityIndicator size="large" color={GLASS_INK_ON_PURPLE} />
-      </View>
-    );
-  }
-
-  if (!permission.granted) {
-    return (
-      <View style={[styles.center, styles.darkBg, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-        <StatusBar style="light" />
-        <View style={styles.permissionCard}>
-          <Ionicons name="camera-outline" size={40} color={GLASS_PURPLE} />
-          <Text style={styles.permissionTitle}>Camera access needed</Text>
-          <Text style={styles.permissionBody}>
-            SafeCordon uses the camera only to scan an invite QR code for a
-            circle. Nothing is recorded or uploaded.
-          </Text>
-          {permission.canAskAgain ? (
-            <GlassButton
-              variant="primary"
-              icon="camera-outline"
-              height={52}
-              radius={GLASS_RADIUS_MD}
-              onPress={() => void requestPermission()}
-              accessibilityLabel="Allow camera access"
-            >
-              Allow camera
-            </GlassButton>
-          ) : (
-            <Text style={styles.permissionBody}>
-              Camera access is off. You can enable it in system Settings, or
-              enter the invite code manually instead.
-            </Text>
-          )}
-          <GlassButton
-            variant="secondary"
-            icon="key-outline"
-            height={50}
-            radius={GLASS_RADIUS_MD}
-            onPress={handleEnterManually}
-            accessibilityLabel="Enter code manually"
-          >
-            Enter code manually
-          </GlassButton>
-          <GlassButton
-            variant="secondary"
-            height={48}
-            radius={GLASS_RADIUS_MD}
-            onPress={handleClose}
-            accessibilityLabel="Cancel"
-          >
-            Cancel
-          </GlassButton>
-        </View>
-      </View>
-    );
-  }
+  const scannerState = !permission
+    ? "checking"
+    : !permission.granted
+      ? "denied"
+      : "camera";
+  const paddedBg = {
+    paddingTop: insets.top,
+    paddingBottom: insets.bottom,
+  };
 
   return (
-    <View style={styles.container}>
+    <View
+      style={[
+        styles.container,
+        scannerState !== "camera" && styles.darkBg,
+      ]}
+    >
       <StatusBar style="light" />
-      <CameraView
-        style={StyleSheet.absoluteFill}
-        facing="back"
-        barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-        onBarcodeScanned={handleBarcodeScanned}
-      />
-      <TouchableOpacity
-        style={[styles.closeButton, { top: insets.top + 12 }]}
-        onPress={handleClose}
-        accessibilityRole="button"
-        accessibilityLabel="Close scanner"
-      >
-        <Ionicons name="close" size={26} color={GLASS_INK_ON_PURPLE} />
-      </TouchableOpacity>
+      <ContentSwap stateKey={scannerState} fill>
+        {scannerState === "checking" ? (
+          <View style={[styles.center, paddedBg]}>
+            <SkeletonGroup style={styles.permissionCard}>
+              <Skeleton
+                width={40}
+                height={40}
+                radius={20}
+                style={styles.skeletonCenter}
+              />
+              <Skeleton
+                width="68%"
+                height={20}
+                radius={6}
+                style={styles.skeletonCenter}
+              />
+              <Skeleton width="100%" height={14} radius={5} />
+              <Skeleton
+                width="84%"
+                height={14}
+                radius={5}
+                style={styles.skeletonCenter}
+              />
+              <Skeleton
+                width="100%"
+                height={52}
+                radius={GLASS_RADIUS_MD}
+              />
+              <Skeleton
+                width="100%"
+                height={50}
+                radius={GLASS_RADIUS_MD}
+              />
+              <Skeleton
+                width="100%"
+                height={48}
+                radius={GLASS_RADIUS_MD}
+              />
+            </SkeletonGroup>
+          </View>
+        ) : scannerState === "denied" && permission ? (
+          <View style={[styles.center, paddedBg]}>
+            <View style={styles.permissionCard}>
+              <Ionicons name="camera-outline" size={40} color={GLASS_PURPLE} />
+              <Text style={styles.permissionTitle}>Camera access needed</Text>
+              <Text style={styles.permissionBody}>
+                SafeCordon uses the camera only to scan an invite QR code for a
+                circle. Nothing is recorded or uploaded.
+              </Text>
+              {permission.canAskAgain ? (
+                <GlassButton
+                  variant="primary"
+                  icon="camera-outline"
+                  height={52}
+                  radius={GLASS_RADIUS_MD}
+                  onPress={() => void requestPermission()}
+                  accessibilityLabel="Allow camera access"
+                >
+                  Allow camera
+                </GlassButton>
+              ) : (
+                <Text style={styles.permissionBody}>
+                  Camera access is off. You can enable it in system Settings, or
+                  enter the invite code manually instead.
+                </Text>
+              )}
+              <GlassButton
+                variant="secondary"
+                icon="key-outline"
+                height={50}
+                radius={GLASS_RADIUS_MD}
+                onPress={handleEnterManually}
+                accessibilityLabel="Enter code manually"
+              >
+                Enter code manually
+              </GlassButton>
+              <GlassButton
+                variant="secondary"
+                height={48}
+                radius={GLASS_RADIUS_MD}
+                onPress={handleClose}
+                accessibilityLabel="Cancel"
+              >
+                Cancel
+              </GlassButton>
+            </View>
+          </View>
+        ) : (
+          <>
+            <CameraView
+              style={StyleSheet.absoluteFill}
+              facing="back"
+              barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+              onBarcodeScanned={handleBarcodeScanned}
+            />
+            <TouchableOpacity
+              style={[styles.closeButton, { top: insets.top + 12 }]}
+              onPress={handleClose}
+              accessibilityRole="button"
+              accessibilityLabel="Close scanner"
+            >
+              <Ionicons name="close" size={26} color={GLASS_INK_ON_PURPLE} />
+            </TouchableOpacity>
 
-      <View style={[styles.footer, { paddingBottom: insets.bottom + 20 }]}>
-        <View style={styles.frame} />
-        <Text style={styles.hint}>Point at a SafeCordon invite QR code</Text>
-        {/* Reserve room for two error lines so showing the message never
-            pushes the scan frame and hint upward. */}
-        <View style={styles.scanErrorSlot}>
-          <Collapsible open={!!scanError}>
-            {scanError ? <Text style={styles.scanError}>{scanError}</Text> : null}
-          </Collapsible>
-        </View>
-      </View>
+            <View
+              style={[styles.footer, { paddingBottom: insets.bottom + 20 }]}
+            >
+              <View style={styles.frame} />
+              <Text style={styles.hint}>Point at a SafeCordon invite QR code</Text>
+              {/* Reserve room for two error lines so showing the message never
+                  pushes the scan frame and hint upward. */}
+              <View style={styles.scanErrorSlot}>
+                <Collapsible open={!!scanError}>
+                  {scanError ? (
+                    <Text style={styles.scanError}>{scanError}</Text>
+                  ) : null}
+                </Collapsible>
+              </View>
+            </View>
+          </>
+        )}
+      </ContentSwap>
     </View>
   );
 }
@@ -198,6 +253,9 @@ const styles = StyleSheet.create({
     color: "#6B6B73",
     lineHeight: 21,
     textAlign: "center",
+  },
+  skeletonCenter: {
+    alignSelf: "center",
   },
   closeButton: {
     position: "absolute",

@@ -21,7 +21,15 @@ import {
   requestNotifications,
   requestNotificationsOrSettings,
 } from "@/features/permissions/services/permissions";
-import { Collapsible, GlassButton, SolidSurface, showDialog } from "@/shared/components";
+import {
+  Collapsible,
+  ContentSwap,
+  GlassButton,
+  Skeleton,
+  SkeletonGroup,
+  SolidSurface,
+  showDialog,
+} from "@/shared/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import {
   GLASS_GREEN,
@@ -45,6 +53,103 @@ type PermissionSnapshot = {
   status: string;
   canAskAgain: boolean;
 };
+
+function NotificationSettingsSkeleton() {
+  return (
+    <ScrollView
+      scrollEnabled={false}
+      showsVerticalScrollIndicator={false}
+      style={styles.scroll}
+      contentContainerStyle={styles.scrollContent}
+    >
+      <SkeletonGroup>
+        <View style={styles.skeletonHelper}>
+          <Skeleton width="94%" height={12} radius={5} />
+          <Skeleton
+            width="68%"
+            height={12}
+            radius={5}
+            style={styles.skeletonGapSmall}
+          />
+        </View>
+
+        <SolidSurface style={styles.permissionCard} washColor="#FFFFFF" shadowless>
+          <View style={styles.permissionRow}>
+            <Skeleton width={38} height={38} radius={19} />
+            <View style={styles.rowTextWrap}>
+              <Skeleton width={142} height={15} radius={5} />
+              <Skeleton
+                width={216}
+                height={12}
+                radius={5}
+                style={styles.skeletonGapSmall}
+              />
+            </View>
+          </View>
+        </SolidSurface>
+
+        <View style={styles.sectionLabel}>
+          <Skeleton width={54} height={16} radius={5} />
+        </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          {[0, 1, 2].map((row) => (
+            <React.Fragment key={row}>
+              {row > 0 ? <View style={styles.divider} /> : null}
+              <View style={styles.rowInner}>
+                <View style={styles.rowTextWrap}>
+                  <Skeleton
+                    width={row === 0 ? 178 : row === 1 ? 96 : 112}
+                    height={15}
+                    radius={5}
+                  />
+                  <Skeleton
+                    width="100%"
+                    height={12}
+                    radius={5}
+                    style={styles.skeletonGap}
+                  />
+                  {row !== 1 ? (
+                    <Skeleton
+                      width="72%"
+                      height={12}
+                      radius={5}
+                      style={styles.skeletonGapSmall}
+                    />
+                  ) : null}
+                </View>
+                <Skeleton width={48} height={28} radius={14} />
+              </View>
+            </React.Fragment>
+          ))}
+        </SolidSurface>
+
+        <View style={styles.sectionLabel}>
+          <Skeleton width={92} height={16} radius={5} />
+        </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <View style={styles.rowInner}>
+            <View style={styles.rowTextWrap}>
+              <Skeleton width={96} height={15} radius={5} />
+              <Skeleton
+                width="100%"
+                height={12}
+                radius={5}
+                style={styles.skeletonGap}
+              />
+              <Skeleton
+                width="64%"
+                height={12}
+                radius={5}
+                style={styles.skeletonGapSmall}
+              />
+            </View>
+            <Skeleton width={48} height={28} radius={14} />
+          </View>
+        </SolidSurface>
+      </SkeletonGroup>
+    </ScrollView>
+  );
+}
 
 export default function NotificationSettingsScreen() {
   const insets = useSafeAreaInsets();
@@ -190,40 +295,36 @@ export default function NotificationSettingsScreen() {
     }
   }, [permission, permissionBusy]);
 
-  if (loading && !prefs) {
-    return (
-      <View style={styles.center}>
-        <StatusBar style="dark" />
-        <ActivityIndicator size="large" color={GLASS_PURPLE} />
-      </View>
-    );
-  }
-
-  if (loadError && !prefs) {
-    return (
-      <View style={styles.errorWrap}>
-        <StatusBar style="dark" />
-        <ErrorNotice
-          title="Couldn't load notification settings"
-          message={loadError}
-          onRetry={() => {
-            setLoading(true);
-            setLoadError(null);
-            void Promise.all([refreshPermission(), loadPreferences()]);
-          }}
-        />
-      </View>
-    );
-  }
-
-  if (!prefs) return null;
-
   const notificationGranted = permission?.status === "granted";
   const showPermissionPrompt = permission != null && !notificationGranted;
+  const stateKey = prefs
+    ? "ready"
+    : loading
+      ? "loading"
+      : loadError
+        ? "error"
+        : "empty";
 
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
+      <ContentSwap stateKey={stateKey} fill>
+        {stateKey === "loading" ? (
+          <NotificationSettingsSkeleton />
+        ) : stateKey === "error" && loadError ? (
+          <View style={styles.errorWrap}>
+            <ErrorNotice
+              title="Couldn't load notification settings"
+              message={loadError}
+              onRetry={() => {
+                setLoading(true);
+                setLoadError(null);
+                void Promise.all([refreshPermission(), loadPreferences()]);
+              }}
+            />
+          </View>
+        ) : stateKey === "ready" && prefs ? (
+          <>
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[
@@ -305,23 +406,21 @@ export default function NotificationSettingsScreen() {
                 {permissionBusy ? (
                   <ActivityIndicator size="small" color={GLASS_PURPLE} />
                 ) : (
-                  <>
-                    <Ionicons
-                      name={
-                        permission.canAskAgain === false
-                          ? "settings-outline"
-                          : "notifications-outline"
-                      }
-                      size={15}
-                      color={GLASS_PURPLE}
-                    />
-                    <Text style={styles.permissionButtonText}>
-                      {permission.canAskAgain === false
-                        ? "Open Settings"
-                        : "Allow notifications"}
-                    </Text>
-                  </>
+                  <Ionicons
+                    name={
+                      permission.canAskAgain === false
+                        ? "settings-outline"
+                        : "notifications-outline"
+                    }
+                    size={15}
+                    color={GLASS_PURPLE}
+                  />
                 )}
+                <Text style={styles.permissionButtonText}>
+                  {permission.canAskAgain === false
+                    ? "Open Settings"
+                    : "Allow notifications"}
+                </Text>
               </TouchableOpacity>
             )}
             </SolidSurface>
@@ -507,6 +606,9 @@ export default function NotificationSettingsScreen() {
           onSave={handleTimeSave}
         />
       )}
+          </>
+        ) : null}
+      </ContentSwap>
     </View>
   );
 }
@@ -682,6 +784,16 @@ const styles = StyleSheet.create({
   },
   scroll: {
     flex: 1,
+  },
+  skeletonHelper: {
+    marginHorizontal: 16,
+    marginBottom: 12,
+  },
+  skeletonGap: {
+    marginTop: 5,
+  },
+  skeletonGapSmall: {
+    marginTop: 4,
   },
   scrollContent: {
     paddingTop: 14,

@@ -13,7 +13,13 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { GlassButton, SolidSurface, showDialog } from "@/shared/components";
+import {
+  Collapsible,
+  ContentSwap,
+  GlassButton,
+  SolidSurface,
+  showDialog,
+} from "@/shared/components";
 import {
   GLASS_GREEN,
   GLASS_INK,
@@ -149,6 +155,7 @@ export default function DataExportScreen() {
           generated on demand and contain only your own information.
         </Text>
 
+        <ContentSwap stateKey={exportData ? "ready" : "intro"}>
         {!exportData ? (
           <>
             <View style={styles.sectionLabel}>
@@ -172,16 +179,18 @@ export default function DataExportScreen() {
               ))}
             </SolidSurface>
 
-            {error && (
-              <View style={styles.errorCard}>
-                <Ionicons
-                  name="alert-circle-outline"
-                  size={17}
-                  color={GLASS_RED}
-                />
-                <Text style={styles.errorText}>{error}</Text>
-              </View>
-            )}
+            <Collapsible open={!!error}>
+              {error ? (
+                <View style={styles.errorCard}>
+                  <Ionicons
+                    name="alert-circle-outline"
+                    size={17}
+                    color={GLASS_RED}
+                  />
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+              ) : null}
+            </Collapsible>
 
             <View style={styles.actionWrap}>
               <GlassButton
@@ -255,16 +264,18 @@ export default function DataExportScreen() {
               )}
             </SolidSurface>
 
-            {error && (
-              <View style={styles.errorCard}>
-                <Ionicons
-                  name="alert-circle-outline"
-                  size={17}
-                  color={GLASS_RED}
-                />
-                <Text style={styles.errorText}>{error}</Text>
-              </View>
-            )}
+            <Collapsible open={!!error}>
+              {error ? (
+                <View style={styles.errorCard}>
+                  <Ionicons
+                    name="alert-circle-outline"
+                    size={17}
+                    color={GLASS_RED}
+                  />
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+              ) : null}
+            </Collapsible>
 
             <View style={styles.actionWrap}>
               <GlassButton
@@ -296,9 +307,10 @@ export default function DataExportScreen() {
               >
                 {generating ? (
                   <ActivityIndicator size="small" color={GLASS_PURPLE} />
-                ) : (
-                  <Text style={styles.regenerateText}>Generate fresh export</Text>
-                )}
+                ) : null}
+                <Text style={styles.regenerateText}>
+                  {generating ? "Generating…" : "Generate fresh export"}
+                </Text>
               </TouchableOpacity>
             </View>
 
@@ -308,6 +320,7 @@ export default function DataExportScreen() {
             </Text>
           </>
         )}
+        </ContentSwap>
       </ScrollView>
     </View>
   );
@@ -403,6 +416,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   regenerateButton: {
+    flexDirection: "row",
+    gap: 6,
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 10,

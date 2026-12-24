@@ -32,6 +32,9 @@ export interface CirclePlaceDto {
   radiusMeters: number;
   createdBy?: string | null;
   createdAt?: string;
+  assignedToAll: boolean;
+  /** Effective assignees (all circle members when assignedToAll is true). */
+  assignedMemberIds: string[];
 }
 
 export interface CircleDto {
@@ -162,6 +165,7 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
     { data: circle, error: circleError },
     { data: memberships, error: memberError },
     { data: places, error: placeError },
+    { data: assignments, error: assignmentError },
   ] = await Promise.all([
     supabase
       .from("circles")
@@ -175,14 +179,21 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
       .order("joined_at", { ascending: true }),
     supabase
       .from("places")
-      .select("id, circle_id, name, lat, lng, radius_meters, created_by, created_at")
+      .select(
+        "id, circle_id, name, lat, lng, radius_meters, created_by, created_at, assigned_to_all"
+      )
       .eq("circle_id", id)
       .order("created_at", { ascending: true }),
+    supabase
+      .from("place_assignments")
+      .select("place_id, user_id")
+      .eq("circle_id", id),
   ]);
 
   if (circleError) throw toCircleError(circleError);
   if (memberError) throw toCircleError(memberError);
   if (placeError) throw toCircleError(placeError);
+  if (assignmentError) throw toCircleError(assignmentError);
   if (!circle) throw new Error("Circle not found.");
 
   const userIds = (memberships ?? []).map((m: any) => m.user_id as string);
@@ -226,6 +237,17 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
 
   const caller = userId ? members.find((m) => m.userId === userId) : undefined;
 
+  const assignmentsByPlace = new Map<string, string[]>();
+  for (const row of assignments ?? []) {
+    const placeId = String((row as any).place_id ?? "");
+    const memberId = String((row as any).user_id ?? "");
+    if (!placeId || !memberId) continue;
+    const list = assignmentsByPlace.get(placeId) ?? [];
+    list.push(memberId);
+    assignmentsByPlace.set(placeId, list);
+  }
+  const allMemberIds = members.map((m) => m.userId);
+
   return {
     id: circle.id,
     name: circle.name,
@@ -234,16 +256,23 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
     createdBy: circle.created_by,
     createdAt: circle.created_at,
     members,
-    places: (places ?? []).map((p: any) => ({
-      id: p.id,
-      circleId: p.circle_id,
-      name: p.name,
-      lat: Number(p.lat),
-      lng: Number(p.lng),
-      radiusMeters: Number(p.radius_meters),
-      createdBy: p.created_by ?? null,
-      createdAt: p.created_at,
-    })),
+    places: (places ?? []).map((p: any) => {
+      const assignedToAll = p.assigned_to_all !== false;
+      return {
+        id: p.id,
+        circleId: p.circle_id,
+        name: p.name,
+        lat: Number(p.lat),
+        lng: Number(p.lng),
+        radiusMeters: Number(p.radius_meters),
+        createdBy: p.created_by ?? null,
+        createdAt: p.created_at,
+        assignedToAll,
+        assignedMemberIds: assignedToAll
+          ? allMemberIds
+          : Array.from(new Set(assignmentsByPlace.get(String(p.id)) ?? [])),
+      };
+    }),
     callerRole: caller?.role ?? null,
   };
 }

@@ -1,7 +1,6 @@
 import { useRouter } from "expo-router";
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
-  ActivityIndicator,
   Share,
   StyleSheet,
   Text,
@@ -20,6 +19,9 @@ import * as Clipboard from "expo-clipboard";
 
 import {
   Collapsible,
+  ContentSwap,
+  Skeleton,
+  SkeletonGroup,
   SolidSurface,
   GlassTextField,
   GlassButton,
@@ -157,6 +159,93 @@ function MemberRow({
         </View>
       </View>
     </SolidSurface>
+  );
+}
+
+function InviteActiveSkeleton({ qrSize }: { qrSize: number }) {
+  return (
+    <View style={styles.inviteActiveRow}>
+      <Skeleton width={qrSize} height={qrSize} radius={10} />
+      <View style={styles.inviteDetails}>
+        <View style={styles.inviteActionRow}>
+          <Skeleton width="47%" height={40} radius={GLASS_RADIUS_MD} />
+          <Skeleton width="47%" height={40} radius={GLASS_RADIUS_MD} />
+        </View>
+        <Skeleton width="100%" height={32} radius={10} />
+        <Skeleton width={126} height={13} radius={5} />
+        <Skeleton width={88} height={12} radius={5} />
+      </View>
+    </View>
+  );
+}
+
+function CircleSettingsSkeleton({ qrSize }: { qrSize: number }) {
+  return (
+    <ScrollView
+      scrollEnabled={false}
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={styles.scrollContent}
+    >
+      <SkeletonGroup>
+        <View style={styles.sectionLabel}>
+          <Skeleton width={62} height={16} radius={5} />
+        </View>
+        <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+          <View style={styles.cardInner}>
+            <View style={styles.identityRow}>
+              <Skeleton width={52} height={52} radius={16} />
+              <View style={styles.identityTextWrap}>
+                <Skeleton width={132} height={18} radius={5} />
+                <Skeleton
+                  width={98}
+                  height={13}
+                  radius={5}
+                  style={styles.skeletonGapSmall}
+                />
+              </View>
+              <Skeleton width={64} height={30} radius={15} />
+            </View>
+          </View>
+        </SolidSurface>
+
+        <View style={styles.sectionLabel}>
+          <Skeleton width={84} height={16} radius={5} />
+        </View>
+        {[0, 1].map((row) => (
+          <SolidSurface
+            key={row}
+            style={styles.card}
+            washColor="#FFFFFF"
+            shadowless
+          >
+            <View style={styles.cardInner}>
+              <View style={styles.identityRow}>
+                <Skeleton width={46} height={46} radius={23} />
+                <View style={styles.identityTextWrap}>
+                  <Skeleton width={126} height={15} radius={5} />
+                  <Skeleton
+                    width={72}
+                    height={12}
+                    radius={5}
+                    style={styles.skeletonGapSmall}
+                  />
+                </View>
+                <Skeleton width={26} height={26} radius={13} />
+              </View>
+            </View>
+          </SolidSurface>
+        ))}
+
+        <View style={styles.sectionLabel}>
+          <Skeleton width={98} height={16} radius={5} />
+        </View>
+        <SolidSurface style={styles.cardInvite} washColor="#FFFFFF" shadowless>
+          <View style={styles.inviteCardInner}>
+            <InviteActiveSkeleton qrSize={qrSize} />
+          </View>
+        </SolidSurface>
+      </SkeletonGroup>
+    </ScrollView>
   );
 }
 
@@ -394,33 +483,39 @@ export default function CircleSettingsScreen() {
     [circle, router, setActiveCircleId, userId, isAdmin]
   );
 
-  if (loading) {
-    return (
-      <View style={styles.loading}>
-        <ActivityIndicator size="large" color={GLASS_PURPLE} />
-      </View>
-    );
-  }
-  if (error) {
-    return (
-      <View style={styles.errorContainer}>
-        <ErrorNotice
-          title="Couldn't load circle settings"
-          message={error}
-          onRetry={() => {
-            setLoading(true);
-            setError(null);
-            setReloadTick((t) => t + 1);
-          }}
-        />
-      </View>
-    );
-  }
-  if (!circle) return null;
+  const screenState = circle
+    ? "ready"
+    : loading
+      ? "loading"
+      : error
+        ? "error"
+        : "empty";
+  const inviteState =
+    loading
+      ? "loading"
+      : invite && inviteStatus(invite) === "active"
+        ? "active"
+        : "empty";
 
   return (
     <KeyboardSafeView style={styles.container}>
       <StatusBar barStyle="dark-content" />
+      <ContentSwap stateKey={screenState} fill>
+        {screenState === "loading" ? (
+          <CircleSettingsSkeleton qrSize={inviteQrSize} />
+        ) : screenState === "error" && error ? (
+          <View style={styles.errorContainer}>
+            <ErrorNotice
+              title="Couldn't load circle settings"
+              message={error}
+              onRetry={() => {
+                setLoading(true);
+                setError(null);
+                setReloadTick((t) => t + 1);
+              }}
+            />
+          </View>
+        ) : screenState === "ready" && circle ? (
       <ScrollView
         ref={scrollRef}
         contentContainerStyle={[
@@ -598,11 +693,10 @@ export default function CircleSettingsScreen() {
               <Text style={styles.inviteError}>{inviteError}</Text>
             ) : null}
           </Collapsible>
-          {loading ? (
-            <View style={styles.centerBox}>
-              <ActivityIndicator size="large" color={GLASS_PURPLE} />
-            </View>
-          ) : invite && inviteStatus(invite) === "active" ? (
+          <ContentSwap stateKey={inviteState}>
+          {inviteState === "loading" ? (
+            <InviteActiveSkeleton qrSize={inviteQrSize} />
+          ) : inviteState === "active" && invite ? (
             <View style={styles.inviteActiveRow}>
               <QRCode
                 value={buildInviteUrl(invite.token)}
@@ -728,6 +822,7 @@ export default function CircleSettingsScreen() {
               </View>
             </>
           )}
+          </ContentSwap>
         </View>
       </SolidSurface>
       {/* Create or join another circle */}
@@ -846,6 +941,8 @@ export default function CircleSettingsScreen() {
         </View>
       )}
     </ScrollView>
+        ) : null}
+      </ContentSwap>
     </KeyboardSafeView>
   );
 }
@@ -854,6 +951,9 @@ const styles = StyleSheet.create({
   scrollContent: {
     flexGrow: 1,
     paddingTop: 12,
+  },
+  skeletonGapSmall: {
+    marginTop: 4,
   },
   container: {
     flex: 1,

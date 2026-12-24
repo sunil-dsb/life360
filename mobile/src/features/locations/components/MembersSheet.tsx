@@ -1,8 +1,15 @@
-import { StyleSheet, Text, TouchableOpacity, View, ActivityIndicator } from "react-native";
+import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { ScrollView } from "react-native-gesture-handler";
 import React, { useCallback, useState } from "react";
 
-import { GlassDialog, GlassIconButton } from "@/shared/components";
+import {
+  Collapsible,
+  ContentSwap,
+  GlassDialog,
+  GlassIconButton,
+  Skeleton,
+  SkeletonGroup,
+} from "@/shared/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { SheetHeader } from "@/shared/components/SheetHeader";
 import {
@@ -53,6 +60,41 @@ function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number)
   return 2 * 6_371_000 * Math.asin(Math.sqrt(a));
 }
 
+/** Placeholder rows matching a real member row's footprint. */
+function MemberRowSkeleton() {
+  return (
+    <View style={styles.row}>
+      <Skeleton width={44} height={44} radius={22} />
+      <View style={styles.info}>
+        <Skeleton width={128} height={15} radius={5} />
+        <Skeleton
+          width={104}
+          height={13}
+          radius={5}
+          style={styles.skeletonGap}
+        />
+        <Skeleton
+          width={168}
+          height={11}
+          radius={5}
+          style={styles.skeletonGap}
+        />
+      </View>
+    </View>
+  );
+}
+
+function MemberListSkeleton() {
+  return (
+    <SkeletonGroup style={styles.skeletonList}>
+      <MemberRowSkeleton />
+      <MemberRowSkeleton />
+      <MemberRowSkeleton />
+      <MemberRowSkeleton />
+    </SkeletonGroup>
+  );
+}
+
 export function MembersSheet({
   onClose,
   onMemberFocus,
@@ -89,10 +131,22 @@ export function MembersSheet({
 
   const {
     presenceMap,
-    loading: presenceLoading,
+    loaded: presenceLoaded,
     error: presenceError,
     refresh: refreshPresence,
   } = useCirclePresence(circleId ?? null, !!circleId);
+
+  // Presence is an enrichment, not a gate: the member rows come from the
+  // store immediately and fill in their status text when presence arrives.
+  const checkingPresence =
+    Boolean(circleId) && !presenceError && !presenceLoaded;
+  const listState = membersArray.length > 0
+    ? "ready"
+    : checkingPresence
+      ? "loading"
+      : presenceError
+        ? "error"
+        : "empty";
 
   const handleRowPress = (userId: string) => {
     void onMemberFocus?.(userId);
@@ -154,21 +208,40 @@ export function MembersSheet({
         onClose={onClose}
       />
 
-      {presenceError ? (
-        <View style={styles.errorNoticeWrap}>
-          <ErrorNotice
-            title="Couldn't load member locations"
-            message={presenceError.message}
-            onRetry={refreshPresence}
-          />
-        </View>
-      ) : presenceLoading && circleId && Object.keys(presenceMap).length === 0 ? (
-        <View style={styles.empty}>
-          <ActivityIndicator size="small" color={GLASS_PURPLE} />
-          <Text style={styles.emptyText}>Checking locations…</Text>
-        </View>
-      ) : (
-        <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
+      <ContentSwap stateKey={listState} animateHeight={false}>
+        {listState === "loading" ? (
+          <MemberListSkeleton />
+        ) : listState === "error" && presenceError ? (
+          <View style={styles.errorNoticeWrap}>
+            <ErrorNotice
+              title="Couldn't load member locations"
+              message={presenceError.message}
+              onRetry={refreshPresence}
+            />
+          </View>
+        ) : listState === "empty" ? (
+          <View style={styles.empty}>
+            <Text style={styles.emptyText}>No members in circle</Text>
+          </View>
+        ) : (
+          <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
+            <Collapsible open={!!presenceError}>
+              {presenceError ? (
+                <View style={styles.inlineError}>
+                  <Text style={styles.inlineErrorText} numberOfLines={2}>
+                    Couldn’t refresh member locations.
+                  </Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry loading member locations"
+                    hitSlop={8}
+                    onPress={refreshPresence}
+                  >
+                    <Text style={styles.inlineErrorRetry}>Retry</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+            </Collapsible>
           {membersArray.map((m) => {
             const p = presenceMap[m.userId];
             const status = p?.status ?? m.status;
@@ -195,9 +268,9 @@ export function MembersSheet({
               statusSub = lastSeen
                 ? `Location sharing is off · Last seen ${sinceLabel(lastSeen)}`
                 : "Location sharing is off";
-            } else if (!p && presenceLoading) {
+            } else if (!p && checkingPresence) {
               statusText = "Checking location…";
-              statusSub = battery != null ? `${Math.round(battery)}%` : ",";
+              statusSub = battery != null ? `${Math.round(battery)}%` : "\u00A0";
             } else if (trackingCopy) {
               dotColor = trackingCopy.stopped ? "#9CA3AF" : dotColor;
               statusText = trackingCopy.title;
@@ -207,16 +280,16 @@ export function MembersSheet({
             } else if (isStale || status === "offline") {
               dotColor = "#9CA3AF";
               statusText = "Offline or app closed";
-              statusSub = lastSeen ? `Last seen ${sinceLabel(lastSeen)}` : ",";
+              statusSub = lastSeen ? `Last seen ${sinceLabel(lastSeen)}` : "\u00A0";
             } else if (status === "at_place" && place) {
               statusText = `At ${place.name}`;
               statusSub = `Here for ${formatDuration(duration)}`;
             } else if (status === "moving") {
               statusText = "On the move";
-              statusSub = since ? `Since ${sinceLabel(since)}` : ",";
+              statusSub = since ? `Since ${sinceLabel(since)}` : "\u00A0";
             } else {
               statusText = "Idle";
-              statusSub = since ? `Since ${sinceLabel(since)}` : ",";
+              statusSub = since ? `Since ${sinceLabel(since)}` : "\u00A0";
             }
 
             // Battery subtext.
@@ -226,7 +299,7 @@ export function MembersSheet({
               if (isCharging) batteryText += " · charging";
               else if (battery < 20) batteryText += " · low";
             } else {
-              batteryText = ",";
+              batteryText = "\u00A0";
             }
 
             // Distance from you.
@@ -265,7 +338,7 @@ export function MembersSheet({
                 </View>
                 <View style={styles.info}>
                   <View style={styles.nameRow}>
-                    <Text style={styles.name}>{m.displayName}</Text>
+                    <Text style={styles.name} numberOfLines={1}>{m.displayName}</Text>
                     {isSelf && (
                       <Text style={styles.badge}>You</Text>
                     )}
@@ -273,13 +346,13 @@ export function MembersSheet({
                       <Text style={styles.badgeAdmin}>Admin</Text>
                     )}
                   </View>
-                  <Text style={styles.statusText}>{statusText}</Text>
+                  <Text style={styles.statusText} numberOfLines={1}>{statusText}</Text>
                   <View style={styles.metaRow}>
-                    <Text style={styles.meta}>{batteryText}</Text>
+                    <Text style={styles.meta} numberOfLines={1}>{batteryText}</Text>
                     {distanceText && (
-                      <Text style={styles.meta}>· {distanceText}</Text>
+                      <Text style={styles.meta} numberOfLines={1}>· {distanceText}</Text>
                     )}
-                    <Text style={styles.meta}>{statusSub}</Text>
+                    <Text style={styles.meta} numberOfLines={1}>{statusSub}</Text>
                   </View>
                 </View>
                 <View style={styles.actions}>
@@ -305,13 +378,9 @@ export function MembersSheet({
               </TouchableOpacity>
             );
           })}
-          {membersArray.length === 0 && (
-            <View style={styles.empty}>
-              <Text style={styles.emptyText}>No members in circle</Text>
-            </View>
-          )}
-        </ScrollView>
-      )}
+          </ScrollView>
+        )}
+      </ContentSwap>
       {/* Remove / Leave confirmation dialog */}
       <GlassDialog
         visible={!!confirmTarget}
@@ -347,6 +416,7 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: "row",
     alignItems: "center",
+    alignSelf: "stretch",
     paddingHorizontal: 16,
     paddingVertical: 12,
     backgroundColor: "rgba(255,255,255,0.5)",
@@ -398,6 +468,7 @@ const styles = StyleSheet.create({
   },
   info: {
     flex: 1,
+    minWidth: 0,
     marginLeft: 12,
   },
   nameRow: {
@@ -406,6 +477,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   name: {
+    flexShrink: 1,
     fontSize: 15,
     fontWeight: "600",
     color: GLASS_INK,
@@ -441,6 +513,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   meta: {
+    flexShrink: 1,
     fontSize: 12,
     color: GLASS_INK_MUTED,
   },
@@ -470,6 +543,37 @@ const styles = StyleSheet.create({
     marginHorizontal: 16,
     marginVertical: 12,
     height: 220,
+  },
+  skeletonList: {
+    paddingVertical: 16,
+    alignItems: "stretch",
+    gap: 8,
+  },
+  skeletonGap: {
+    marginTop: 6,
+  },
+  inlineError: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    alignSelf: "stretch",
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: "rgba(239, 68, 68, 0.08)",
+  },
+  inlineErrorText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: GLASS_INK_MUTED,
+  },
+  inlineErrorRetry: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: GLASS_RED,
   },
 });
 

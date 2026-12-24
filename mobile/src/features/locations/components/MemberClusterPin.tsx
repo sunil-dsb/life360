@@ -1,8 +1,13 @@
 import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { Marker } from "@maplibre/maplibre-react-native";
+import Animated, {
+  useAnimatedStyle,
+  type SharedValue,
+} from "react-native-reanimated";
 
 import { GLASS_INK_ON_PURPLE, GLASS_PURPLE } from "@/shared/theme/glass";
+import { MAP_LAYER_SETTLE_OFFSET } from "@/features/locations/utils/mapLayerMotion";
 import { MAX_CLUSTER_AVATARS } from "@/features/locations/utils/pinGrouping";
 import {
   formatPinName,
@@ -32,6 +37,10 @@ type MemberClusterPinProps = {
   count?: number;
   /** Subtle fade applied while inspecting an unrelated notification event. */
   dimmed?: boolean;
+  /** 0..1 layer visibility; lets filtered people pins fade instead of unmounting. */
+  visibility?: SharedValue<number>;
+  /** False while the layer is hidden or exiting so pins cannot capture touches. */
+  interactive?: boolean;
   onPress?: () => void;
 };
 
@@ -75,6 +84,8 @@ export function MemberClusterPin({
   members,
   count,
   dimmed = false,
+  visibility,
+  interactive = true,
   onPress,
 }: MemberClusterPinProps) {
   const totalCount = Math.max(members.length, count ?? 0);
@@ -83,6 +94,16 @@ export function MemberClusterPin({
   const badgeLabel = extraCount > 0 ? `+${extraCount}` : `${totalCount}`;
   const label = formatGroupLabel(members, totalCount);
 
+  const visibilityStyle = useAnimatedStyle(() => {
+    const progress = visibility ? visibility.value : 1;
+    return {
+      opacity: progress * (dimmed ? 0.42 : 1),
+      transform: [
+        { translateY: (1 - progress) * MAP_LAYER_SETTLE_OFFSET },
+      ],
+    };
+  });
+
   return (
     <Marker
       id={id}
@@ -90,16 +111,26 @@ export function MemberClusterPin({
       anchor="bottom"
       offset={[0, PIN_LABEL_OFFSET]}
       style={{ zIndex: dimmed ? 1 : 5 }}
-      onPress={(event) => {
-        event.stopPropagation?.();
-        onPress?.();
-      }}
+      pointerEvents={interactive ? "auto" : "none"}
+      onPress={
+        interactive
+          ? (event) => {
+              event.stopPropagation?.();
+              onPress?.();
+            }
+          : undefined
+      }
     >
-      <View
-        style={[styles.marker, dimmed && { opacity: 0.42 }]}
-        accessible
-        accessibilityRole="button"
-        accessibilityLabel={`${label}, ${totalCount} members here`}
+      <Animated.View
+        style={[styles.marker, visibilityStyle]}
+        pointerEvents={interactive ? "auto" : "none"}
+        accessible={interactive}
+        accessibilityRole={interactive ? "button" : undefined}
+        accessibilityLabel={
+          interactive ? `${label}, ${totalCount} members here` : undefined
+        }
+        accessibilityElementsHidden={!interactive}
+        importantForAccessibility={interactive ? "auto" : "no-hide-descendants"}
       >
         <View style={styles.pinBody}>
           <View style={styles.capsuleWrap}>
@@ -144,7 +175,7 @@ export function MemberClusterPin({
             {label}
           </Text>
         </View>
-      </View>
+      </Animated.View>
     </Marker>
   );
 }

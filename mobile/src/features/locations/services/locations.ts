@@ -16,6 +16,7 @@ type DbPlace = {
   lat: number;
   lng: number;
   radius_meters: number;
+  assigned_to_all?: boolean | null;
 };
 
 function optionalFiniteNumber(value: unknown): number | null {
@@ -460,6 +461,7 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
     { data: liveRows },
     { data: historyRows },
     { data: placeRows },
+    { data: placeAssignmentRows },
     { data: profileRows },
   ] = await Promise.all([
     supabase.from("live_locations").select("*").in("user_id", userIds),
@@ -471,6 +473,12 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
       .order("recorded_at", { ascending: true }),
     placeCircleIds.length
       ? supabase.from("places").select("*").in("circle_id", placeCircleIds)
+      : Promise.resolve({ data: [] as any[] }),
+    placeCircleIds.length
+      ? supabase
+          .from("place_assignments")
+          .select("place_id, user_id")
+          .in("circle_id", placeCircleIds)
       : Promise.resolve({ data: [] as any[] }),
     supabase.from("profiles").select("id, sharing_enabled").in("id", userIds),
   ]);
@@ -484,16 +492,32 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
     historyByUserId.set(point.userId, arr);
   }
   const places = (placeRows ?? []) as DbPlace[];
+  const assignedMembersByPlace = new Map<string, Set<string>>();
+  for (const row of placeAssignmentRows ?? []) {
+    const placeId = String((row as any)?.place_id ?? "");
+    const memberId = String((row as any)?.user_id ?? "");
+    if (!placeId || !memberId) continue;
+    const set = assignedMembersByPlace.get(placeId) ?? new Set<string>();
+    set.add(memberId);
+    assignedMembersByPlace.set(placeId, set);
+  }
   const sharingPausedByUserId = new Map(
     (profileRows ?? []).map((p: any) => [p.id as string, p.sharing_enabled === false])
   );
 
   return userIds.map((userId) => {
+    // Presence at a place is part of the place's assigned-member scope: an
+    // unassigned member passing through it should not show as "at School".
+    const memberPlaces = places.filter(
+      (p) =>
+        p.assigned_to_all !== false ||
+        assignedMembersByPlace.get(p.id)?.has(userId) === true
+    );
     const presence = computePresence({
       userId,
       live: liveByUserId.get(userId) ?? null,
       history: historyByUserId.get(userId) ?? [],
-      places,
+      places: memberPlaces,
       sharingPaused: sharingPausedByUserId.get(userId) ?? false,
     });
     const tracking = trackingByUser.get(userId);

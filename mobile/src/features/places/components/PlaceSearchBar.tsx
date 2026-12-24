@@ -16,10 +16,39 @@ import {
   GLASS_PURPLE,
   GLASS_RED,
 } from "@/shared/theme/glass";
-import { Presence } from "@/shared/components/Presence";
+import { ContentSwap, Presence, Skeleton, SkeletonGroup } from "@/shared/components";
 import type { PlaceSearchResult } from "../services/placeSearch";
 
 const MIN_QUERY_LENGTH = 2;
+
+function SearchResultsSkeleton() {
+  return (
+    <SkeletonGroup>
+      {[0, 1, 2].map((row) => (
+        <View
+          key={row}
+          style={[styles.resultRow, row < 2 && styles.resultRowDivider]}
+        >
+          <Skeleton
+            width={34}
+            height={34}
+            radius={17}
+            style={styles.resultSkeletonIcon}
+          />
+          <View style={styles.resultSkeletonText}>
+            <Skeleton width={158} height={14} radius={5} />
+            <Skeleton
+              width={110}
+              height={12}
+              radius={5}
+              style={styles.skeletonGap}
+            />
+          </View>
+        </View>
+      ))}
+    </SkeletonGroup>
+  );
+}
 
 type PlaceSearchBarProps = {
   value: string;
@@ -63,6 +92,17 @@ export function PlaceSearchBar({
   const showEmpty =
     showPanel && !loading && !error && hasSearched && results.length === 0;
   const showResults = showPanel && !loading && !error && results.length > 0;
+  const panelState = showHint
+    ? "hint"
+    : showLoading
+      ? "loading"
+      : showError
+        ? "error"
+        : showEmpty
+          ? "empty"
+          : showResults
+            ? "results"
+            : "idle";
 
   useEffect(() => {
     if (!active) inputRef.current?.blur();
@@ -95,9 +135,14 @@ export function PlaceSearchBar({
           selectionColor={GLASS_PURPLE}
         />
         <View style={styles.loadingSlot}>
-          {showPanel && loading ? (
+          <Presence
+            visible={showPanel && loading}
+            from="none"
+            duration={140}
+            exitDuration={100}
+          >
             <ActivityIndicator size="small" color={GLASS_PURPLE} />
-          ) : null}
+          </Presence>
         </View>
         <View style={styles.clearSlot}>
           {value.length > 0 ? (
@@ -128,7 +173,8 @@ export function PlaceSearchBar({
         style={[styles.panel, { maxHeight: maxListHeight }]}
         pointerEvents={showPanel ? "auto" : "none"}
       >
-        {showHint ? (
+        <ContentSwap stateKey={panelState}>
+        {panelState === "hint" ? (
             <View style={styles.stateRow}>
               <Ionicons
                 name="search-outline"
@@ -140,14 +186,9 @@ export function PlaceSearchBar({
                 Type at least 2 letters to search places and addresses.
               </Text>
             </View>
-          ) : showLoading ? (
-            <View style={styles.stateRow}>
-              <ActivityIndicator size="small" color={GLASS_PURPLE} />
-              <Text style={[styles.stateText, styles.stateTextWithSpinner]}>
-                Searching places…
-              </Text>
-            </View>
-          ) : showError ? (
+          ) : panelState === "loading" ? (
+            <SearchResultsSkeleton />
+          ) : panelState === "error" ? (
             <View style={styles.stateRow}>
               <Ionicons
                 name="alert-circle-outline"
@@ -157,7 +198,7 @@ export function PlaceSearchBar({
               />
               <Text style={[styles.stateText, styles.errorText]}>{error}</Text>
             </View>
-          ) : showEmpty ? (
+          ) : panelState === "empty" ? (
             <View style={styles.stateRow}>
               <Ionicons
                 name="location-outline"
@@ -169,7 +210,7 @@ export function PlaceSearchBar({
                 No places found. Try a different name or address.
               </Text>
             </View>
-          ) : showResults ? (
+          ) : panelState === "results" ? (
             <ScrollView
               key={results.map((result) => result.id).join("|")}
               keyboardShouldPersistTaps="handled"
@@ -218,6 +259,7 @@ export function PlaceSearchBar({
               ))}
             </ScrollView>
           ) : null}
+        </ContentSwap>
       </Presence>
     </View>
   );
@@ -324,6 +366,17 @@ const styles = StyleSheet.create({
   resultText: {
     flex: 1,
     marginRight: 6,
+  },
+  resultSkeletonText: {
+    flex: 1,
+    marginLeft: 10,
+    marginRight: 6,
+  },
+  resultSkeletonIcon: {
+    marginRight: 10,
+  },
+  skeletonGap: {
+    marginTop: 5,
   },
   resultName: {
     fontSize: 14.5,

@@ -4,6 +4,7 @@ export { PlaceActivitySheet } from "./PlaceActivitySheet";
 export { SosSheet } from "./SosSheet";
 export { SosAlertDialog } from "./SosAlertDialog";
 export { MemberPin } from "./MemberPin";
+export { MyLocationMarker } from "./MyLocationMarker";
 export { PinThreadsLayer } from "./PinThreadsLayer";
 export { PinFanOverlay } from "./PinFanOverlay";
 export { DevPinSimulator } from "./DevPinSimulator";

@@ -12,6 +12,7 @@ import type { MemberPresence } from "@/features/locations/types";
 export function useCirclePresence(circleId: string | null, enabled: boolean) {
   const [presenceMap, setPresenceMap] = useState<Record<string, MemberPresence>>({});
   const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -32,6 +33,7 @@ export function useCirclePresence(circleId: string | null, enabled: boolean) {
       }
       if (mountedRef.current) {
         setPresenceMap(Object.fromEntries(data.map((p) => [p.userId, p])));
+        setLoaded(true);
       }
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
@@ -39,7 +41,9 @@ export function useCirclePresence(circleId: string | null, enabled: boolean) {
       if (mountedRef.current) setError(err);
     } finally {
       inFlightRef.current = false;
-      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, [circleId]);
 
@@ -84,5 +88,5 @@ export function useCirclePresence(circleId: string | null, enabled: boolean) {
     };
   }, [circleId, enabled, load]);
 
-  return { presenceMap, loading, error, refresh: load };
+  return { presenceMap, loading, loaded, error, refresh: load };
 }

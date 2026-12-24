@@ -35,7 +35,7 @@ import { getEmergencyContacts } from "@/features/settings/services/emergencyCont
 import type { EmergencyContactDto } from "@/features/settings/types";
 import { getCircleId } from "@/lib/db";
 import { getCurrentUserId } from "@/lib/supabase";
-import { AnimatedHeightView, GlassButton } from "@/shared/components";
+import { ContentSwap, GlassButton } from "@/shared/components";
 import { GLASS_GREEN, GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
 
 export type SosRecipient = {
@@ -754,10 +754,14 @@ export function SosSheet({
     recipientCount > 0
       ? `${recipientCount} ${recipientCount === 1 ? "person" : "people"}`
       : "your circle";
+  const bodyKey = showActiveCard
+    ? stage === "success"
+      ? "success"
+      : "active"
+    : stage;
 
   return (
-    <AnimatedHeightView style={{ backgroundColor: "#FFFFFF" }}>
-      <View style={styles.sheet}>
+    <View style={styles.sheet}>
       {/* SafeCordon drag handle */}
       <View style={styles.handleArea}>
         <View style={styles.handle} />
@@ -789,6 +793,7 @@ export function SosSheet({
         )}
       </View>
 
+      <ContentSwap stateKey={bodyKey} animateHeight={false}>
       {/* Trigger: tap starts the 5s countdown; press-and-hold sends immediately */}
       {stage === "confirm" && !showActiveCard && (
         <View style={styles.body}>
@@ -1047,8 +1052,8 @@ export function SosSheet({
           </View>
         </View>
       )}
-      </View>
-    </AnimatedHeightView>
+      </ContentSwap>
+    </View>
   );
 }
 

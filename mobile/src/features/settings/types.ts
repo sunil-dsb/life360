@@ -61,6 +61,8 @@ export interface DataExportPlace {
   radiusMeters: number;
   createdBy: string | null;
   createdAt: string | null;
+  assignedToAll: boolean;
+  assignedMemberIds: string[];
 }
 
 export interface DataExportEmergencyContact {

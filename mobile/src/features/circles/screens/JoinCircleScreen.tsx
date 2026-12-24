@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,9 +12,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
 
 import {
+  ContentSwap,
   GlassButton,
   GlassTextField,
   KeyboardSafeView,
+  Skeleton,
+  SkeletonGroup,
   SolidSurface,
   useKeyboardFocusScroll,
 } from "@/shared/components";
@@ -45,6 +47,21 @@ type JoinCircleScreenProps = {
   /** Pre-filled manual code (e.g. from scanning a code-only QR). */
   initialCode?: string;
 };
+
+function JoinPreviewSkeleton() {
+  return (
+    <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
+      <SkeletonGroup style={styles.skeletonCardBody}>
+        <Skeleton width={32} height={32} radius={8} />
+        <Skeleton width={190} height={20} radius={6} />
+        <Skeleton width="100%" height={15} radius={5} />
+        <Skeleton width="82%" height={15} radius={5} />
+        <Skeleton width="100%" height={52} radius={GLASS_RADIUS_MD} />
+        <Skeleton width="100%" height={48} radius={GLASS_RADIUS_MD} />
+      </SkeletonGroup>
+    </SolidSurface>
+  );
+}
 
 export default function JoinCircleScreen({ token, initialCode }: JoinCircleScreenProps) {
   const router = useRouter();
@@ -186,6 +203,18 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
   if (token) {
     const needsSignIn = status === "ready" && !userId;
     const needsName = status === "ready" && !!userId && !displayName;
+    const tokenState =
+      status !== "ready" || previewLoading
+        ? "loading"
+        : needsSignIn
+          ? "signin"
+          : needsName
+            ? "name"
+            : previewError
+              ? "error"
+              : !preview?.isValid
+                ? "invalid"
+                : "join";
 
     return (
       <View style={styles.container}>
@@ -198,10 +227,9 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
         >
           <Text style={styles.headline}>Join a circle</Text>
 
-          {status !== "ready" || previewLoading ? (
-            <View style={styles.centerBox}>
-              <ActivityIndicator size="large" color={GLASS_PURPLE} />
-            </View>
+          <ContentSwap stateKey={tokenState}>
+          {tokenState === "loading" ? (
+            <JoinPreviewSkeleton />
           ) : needsSignIn ? (
             <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
               <Ionicons name="person-outline" size={32} color={GLASS_PURPLE} />
@@ -319,6 +347,7 @@ export default function JoinCircleScreen({ token, initialCode }: JoinCircleScree
               </GlassButton>
             </SolidSurface>
           )}
+          </ContentSwap>
         </ScrollView>
       </View>
     );
@@ -442,5 +471,8 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: GLASS_RED,
     lineHeight: 19,
+  },
+  skeletonCardBody: {
+    gap: 16,
   },
 });

@@ -4,14 +4,20 @@ import { AppState } from "react-native";
 import {
   clearOfflineQueueForUser,
   getLocationConfigVersion,
+  getPendingCircleSharing,
   getSharingPaused,
   getSharingSyncPending,
   setLocationConfigVersion,
+  setPendingCircleSharing,
   setSharingPaused,
   setSharingSyncPending,
 } from "@/lib/db";
 import { getCurrentUserId, supabase } from "@/lib/supabase";
 import { getMyCircles } from "@/features/circles/services/circles";
+import {
+  mergePendingCircleSharing,
+  type CircleSharingOption,
+} from "./circleSharingPolicy";
 import {
   BACKGROUND_LOCATION_TASK,
   samplingProfile,
@@ -23,7 +29,10 @@ import {
   setAppliedSamplingMode,
 } from "../tasks/sampling";
 import { reportDeviceHealth } from "../tasks/health";
-import { resetLocalGeofenceForPause } from "./localGeofence";
+import {
+  clearLocalGeofenceForCircle,
+  resetLocalGeofenceForPause,
+} from "./localGeofence";
 
 export { BACKGROUND_LOCATION_TASK };
 
@@ -150,8 +159,26 @@ async function sendSharingStateBroadcast(
   }
 }
 
+async function isMissingRpcError(error: { code?: string; message?: string } | null): Promise<boolean> {
+  if (!error) return false;
+  const message = error.message ?? "";
+  return (
+    error.code === "PGRST202" ||
+    /could not find the function|schema cache/i.test(message)
+  );
+}
+
 async function broadcastSharingState(sharingPaused: boolean): Promise<void> {
   try {
+    // Prefer server-side broadcast on the private circle:<id>:sos channel
+    // (migration 0030), which also respects per-circle sharing flags and resets
+    // stale place_states when pausing.
+    const { error } = await supabase.rpc("broadcast_my_sharing_state", {
+      p_paused: sharingPaused,
+    });
+    if (!error) return;
+    if (!(await isMissingRpcError(error))) return;
+
     const userId = await getCurrentUserId();
     if (!userId) return;
     const circles = await getMyCircles().catch(() => []);
@@ -241,9 +268,149 @@ export function syncSharingPausedToServer(): Promise<boolean> {
 
 /** Retries a previously failed server sync (call on launch/focus/reconnect). */
 export async function syncPendingSharingState(): Promise<boolean> {
-  const pending = await getSharingSyncPending().catch(() => false);
-  if (!pending) return true;
-  return syncSharingPausedToServer();
+  const pendingMaster = await getSharingSyncPending().catch(() => false);
+  const masterOk = pendingMaster ? await syncSharingPausedToServer() : true;
+  const circlesOk = await syncPendingCircleSharing();
+  return masterOk && circlesOk;
+}
+
+let circleSyncQueue: Promise<boolean> = Promise.resolve(true);
+
+/** Loads per-circle sharing flags merged with any offline pending toggles. */
+export async function getMyCircleSharing(): Promise<CircleSharingOption[]> {
+  const pending = await getPendingCircleSharing().catch(
+    () => ({} as Record<string, boolean>)
+  );
+  const { data, error } = await supabase.rpc("get_my_circle_sharing");
+  if (!error) {
+    const mapped: CircleSharingOption[] = ((data ?? []) as any[]).map((row) => ({
+      circleId: String(row.circle_id),
+      name: String(row.name ?? "Circle"),
+      icon: String(row.icon ?? "family"),
+      memberCount: Number(row.member_count ?? 0),
+      locationSharingEnabled: row.location_sharing_enabled !== false,
+    }));
+    return mergePendingCircleSharing(mapped, pending);
+  }
+
+  if (await isMissingRpcError(error)) {
+    const circles = await getMyCircles();
+    return circles.map((c) => ({
+      circleId: c.id,
+      name: c.name,
+      icon: c.icon,
+      memberCount: c.memberCount,
+      locationSharingEnabled: true,
+    }));
+  }
+
+  throw new Error(error.message || "Could not load circle sharing settings.");
+}
+
+async function flushPendingCircleSharingOnce(): Promise<boolean> {
+  const overrides = await getPendingCircleSharing().catch(
+    () => ({} as Record<string, boolean>)
+  );
+  const entries = Object.entries(overrides);
+  if (entries.length === 0) return true;
+
+  const remaining: Record<string, boolean> = { ...overrides };
+  let allOk = true;
+
+  for (const [circleId, enabled] of entries) {
+    const { error } = await supabase.rpc("set_my_circle_sharing", {
+      p_circle_id: circleId,
+      p_enabled: enabled,
+    });
+    if (!error) {
+      delete remaining[circleId];
+      continue;
+    }
+    if (error.code === "42501" || (await isMissingRpcError(error))) {
+      // Drop unrecoverable overrides (e.g. removed from circle) so queue never loops.
+      delete remaining[circleId];
+      continue;
+    }
+    allOk = false;
+  }
+
+  await setPendingCircleSharing(remaining).catch(() => undefined);
+  return allOk;
+}
+
+export function syncPendingCircleSharing(): Promise<boolean> {
+  const run = circleSyncQueue
+    .catch(() => false)
+    .then(flushPendingCircleSharingOnce);
+  circleSyncQueue = run;
+  return run;
+}
+
+/**
+ * Updates whether this user shares location with a specific circle.
+ * Drops local cached geofence state/events for that circle immediately when
+ * disabled and persists an offline retry entry if the network is unavailable.
+ */
+export async function setMyCircleSharing(
+  circleId: string,
+  enabled: boolean
+): Promise<{ synced: boolean; masterSharingEnabled: boolean }> {
+  if (!enabled) {
+    await clearLocalGeofenceForCircle(circleId).catch(() => undefined);
+  }
+
+  const currentPending = await getPendingCircleSharing().catch(
+    () => ({} as Record<string, boolean>)
+  );
+  await setPendingCircleSharing({ ...currentPending, [circleId]: enabled }).catch(
+    () => undefined
+  );
+
+  const { data, error } = await supabase.rpc("set_my_circle_sharing", {
+    p_circle_id: circleId,
+    p_enabled: enabled,
+  });
+
+  if (!error) {
+    const latestPending = await getPendingCircleSharing().catch(
+      () => ({} as Record<string, boolean>)
+    );
+    if (latestPending[circleId] === enabled) {
+      delete latestPending[circleId];
+      await setPendingCircleSharing(latestPending).catch(() => undefined);
+    }
+    const masterEnabled =
+      typeof (data as any)?.masterSharingEnabled === "boolean"
+        ? (data as any).masterSharingEnabled
+        : !(await getSharingPaused().catch(() => false));
+    return { synced: true, masterSharingEnabled: masterEnabled };
+  }
+
+  if (await isMissingRpcError(error)) {
+    const latestPending = await getPendingCircleSharing().catch(
+      () => ({} as Record<string, boolean>)
+    );
+    delete latestPending[circleId];
+    await setPendingCircleSharing(latestPending).catch(() => undefined);
+    throw new Error(
+      "Per-circle sharing requires database migration 0030_per_circle_location_sharing.sql."
+    );
+  }
+
+  if (error.code === "42501" || error.code === "22023") {
+    const latestPending = await getPendingCircleSharing().catch(
+      () => ({} as Record<string, boolean>)
+    );
+    delete latestPending[circleId];
+    await setPendingCircleSharing(latestPending).catch(() => undefined);
+    throw new Error(error.message || "Could not update sharing for this circle.");
+  }
+
+  // Transient/network error: keep local override queued for automatic retry.
+  return {
+    synced: false,
+    masterSharingEnabled: !(await getSharingPaused().catch(() => false)),
+  };
 }
 
 /**

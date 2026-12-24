@@ -5,6 +5,7 @@ import {
   appendLocationBuffer,
   clearAllLocalGeofenceData,
   clearCircleGeofenceData,
+  clearGeofenceDataForCircle,
   enqueuePlaceEvent,
   getCachedPlaces,
   getPlaceState,
@@ -35,6 +36,10 @@ export function syncPlaceCache(
 
 export function clearLocalGeofenceForCircleSwitch(): Promise<void> {
   return runExclusive(() => clearCircleGeofenceData());
+}
+
+export function clearLocalGeofenceForCircle(circleId: string): Promise<void> {
+  return runExclusive(() => clearGeofenceDataForCircle(circleId));
 }
 
 export function resetLocalGeofenceForPause(): Promise<void> {

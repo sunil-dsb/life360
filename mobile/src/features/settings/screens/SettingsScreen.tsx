@@ -20,9 +20,20 @@ import { useNotificationInboxStore } from "@/features/notifications/store/notifi
 import { useConnectionStore } from "@/shared/store/connectionStore";
 import {
   applySharingPaused,
+  getMyCircleSharing,
+  setMyCircleSharing,
   syncPendingSharingState,
 } from "@/features/locations/services/sharing";
-import { getSharingPaused, getSharingSyncPending } from "@/lib/db";
+import {
+  formatCircleSharingSummary,
+  shouldPromptPauseAll,
+  type CircleSharingOption,
+} from "@/features/locations/services/circleSharingPolicy";
+import {
+  getPendingCircleSharing,
+  getSharingPaused,
+  getSharingSyncPending,
+} from "@/lib/db";
 import {
   Collapsible,
   ContentSwap,
@@ -42,6 +53,7 @@ import {
   GLASS_RED,
   SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
+import { CircleSharingSheet } from "../components/CircleSharingSheet";
 import { ProfileAvatar } from "../components/ProfileAvatar";
 import { getMyDevices } from "../services/devices";
 import { getEmergencyContacts } from "../services/emergencyContacts";
@@ -162,24 +174,33 @@ export default function SettingsScreen() {
   const [sharingPaused, setSharingPaused] = useState(false);
   const [sharingSyncPending, setSharingSyncPending] = useState(false);
   const [sharingBusy, setSharingBusy] = useState(false);
+  const [circleSharing, setCircleSharing] = useState<CircleSharingOption[]>([]);
+  const [pendingCircleIds, setPendingCircleIds] = useState<Set<string>>(new Set());
+  const [circleSheetOpen, setCircleSheetOpen] = useState(false);
+  const [circleBusyId, setCircleBusyId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadSettings = useCallback(async (isCancelled?: () => boolean) => {
     try {
       await syncPendingSharingState().catch(() => false);
-      const [prof, paused, devices, contacts, syncPending] = await Promise.all([
-        getMyProfile(),
-        getSharingPaused().catch(() => false),
-        getMyDevices().catch(() => []),
-        getEmergencyContacts().catch(() => []),
-        getSharingSyncPending().catch(() => false),
-        refreshUnreadNotifications().catch(() => 0),
-      ]);
+      const [prof, paused, devices, contacts, syncPending, circles, pendingCircles] =
+        await Promise.all([
+          getMyProfile(),
+          getSharingPaused().catch(() => false),
+          getMyDevices().catch(() => []),
+          getEmergencyContacts().catch(() => []),
+          getSharingSyncPending().catch(() => false),
+          getMyCircleSharing().catch(() => [] as CircleSharingOption[]),
+          getPendingCircleSharing().catch(() => ({} as Record<string, boolean>)),
+          refreshUnreadNotifications().catch(() => 0),
+        ]);
       if (isCancelled?.()) return;
       setProfile(prof);
       setSharingPaused(paused);
       setSharingSyncPending(syncPending);
+      setCircleSharing(circles);
+      setPendingCircleIds(new Set(Object.keys(pendingCircles)));
       setDeviceCount(devices.length);
       setEmergencyContactCount(contacts.length);
       setError(null);
@@ -228,12 +249,89 @@ export default function SettingsScreen() {
     if (sharingBusy) return;
     setSharingBusy(true);
     try {
-      const synced = await syncPendingSharingState();
-      setSharingSyncPending(!synced);
+      await syncPendingSharingState();
+      const [masterPending, circlePending] = await Promise.all([
+        getSharingSyncPending().catch(() => false),
+        getPendingCircleSharing().catch(() => ({} as Record<string, boolean>)),
+      ]);
+      setSharingSyncPending(masterPending);
+      setPendingCircleIds(new Set(Object.keys(circlePending)));
     } catch {
       setSharingSyncPending(true);
     } finally {
       setSharingBusy(false);
+    }
+  };
+
+  const applyCircleToggle = async (
+    circle: CircleSharingOption,
+    enabled: boolean
+  ): Promise<boolean> => {
+    setCircleBusyId(circle.circleId);
+    setCircleSharing((prev) =>
+      prev.map((c) =>
+        c.circleId === circle.circleId
+          ? { ...c, locationSharingEnabled: enabled }
+          : c
+      )
+    );
+    try {
+      const result = await setMyCircleSharing(circle.circleId, enabled);
+      setPendingCircleIds((prev) => {
+        const next = new Set(prev);
+        if (result.synced) next.delete(circle.circleId);
+        else next.add(circle.circleId);
+        return next;
+      });
+      return true;
+    } catch (e) {
+      setCircleSharing((prev) =>
+        prev.map((c) =>
+          c.circleId === circle.circleId
+            ? { ...c, locationSharingEnabled: !enabled }
+            : c
+        )
+      );
+      showDialog({
+        icon: "alert-circle-outline",
+        title: "Circle sharing update failed",
+        message:
+          e instanceof Error
+            ? e.message
+            : "Could not update sharing for this circle.",
+        confirmLabel: "OK",
+      });
+      return false;
+    } finally {
+      setCircleBusyId(null);
+    }
+  };
+
+  const handleToggleCircleSharing = (circle: CircleSharingOption, nextEnabled: boolean) => {
+    if (shouldPromptPauseAll(circleSharing, circle.circleId, nextEnabled)) {
+      showDialog({
+        icon: "pause-circle-outline",
+        title: "Pause sharing for all circles?",
+        message:
+          "Turning off your last circle stops GPS sharing for everyone and saves battery. Turn Share my location back on anytime.",
+        confirmLabel: "Pause all",
+        cancelLabel: "Cancel",
+        onConfirm: async () => {
+          hideDialog();
+          setCircleSheetOpen(false);
+          await handleToggleSharing(false);
+        },
+      });
+      return;
+    }
+    void applyCircleToggle(circle, nextEnabled);
+  };
+
+  const handleSelectAllCircles = async () => {
+    const disabled = circleSharing.filter((c) => !c.locationSharingEnabled);
+    for (const circle of disabled) {
+      const ok = await applyCircleToggle(circle, true);
+      if (!ok) break;
     }
   };
 
@@ -338,8 +436,8 @@ export default function SettingsScreen() {
                 When off, this device stops sending your location. Your circle will
                 see that you paused sharing.
               </Text>
-              <Collapsible open={sharingSyncPending}>
-                {sharingSyncPending ? (
+              <Collapsible open={sharingSyncPending || pendingCircleIds.size > 0}>
+                {sharingSyncPending || pendingCircleIds.size > 0 ? (
                   connStatus === "offline" ? (
                     <Text style={styles.syncHint}>
                       Saved on this device. Will update your circle when you&apos;re back online.
@@ -369,6 +467,25 @@ export default function SettingsScreen() {
               accessibilityLabel="Share my location"
             />
           </View>
+          <View style={styles.divider} />
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => setCircleSheetOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Choose which circles can see your location"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="people-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Share with</Text>
+              <Text style={styles.navSub}>
+                {formatCircleSharingSummary(circleSharing, sharingPaused)}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
         </SolidSurface>
 
         {/* Notifications */}
@@ -636,6 +753,16 @@ export default function SettingsScreen() {
       </ScrollView>
         )}
       </ContentSwap>
+      <CircleSharingSheet
+        visible={circleSheetOpen}
+        circles={circleSharing}
+        busyCircleId={circleBusyId}
+        masterPaused={sharingPaused}
+        pendingCircleIds={pendingCircleIds}
+        onToggleCircle={handleToggleCircleSharing}
+        onSelectAll={() => void handleSelectAllCircles()}
+        onClose={() => setCircleSheetOpen(false)}
+      />
     </View>
   );
 }

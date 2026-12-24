@@ -450,7 +450,7 @@ async function getRecipientTargets(event: ClaimedEvent): Promise<RecipientTarget
 
   if (event.kind === "low_battery") {
     const actorCircles = await restJson<{ circle_id: string }[]>(
-      `circle_members?user_id=eq.${encodeURIComponent(event.user_id)}&select=circle_id&order=joined_at.asc`,
+      `circle_members?user_id=eq.${encodeURIComponent(event.user_id)}&location_sharing_enabled=eq.true&select=circle_id&order=joined_at.asc`,
     );
     const circleIds = Array.from(
       new Set(

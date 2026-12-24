@@ -6,6 +6,7 @@ import {
 } from "@/features/locations/dev/devSimulatorStore";
 import { usePlacesStore } from "@/features/places/store/placesStore";
 import { getPlacesForMember } from "@/features/places/services/places";
+import { getCircleId } from "@/lib/db";
 import type { HistoryPoint } from "../types";
 import { getMemberDayHistory } from "../services/locations";
 import { getLocalDayRange } from "./historyDate";
@@ -62,6 +63,7 @@ async function fetchDay(
   dayOffset: number,
   start: Date,
   end: Date,
+  circleId: string | null,
 ): Promise<MemberDayData> {
   if (isDevDummyUserId(userId)) {
     return {
@@ -72,7 +74,7 @@ async function fetchDay(
   }
 
   const [history, places] = await Promise.all([
-    getMemberDayHistory(userId, start, end),
+    getMemberDayHistory(userId, start, end, circleId),
     getPlacesForMember(userId).catch(() => [] as SavedPlaceLite[]),
   ]);
   return { history, places, fetchedAt: Date.now() };
@@ -81,16 +83,50 @@ async function fetchDay(
 /**
  * Loads one local day of history for a member.
  *
- * - Uses the single-call RPC when migration 0016 is deployed (the service
- *   falls back to paged reads if it is not).
+ * - Uses the single-call RPC when migration 0016/0030 is deployed (the service
+ *   falls back cleanly if an older RPC signature is running).
  * - Shows a previously loaded day immediately from the session cache, then
  *   refreshes today or stale past days in the background.
- * - Ignores stale responses when the user switches days quickly.
+ * - Scopes the cache key by circleId so switching from a shared circle to a
+ *   paused circle never reveals cached coordinates from the previous circle.
  */
-export function useMemberDayHistory(userId: string | undefined, dayOffset: number) {
+export function useMemberDayHistory(
+  userId: string | undefined,
+  dayOffset: number,
+  circleId?: string | null,
+) {
   const range = useMemo(() => getLocalDayRange(dayOffset), [dayOffset]);
   const dayKey = range.start.toISOString();
-  const key = userId ? `${userId}:${dayKey}` : `anon:${dayKey}`;
+  const [resolvedCircleId, setResolvedCircleId] = useState<string | null>(
+    circleId ?? null,
+  );
+  const [circleResolved, setCircleResolved] = useState<boolean>(
+    circleId !== undefined,
+  );
+  useEffect(() => {
+    if (circleId !== undefined) return undefined;
+    let cancelled = false;
+    getCircleId()
+      .then((cid) => {
+        if (!cancelled) {
+          setResolvedCircleId(cid ?? null);
+          setCircleResolved(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolvedCircleId(null);
+          setCircleResolved(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [circleId]);
+
+  const effectiveCircleId = circleId !== undefined ? circleId ?? null : resolvedCircleId;
+  const effectiveCircleResolved = circleId !== undefined || circleResolved;
+  const key = userId ? `${effectiveCircleId ?? "none"}:${userId}:${dayKey}` : `anon:${dayKey}`;
 
   const [reloadToken, setReloadToken] = useState(0);
   const [request, setRequest] = useState<RequestState>({
@@ -107,7 +143,7 @@ export function useMemberDayHistory(userId: string | undefined, dayOffset: numbe
   }, [key, userId]);
 
   useEffect(() => {
-    if (!userId) return undefined;
+    if (!userId || !effectiveCircleResolved) return undefined;
 
     const cached = dayCache.get(key) ?? null;
     const isFreshPastDay =
@@ -128,7 +164,13 @@ export function useMemberDayHistory(userId: string | undefined, dayOffset: numbe
       }
 
       try {
-        const data = await fetchDay(userId, dayOffset, range.start, range.end);
+        const data = await fetchDay(
+          userId,
+          dayOffset,
+          range.start,
+          range.end,
+          effectiveCircleId,
+        );
         cacheSet(key, data);
         if (!cancelled) {
           setRequest({ key, error: null, refreshing: false });
@@ -144,7 +186,16 @@ export function useMemberDayHistory(userId: string | undefined, dayOffset: numbe
     return () => {
       cancelled = true;
     };
-  }, [userId, key, dayOffset, range.start, range.end, reloadToken]);
+  }, [
+    dayOffset,
+    effectiveCircleId,
+    effectiveCircleResolved,
+    key,
+    range.end,
+    range.start,
+    reloadToken,
+    userId,
+  ]);
 
   const cached = userId ? dayCache.get(key) ?? null : null;
   const sameKey = request.key === key;

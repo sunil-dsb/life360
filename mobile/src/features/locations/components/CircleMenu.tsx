@@ -200,6 +200,7 @@ export function CircleMenu({
   const [optionsExpanded, setOptionsExpanded] = useState(false);
   const [circles, setCircles] = useState<CircleSummaryDto[]>([]);
   const [circlesLoading, setCirclesLoading] = useState(false);
+  const [circlesError, setCirclesError] = useState<string | null>(null);
   const [invite, setInvite] = useState<CircleInvite | null>(null);
   const [inviteLoading, setInviteLoading] = useState(false);
   const [anchorY, setAnchorY] = useState(0);
@@ -208,6 +209,7 @@ export function CircleMenu({
   const [qrVisible, setQrVisible] = useState(false);
   const [qrInvite, setQrInvite] = useState<CircleInvite | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fetchSeqRef = useRef(0);
 
   // Open/close choreography. The menu stays mounted while the exit timing
   // runs; reopening mid-close simply springs the same shared progress back.
@@ -230,38 +232,56 @@ export function CircleMenu({
     );
   }, [open, progress, reduceMotion]);
 
+  const refreshMenuData = useCallback(
+    async (isCancelled?: () => boolean) => {
+      const seq = ++fetchSeqRef.current;
+      setCirclesError(null);
+      setInviteLoading(Boolean(circleId));
+      setCirclesLoading(true);
+
+      const [circlesResult, inviteResult] = await Promise.allSettled([
+        getMyCircles(),
+        circleId ? getCircleInvite(circleId) : Promise.resolve(null),
+      ]);
+      if (isCancelled?.() || seq !== fetchSeqRef.current) return;
+
+      if (circlesResult.status === "fulfilled") {
+        setCircles(circlesResult.value);
+        setCirclesError(null);
+      } else {
+        const message =
+          circlesResult.reason instanceof Error && circlesResult.reason.message
+            ? circlesResult.reason.message
+            : "Couldn't load other circles.";
+        setCirclesError(message);
+      }
+      setInvite(inviteResult.status === "fulfilled" ? inviteResult.value : null);
+      setInviteLoading(false);
+      setCirclesLoading(false);
+    },
+    [circleId]
+  );
+
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
 
-    (async () => {
+    void (async () => {
+      await Promise.resolve();
+      if (cancelled) return;
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
       setCopied(false);
       setInvite(null);
-      setInviteLoading(Boolean(circleId));
-      setCirclesLoading(true);
-
-      const [savedCircles, latestInvite] = await Promise.all([
-        getMyCircles().catch(() => [] as CircleSummaryDto[]),
-        circleId
-          ? getCircleInvite(circleId).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      if (cancelled) return;
-
-      setCircles(savedCircles);
-      setInvite(latestInvite);
-      setInviteLoading(false);
-      setCirclesLoading(false);
+      await refreshMenuData(() => cancelled);
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [open, circleId]);
+  }, [open, circleId, refreshMenuData]);
 
   useEffect(
     () => () => {
@@ -731,62 +751,83 @@ export function CircleMenu({
               range={[0.32, 0.95]}
               reduceMotion={reduceMotion}
             >
-              <ContentSwap
-                stateKey={
-                  !circlesLoading && otherCircles.length > 0 ? "list" : "empty"
-                }
-              >
-                {!circlesLoading && otherCircles.length > 0 ? (
-                  <View style={styles.otherContent}>
-                    <Text style={styles.otherHeading}>Other circles</Text>
-                    <ScrollView
-                      style={{ maxHeight: otherListMaxHeight }}
-                      contentContainerStyle={styles.otherListContent}
-                      showsVerticalScrollIndicator={false}
-                      nestedScrollEnabled
-                    >
-                      {otherCircles.map((c) => (
-                        <Pressable
-                          key={c.id}
-                          style={({ pressed }) => [
-                            styles.otherRow,
-                            pressed && styles.otherRowPressed,
-                          ]}
-                          onPress={() => handleSwitch(c.id, c.name)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Switch to ${c.name}, ${formatMemberCount(
-                            c.memberCount
-                          )}`}
+              {otherCircles.length > 0 ? (
+                <View style={styles.otherContent}>
+                  <Text style={styles.otherHeading}>Switch circle</Text>
+                  <ScrollView
+                    style={{ maxHeight: otherListMaxHeight }}
+                    contentContainerStyle={styles.otherListContent}
+                    showsVerticalScrollIndicator={false}
+                    nestedScrollEnabled
+                  >
+                    {otherCircles.map((c) => (
+                      <Pressable
+                        key={c.id}
+                        style={({ pressed }) => [
+                          styles.otherRow,
+                          pressed && styles.otherRowPressed,
+                        ]}
+                        onPress={() => handleSwitch(c.id, c.name)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Switch to ${c.name}, ${formatMemberCount(
+                          c.memberCount
+                        )}`}
+                      >
+                        <View style={styles.otherIcon}>
+                          <Ionicons
+                            name={normalizeCircleIcon(c.icon)}
+                            size={15}
+                            color={GLASS_PURPLE}
+                          />
+                        </View>
+                        <Text
+                          style={styles.otherName}
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={1.2}
                         >
-                          <View style={styles.otherIcon}>
-                            <Ionicons
-                              name={normalizeCircleIcon(c.icon)}
-                              size={15}
-                              color={GLASS_INK_MUTED}
-                            />
-                          </View>
-                          <Text
-                            style={styles.otherName}
-                            numberOfLines={1}
-                            maxFontSizeMultiplier={1.2}
-                          >
-                            {c.name}
-                          </Text>
-                          <Text
-                            style={styles.otherMeta}
-                            numberOfLines={1}
-                            maxFontSizeMultiplier={1.2}
-                          >
-                            {formatMemberCount(c.memberCount)}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </ScrollView>
-                  </View>
-                ) : (
-                  <View />
-                )}
-              </ContentSwap>
+                          {c.name}
+                        </Text>
+                        <Text
+                          style={styles.otherMeta}
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={1.2}
+                        >
+                          {formatMemberCount(c.memberCount)}
+                        </Text>
+                        <Ionicons
+                          name="chevron-forward"
+                          size={14}
+                          color={GLASS_INK_MUTED}
+                        />
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                </View>
+              ) : circlesLoading ? (
+                <View style={styles.otherStatusRow}>
+                  <ActivityIndicator size="small" color={GLASS_PURPLE} />
+                  <Text style={styles.otherStatusText}>Loading circles…</Text>
+                </View>
+              ) : circlesError ? (
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.otherStatusRow,
+                    pressed && styles.otherRowPressed,
+                  ]}
+                  onPress={() => void refreshMenuData()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry loading other circles"
+                >
+                  <Ionicons
+                    name="refresh-outline"
+                    size={15}
+                    color={GLASS_PURPLE}
+                  />
+                  <Text style={styles.otherErrorText}>
+                    Couldn&apos;t load other circles. Tap to retry.
+                  </Text>
+                </Pressable>
+              ) : null}
             </Reveal>
           </View>
         </Animated.View>
@@ -1060,5 +1101,26 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     color: GLASS_INK_MUTED,
     flexShrink: 0,
+  },
+  otherStatusRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: 40,
+    marginHorizontal: 6,
+    marginTop: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 13,
+  },
+  otherStatusText: {
+    fontSize: 12.5,
+    color: GLASS_INK_MUTED,
+  },
+  otherErrorText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: GLASS_PURPLE,
   },
 });

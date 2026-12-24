@@ -335,6 +335,20 @@ export async function clearCircleGeofenceData(): Promise<void> {
   );
 }
 
+/** Per-circle pause: drop cached places/state/queued events only if they belong to that circle. */
+export async function clearGeofenceDataForCircle(circleId: string): Promise<void> {
+  if (!circleId) return;
+  const database = await getDatabase();
+  await database.withExclusiveTransactionAsync(async (txn) => {
+    await txn.runAsync(
+      "DELETE FROM place_state WHERE place_id IN (SELECT id FROM place_cache WHERE circle_id = ?)",
+      [circleId]
+    );
+    await txn.runAsync("DELETE FROM place_cache WHERE circle_id = ?", [circleId]);
+    await txn.runAsync("DELETE FROM place_event_queue WHERE circle_id = ?", [circleId]);
+  });
+}
+
 /** Sharing paused: stop using stale state and drop queued events/buffer. */
 export async function resetLocalGeofenceForPause(): Promise<void> {
   const database = await getDatabase();

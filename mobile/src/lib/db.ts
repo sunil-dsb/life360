@@ -552,6 +552,42 @@ export async function setSharingSyncPending(pending: boolean) {
   );
 }
 
+/** Pending per-circle sharing overrides not yet confirmed by the server. */
+export async function getPendingCircleSharing(): Promise<Record<string, boolean>> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["pendingCircleSharing"]
+  );
+  if (result.length === 0 || !result[0].value) return {};
+  try {
+    const parsed = JSON.parse(result[0].value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (key && typeof value === "boolean") out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function setPendingCircleSharing(overrides: Record<string, boolean>) {
+  const database = await getDatabase();
+  const keys = Object.keys(overrides);
+  if (keys.length === 0) {
+    await database.runAsync("DELETE FROM local_identity WHERE key = ?", [
+      "pendingCircleSharing",
+    ]);
+    return;
+  }
+  await database.runAsync(
+    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+    ["pendingCircleSharing", JSON.stringify(overrides)]
+  );
+}
+
 export async function getBgRationaleShown(): Promise<boolean> {
   const database = await getDatabase();
   const result = await database.getAllAsync<{ value: string }>(

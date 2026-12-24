@@ -247,3 +247,12 @@ test("buildFcmMessage sends silent non-siren payload when sosMuted is true", () 
   assert.equal(normalFcm.android.notification.channel_id, "sos_ring");
   assert.equal(normalFcm.android.notification.sound, "sos_alarm");
 });
+
+test("send-push filters low_battery actor circles by location_sharing_enabled=eq.true", () => {
+  const srcPath = path.resolve(__dirname, "../../../../../supabase/functions/send-push/index.ts");
+  const src = fs.readFileSync(srcPath, "utf8");
+  assert.match(
+    src,
+    /circle_members\?user_id=eq\.\$\{encodeURIComponent\(event\.user_id\)\}&location_sharing_enabled=eq\.true&select=circle_id/,
+  );
+});

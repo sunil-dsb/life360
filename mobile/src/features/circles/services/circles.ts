@@ -197,29 +197,67 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
   if (!circle) throw new Error("Circle not found.");
 
   const userIds = (memberships ?? []).map((m: any) => m.user_id as string);
-  const [{ data: profiles, error: profilesError }, { data: liveRows, error: liveError }] =
+  const [{ data: profiles, error: profilesError }, statusResult] =
     userIds.length > 0
       ? await Promise.all([
           supabase
             .from("profiles")
             .select("id, display_name, avatar_url, sharing_enabled")
             .in("id", userIds),
-          supabase.from("live_locations").select("*").in("user_id", userIds),
+          supabase.rpc("get_circle_member_status", { p_circle_id: id }),
         ])
       : [
           { data: [], error: null },
-          { data: [], error: null },
+          { data: null, error: null },
         ];
 
   if (profilesError) throw toCircleError(profilesError);
-  if (liveError) throw toCircleError(liveError);
+
+  const statusRows = Array.isArray(statusResult.data) ? statusResult.data : null;
+  const statusByUserId = new Map(
+    (statusRows ?? []).map((row: any) => [row.user_id as string, row])
+  );
+
+  // Fallback strictly if get_circle_member_status RPC has not been deployed yet.
+  let fallbackLiveByUserId = new Map<string, any>();
+  if (userIds.length > 0 && statusResult.error) {
+    const msg = statusResult.error.message ?? "";
+    const missingRpc =
+      statusResult.error.code === "PGRST202" ||
+      /could not find the function|schema cache/i.test(msg);
+    if (!missingRpc) {
+      throw toCircleError(statusResult.error);
+    }
+    const { data: liveRows, error: liveError } = await supabase
+      .from("live_locations")
+      .select("*")
+      .in("user_id", userIds);
+    if (liveError) throw toCircleError(liveError);
+    fallbackLiveByUserId = new Map((liveRows ?? []).map((l: any) => [l.user_id, l]));
+  }
 
   const profileById = new Map((profiles ?? []).map((p: any) => [p.id, p]));
-  const liveByUserId = new Map((liveRows ?? []).map((l: any) => [l.user_id, l]));
 
   const members: CircleMemberDto[] = (memberships ?? []).map((m: any) => {
     const profile: any = profileById.get(m.user_id);
-    const live: any = liveByUserId.get(m.user_id);
+    const status: any = statusByUserId.get(m.user_id);
+    if (status) {
+      const paused = status.tracking_reason === "sharing_paused";
+      return {
+        userId: m.user_id,
+        role: m.role === "admin" ? "admin" : "member",
+        joinedAt: m.joined_at,
+        displayName: status.display_name ?? profile?.display_name ?? null,
+        avatarUrl: status.avatar_url ?? profile?.avatar_url ?? null,
+        lastLat: status.lat ?? null,
+        lastLng: status.lng ?? null,
+        batteryLevel: status.battery_level ?? null,
+        isCharging: status.is_charging ?? false,
+        lastSeenAt: status.updated_at ?? status.recorded_at ?? null,
+        sharingPaused: paused,
+      };
+    }
+    const live: any = fallbackLiveByUserId.get(m.user_id);
     return {
       userId: m.user_id,
       role: m.role === "admin" ? "admin" : "member",

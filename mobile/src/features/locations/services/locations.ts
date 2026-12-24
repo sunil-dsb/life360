@@ -229,15 +229,28 @@ export async function getMemberDayHistory(
   userId: string,
   dayStart: Date,
   dayEnd: Date,
+  circleId?: string | null,
 ): Promise<HistoryPoint[]> {
   const startIso = dayStart.toISOString();
   const endIso = dayEnd.toISOString();
 
-  const { data, error } = await supabase.rpc("get_member_day_history", {
+  let { data, error } = await supabase.rpc("get_member_day_history", {
     p_user_id: userId,
     p_start: startIso,
     p_end: endIso,
+    p_circle_id: circleId ?? null,
   });
+
+  if (error && isMissingRpcError(error)) {
+    // Compatibility fallback while migration 0030 (4-arg RPC) is not deployed yet.
+    const legacy = await supabase.rpc("get_member_day_history", {
+      p_user_id: userId,
+      p_start: startIso,
+      p_end: endIso,
+    });
+    data = legacy.data;
+    error = legacy.error;
+  }
 
   if (error) {
     if (isMissingRpcError(error)) {
@@ -443,8 +456,20 @@ async function findSharedCircleId(userId: string): Promise<string | null> {
 async function buildPresences(userIds: string[], circleId?: string | null): Promise<MemberPresence[]> {
   if (userIds.length === 0) return [];
 
-  const trackingByUser = await fetchTrackingStatus(circleId, userIds);
+  const [me, trackingByUser] = await Promise.all([
+    getCurrentUserId().catch(() => null),
+    fetchTrackingStatus(circleId, userIds),
+  ]);
   const since48 = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+
+  // Never query raw live_locations/location_history for other members whose
+  // sharing is paused in this circle (prevents leaks when sharing in another circle).
+  const visibleUserIds = circleId
+    ? userIds.filter((uid) => {
+        if (me && uid === me) return true;
+        return trackingByUser.get(uid)?.tracking_reason !== "sharing_paused";
+      })
+    : userIds;
 
   let placeCircleIds: string[] = [];
   if (circleId) {
@@ -464,13 +489,17 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
     { data: placeAssignmentRows },
     { data: profileRows },
   ] = await Promise.all([
-    supabase.from("live_locations").select("*").in("user_id", userIds),
-    supabase
-      .from("location_history")
-      .select("*")
-      .in("user_id", userIds)
-      .gte("recorded_at", since48)
-      .order("recorded_at", { ascending: true }),
+    visibleUserIds.length > 0
+      ? supabase.from("live_locations").select("*").in("user_id", visibleUserIds)
+      : Promise.resolve({ data: [] as any[] }),
+    visibleUserIds.length > 0
+      ? supabase
+          .from("location_history")
+          .select("*")
+          .in("user_id", visibleUserIds)
+          .gte("recorded_at", since48)
+          .order("recorded_at", { ascending: true })
+      : Promise.resolve({ data: [] as any[] }),
     placeCircleIds.length
       ? supabase.from("places").select("*").in("circle_id", placeCircleIds)
       : Promise.resolve({ data: [] as any[] }),
@@ -513,14 +542,19 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
         p.assigned_to_all !== false ||
         assignedMembersByPlace.get(p.id)?.has(userId) === true
     );
+    const tracking = trackingByUser.get(userId);
+    const circlePaused = tracking?.tracking_reason === "sharing_paused";
     const presence = computePresence({
       userId,
-      live: liveByUserId.get(userId) ?? null,
-      history: historyByUserId.get(userId) ?? [],
+      live: !circlePaused || (me != null && userId === me)
+        ? liveByUserId.get(userId) ?? null
+        : null,
+      history: !circlePaused || (me != null && userId === me)
+        ? historyByUserId.get(userId) ?? []
+        : [],
       places: memberPlaces,
-      sharingPaused: sharingPausedByUserId.get(userId) ?? false,
+      sharingPaused: (sharingPausedByUserId.get(userId) ?? false) || circlePaused,
     });
-    const tracking = trackingByUser.get(userId);
     if (!tracking) return presence;
 
     const trackingStopped =
@@ -528,6 +562,7 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
       tracking.tracking_status === "offline";
     return {
       ...presence,
+      sharingPaused: presence.sharingPaused || circlePaused,
       trackingStatus: tracking.tracking_status,
       trackingReason: tracking.tracking_reason,
       lastHealthAt: tracking.last_health_at,

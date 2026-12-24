@@ -97,9 +97,22 @@ export function Collapsible({
     };
   });
 
+  // Only measure off-flow when collapsed or after first measurement so an
+  // initially open Collapsible renders at its natural height on frame 1.
+  const measureAbsolute = ready || !initialOpenRef.current;
+
   return (
-    <Animated.View style={[style, { overflow: "hidden" }, animatedStyle]}>
-      <View onLayout={handleLayout}>{open ? children : lastChildrenRef.current}</View>
+    <Animated.View
+      pointerEvents={open ? "auto" : "none"}
+      importantForAccessibility={open ? "auto" : "no-hide-descendants"}
+      style={[style, { overflow: "hidden" }, animatedStyle]}
+    >
+      <View
+        style={measureAbsolute ? { position: "absolute", top: 0, left: 0, right: 0 } : undefined}
+        onLayout={handleLayout}
+      >
+        {open ? children : lastChildrenRef.current}
+      </View>
     </Animated.View>
   );
 }

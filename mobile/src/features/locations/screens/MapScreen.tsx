@@ -62,6 +62,7 @@ import {
 import { shouldWriteForegroundPoint } from "@/features/locations/services/foregroundCadence";
 import { evaluateSampling } from "@/features/locations/tasks/sampling";
 import {
+  clearLocalGeofenceForCircle,
   clearLocalGeofenceForCircleSwitch,
   processLocationFixForGeofence,
   syncPlaceCache,
@@ -512,16 +513,25 @@ export default function MapScreen() {
           }));
         setPlaces(mappedPlaces);
         if (circle.id) {
-          // Admins/creators can see places they are not assigned to, but local
-          // geofencing must only evaluate places assigned to this member.
-          const geofencePlaces = mappedPlaces.filter(
-            (p: any) =>
-              p.assignedToAll ||
-              (!!myUserId && p.assignedMemberIds.includes(myUserId))
+          const myCircleEntry = circle.members?.find(
+            (m: any) => m && myUserId && m.userId === myUserId
           );
-          void syncPlaceCache(circle.id, geofencePlaces).catch((e) =>
-            console.warn("Place cache sync failed:", e instanceof Error ? e.message : e)
-          );
+          if (myCircleEntry?.sharingPaused === true) {
+            // Do not emit local arrival/departure events for a paused circle.
+            void clearLocalGeofenceForCircle(circle.id).catch(() => undefined);
+            void syncPlaceCache(circle.id, []).catch(() => undefined);
+          } else {
+            // Admins/creators can see places they are not assigned to, but local
+            // geofencing must only evaluate places assigned to this member.
+            const geofencePlaces = mappedPlaces.filter(
+              (p: any) =>
+                p.assignedToAll ||
+                (!!myUserId && p.assignedMemberIds.includes(myUserId))
+            );
+            void syncPlaceCache(circle.id, geofencePlaces).catch((e) =>
+              console.warn("Place cache sync failed:", e instanceof Error ? e.message : e)
+            );
+          }
         }
       }
     },
@@ -2235,6 +2245,7 @@ export default function MapScreen() {
           if (!row?.user_id) return;
           if (!circleMemberIdsRef.current.has(row.user_id)) return;
           const existing = useLocationStore.getState().members[row.user_id];
+          if (existing?.sharingPaused) return;
           setMember({
             userId: row.user_id,
             displayName: existing?.displayName ?? row.user_id,
@@ -2269,8 +2280,13 @@ export default function MapScreen() {
       .on("broadcast", { event: "sharing_state" }, ({ payload }: any) => {
         const userId = typeof payload?.userId === "string" ? payload.userId : null;
         if (!userId || userId === myUserId) return;
+        if (payload?.circleId && payload.circleId !== circleId) return;
         if (!circleMemberIdsRef.current.has(userId)) return;
-        setMemberSharingPaused(userId, payload?.sharingPaused === true);
+        const paused = payload?.sharingPaused === true;
+        setMemberSharingPaused(userId, paused);
+        if (!paused) {
+          void reloadCircle();
+        }
       })
         .on("broadcast", { event: "sos" }, ({ payload }: any) => {
           if (!payload?.userId || payload.userId === myUserId) return;

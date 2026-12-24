@@ -80,7 +80,20 @@ export const useLocationStore = create<LocationState>((set) => ({
       return {
         members: {
           ...state.members,
-          [userId]: { ...existing, sharingPaused },
+          [userId]: sharingPaused
+            ? {
+                ...existing,
+                sharingPaused: true,
+                lat: 0,
+                lng: 0,
+                batteryLevel: null,
+                isCharging: false,
+                placeId: null,
+                placeName: null,
+                distanceMeters: null,
+                status: undefined,
+              }
+            : { ...existing, sharingPaused: false },
         },
         sharingStateObservedAt: {
           ...state.sharingStateObservedAt,

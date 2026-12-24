@@ -32,10 +32,16 @@ import { scheduleOnRN } from "react-native-worklets";
 
 import { sendSOS } from "@/features/locations/services/locations";
 import { getEmergencyContacts } from "@/features/settings/services/emergencyContacts";
+import { getCircleSosMutedMembers } from "@/features/settings/services/notifications";
+import { formatSosMutedNotice } from "@/features/settings/services/sosMutePolicy";
 import type { EmergencyContactDto } from "@/features/settings/types";
 import { getCircleId } from "@/lib/db";
 import { getCurrentUserId } from "@/lib/supabase";
-import { ContentSwap, GlassButton } from "@/shared/components";
+import {
+  Collapsible,
+  ContentSwap,
+  GlassButton,
+} from "@/shared/components";
 import { GLASS_GREEN, GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
 
 export type SosRecipient = {
@@ -410,6 +416,7 @@ export function SosSheet({
   const [reduceMotion, setReduceMotion] = useState(false);
   const [slideResetToken, setSlideResetToken] = useState(0);
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContactDto[]>([]);
+  const [mutedNotice, setMutedNotice] = useState<string | null>(null);
 
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -520,6 +527,33 @@ export function SosSheet({
       cancelled = true;
     };
   }, [showActiveCard, stage]);
+
+  // Best-effort check if any circle members currently have their SOS alarm muted.
+  useEffect(() => {
+    if (!showActiveCard && stage !== "confirm") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const cid = await getCircleId();
+        if (!cid || cancelled) return;
+        const muted = await getCircleSosMutedMembers(cid);
+        if (cancelled) return;
+        const enriched = muted.map((m) => ({
+          userId: m.userId,
+          name:
+            recipients.find((r) => r.userId === m.userId)?.displayName ||
+            "A member",
+          mutedUntil: m.mutedUntil,
+        }));
+        setMutedNotice(formatSosMutedNotice(enriched));
+      } catch {
+        if (!cancelled) setMutedNotice(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [recipients, showActiveCard, stage]);
 
   const handleSend = useCallback(async () => {
     if (sendingRef.current) return;
@@ -833,6 +867,16 @@ export function SosSheet({
             <Text style={styles.recipientsCaption}>
               {formatRecipientCopy(recipientCount)}
             </Text>
+            <Collapsible open={!!mutedNotice}>
+              {mutedNotice ? (
+                <View style={styles.mutedNoticePill}>
+                  <Ionicons name="volume-mute" size={13} color="#B45309" />
+                  <Text style={styles.mutedNoticeText} numberOfLines={2}>
+                    {mutedNotice}
+                  </Text>
+                </View>
+              ) : null}
+            </Collapsible>
           </View>
 
           {emergencyContacts.length > 0 && (
@@ -1186,7 +1230,6 @@ const styles = StyleSheet.create({
   },
   recipientsFooter: {
     alignItems: "center",
-    gap: 10,
   },
   avatarStack: {
     flexDirection: "row",
@@ -1242,6 +1285,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   recipientsCaption: {
+    marginTop: 10,
     fontSize: 14,
     fontWeight: "500",
     color: GLASS_INK_MUTED,
@@ -1486,6 +1530,24 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: SOS_INK,
     maxWidth: 110,
+  },
+  mutedNoticePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: "#FEF3C7",
+    maxWidth: "100%",
+  },
+  mutedNoticeText: {
+    flexShrink: 1,
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: "#92400E",
+    textAlign: "center",
   },
   contactMeta: {
     fontSize: 12,

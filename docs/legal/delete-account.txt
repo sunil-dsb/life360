@@ -1,0 +1,37 @@
+DELETE YOUR SAFECORDON ACCOUNT
+App: SafeCordon (com.safecordon.app)
+Developer: [Your Company / Developer Name]
+
+Placeholders to replace before publishing:
+- [Your Company / Developer Name]
+- support@safecordon.app
+
+----------------------------------------------------------------
+
+Option 1: Delete Immediately Inside the App (Recommended)
+1. Open SafeCordon on your Android phone and sign in with your Google account.
+2. Open Settings.
+3. (Optional) Tap Data Export to download a JSON copy of your data first.
+4. Tap Delete Account and confirm permanent deletion.
+
+Warning: Account deletion is permanent and cannot be undone. All local app data on your phone is cleared immediately after confirmation.
+
+Option 2: Request Deletion Without the App
+If you have uninstalled SafeCordon or lost access to your device, email support@safecordon.app from the exact Google email address connected to your SafeCordon account with the subject:
+"Delete my SafeCordon account"
+
+We verify ownership and complete email deletion requests within 30 days.
+
+What Happens to Your Data
+- Account, profile (display name, phone), and uploaded avatar photo files: Permanently deleted (immediate in-app, or within 30 days by email).
+- Live location, location history (up to 30 days), and device health snapshot: Permanently deleted from server and local SQLite.
+- Emergency contacts, notification preferences, quiet hours, and Notification Inbox: Permanently deleted.
+- Signed-in devices and FCM push tokens: Permanently deleted; background uploads and push alerts stop immediately.
+- Empty circles you created: Automatically deleted.
+- Shared circles with other active members: You are removed. Ownership transfers to the earliest remaining member, and saved circle places remain with the circle (with your creator link cleared).
+- Residual delivery/retention logs: Automatically purged within 30 days maximum.
+
+Stop Sharing Without Deleting Your Account
+- Pause location sharing: Settings -> turn off "Share my location".
+- Remove one device: Settings -> Signed-in Devices -> tap "Sign out".
+- Edit or remove profile photo / emergency contacts anytime inside the app.

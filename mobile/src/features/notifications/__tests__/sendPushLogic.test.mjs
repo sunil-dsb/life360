@@ -32,6 +32,7 @@ const {
   parseClockMinutes,
   isWithinQuietHours,
   classifyRecipientDelivery,
+  isSosAlarmMuted,
   buildFcmMessage,
 } = loadSendPushModule();
 
@@ -188,4 +189,61 @@ test("buildFcmMessage formats low_battery, place_event, and SOS deep links clean
   assert.equal(sosUrl.searchParams.get("userId"), "u-amit");
   assert.equal(sosUrl.searchParams.get("lat"), "30.7");
   assert.equal(sosUrl.searchParams.get("lng"), "76.7");
+});
+
+test("isSosAlarmMuted checks future sos_muted_until timestamps safely", () => {
+  const now = new Date("2026-12-24T10:00:00Z");
+  assert.equal(isSosAlarmMuted(undefined, now), false);
+  assert.equal(isSosAlarmMuted({ user_id: "u-1", sos_muted_until: null }, now), false);
+  assert.equal(
+    isSosAlarmMuted({ user_id: "u-1", sos_muted_until: "2026-12-24T09:59:00Z" }, now),
+    false,
+  );
+  assert.equal(
+    isSosAlarmMuted({ user_id: "u-1", sos_muted_until: "2026-12-24T11:00:00Z" }, now),
+    true,
+  );
+});
+
+test("buildFcmMessage sends silent non-siren payload when sosMuted is true", () => {
+  const sosEvent = {
+    kind: "sos",
+    id: "33333333-3333-4333-8333-333333333333",
+    circle_id: "c-home",
+    user_id: "u-amit",
+    display_name: "Amit",
+    lat: 30.7,
+    lng: 76.7,
+  };
+  const mutedFcm = buildFcmMessage(
+    { user_id: "u-friend", token: "fcm-tok-muted", circle_id: "c-home" },
+    sosEvent,
+    { sosMuted: true },
+  );
+
+  assert.equal(mutedFcm.data.type, "sos_muted");
+  assert.equal(mutedFcm.data.sos_muted, "true");
+  assert.equal(mutedFcm.data.display_name, undefined);
+  assert.equal(mutedFcm.data.title, undefined);
+  assert.equal(mutedFcm.data.body, undefined);
+  assert.equal(mutedFcm.notification.title, "SOS from Amit (muted)");
+  assert.equal(mutedFcm.notification.body, "Amit needs help. Your SOS alarm is muted right now.");
+  assert.equal(mutedFcm.android.notification.channel_id, "places");
+  assert.equal(mutedFcm.android.notification.sound, "default");
+
+  const mutedUrl = new URL(mutedFcm.data.url);
+  assert.equal(mutedUrl.searchParams.get("focus"), "sos");
+  assert.equal(mutedUrl.searchParams.get("eventId"), "33333333-3333-4333-8333-333333333333");
+  assert.equal(mutedUrl.searchParams.get("circleId"), "c-home");
+
+  // Unmuted SOS still keeps full siren channel and data fields.
+  const normalFcm = buildFcmMessage(
+    { user_id: "u-friend", token: "fcm-tok-normal", circle_id: "c-home" },
+    sosEvent,
+    { sosMuted: false },
+  );
+  assert.equal(normalFcm.data.type, "sos");
+  assert.equal(normalFcm.data.display_name, "Amit");
+  assert.equal(normalFcm.android.notification.channel_id, "sos_ring");
+  assert.equal(normalFcm.android.notification.sound, "sos_alarm");
 });

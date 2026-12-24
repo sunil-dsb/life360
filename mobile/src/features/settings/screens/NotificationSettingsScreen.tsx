@@ -39,12 +39,18 @@ import {
   GLASS_RED,
   SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
+import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
 import {
   formatQuietTime,
   formatTimezoneLabel,
   getNotificationPreferences,
+  setSosAlarmMute,
   updateNotificationPreferences,
 } from "../services/notifications";
+import {
+  SOS_MUTE_PRESETS,
+  getSosMuteStatus,
+} from "../services/sosMutePolicy";
 import type { NotificationPreferencesDto } from "../types";
 
 type QuietTarget = "start" | "end";
@@ -180,6 +186,7 @@ export default function NotificationSettingsScreen() {
       const data = await getNotificationPreferences();
       if (isCancelled?.()) return;
       setPrefs(data);
+      useNotificationInboxStore.getState().setSosMutedUntil(data.sosMutedUntil);
       setLoadError(null);
     } catch (e) {
       if (!isCancelled?.()) {
@@ -240,6 +247,48 @@ export default function NotificationSettingsScreen() {
       }
     },
     [prefs, saving]
+  );
+
+  const applySosMute = useCallback(
+    async (minutes: number) => {
+      if (saving) return;
+      setSaving(true);
+      setSavingLabel(minutes > 0 ? "SOS pause" : "SOS alarm");
+      try {
+        const saved = await setSosAlarmMute(minutes);
+        setPrefs(saved);
+        useNotificationInboxStore.getState().setSosMutedUntil(saved.sosMutedUntil);
+      } catch (e) {
+        showDialog({
+          icon: "alert-circle-outline",
+          title: "Couldn't update SOS alarm",
+          message: e instanceof Error ? e.message : "Please try again.",
+          confirmLabel: "OK",
+        });
+      } finally {
+        setSaving(false);
+        setSavingLabel(null);
+      }
+    },
+    [saving]
+  );
+
+  const handleMuteSosPress = useCallback(
+    (minutes: number, label: string) => {
+      if (saving) return;
+      showDialog({
+        icon: "notifications-off-outline",
+        title: `Mute SOS alarm for ${label}?`,
+        message:
+          "You can do this once a day (max 2 hrs). Loud sirens and DND bypass will be silenced on your phone, while SOS alerts still appear silently in your inbox. Other circle members still ring normally.",
+        confirmLabel: `Mute ${label}`,
+        cancelLabel: "Cancel",
+        onConfirm: () => {
+          void applySosMute(minutes);
+        },
+      });
+    },
+    [applySosMute, saving]
   );
 
   const handleToggle = useCallback(
@@ -304,6 +353,7 @@ export default function NotificationSettingsScreen() {
       : loadError
         ? "error"
         : "empty";
+  const sosMuteStatus = getSosMuteStatus(prefs);
 
   return (
     <View style={styles.container}>
@@ -333,8 +383,8 @@ export default function NotificationSettingsScreen() {
         ]}
       >
         <Text style={styles.helperText}>
-          Choose which alerts reach you and when quiet hours apply. SOS alerts
-          are always delivered.
+          Choose which alerts reach you and when quiet hours apply. You can
+          pause the loud SOS siren once a day (max 2 hrs).
         </Text>
 
         <Collapsible open={saving}>
@@ -473,21 +523,83 @@ export default function NotificationSettingsScreen() {
 
           <View style={styles.divider} />
 
-          <View style={styles.rowInner}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowTitle}>Emergency SOS</Text>
-              <Text style={styles.rowDesc}>
-                Always on. SOS alerts are never muted and ignore quiet hours.
-              </Text>
+          <View style={styles.sosMuteSection}>
+            <View style={styles.sosMuteHeaderRow}>
+              <View style={styles.rowTextWrap}>
+                <Text style={styles.rowTitle}>Emergency SOS alarm</Text>
+                <Text style={styles.rowDesc}>
+                  {sosMuteStatus.isMuted
+                    ? `Loud siren muted until ${sosMuteStatus.mutedUntilLabel}. Alerts still arrive silently.`
+                    : sosMuteStatus.usedToday
+                      ? "SOS alarm is active. Daily pause used today (resets tomorrow)."
+                      : "Pause loud SOS sirens once a day (max 2 hrs) during meetings."}
+                </Text>
+              </View>
+              <View
+                style={
+                  sosMuteStatus.isMuted
+                    ? styles.sosMutedBadge
+                    : styles.alwaysOnBadge
+                }
+                accessible
+                accessibilityLabel={
+                  sosMuteStatus.isMuted
+                    ? `SOS alarm muted until ${sosMuteStatus.mutedUntilLabel}`
+                    : "Emergency SOS alarm is on"
+                }
+              >
+                <Ionicons
+                  name={sosMuteStatus.isMuted ? "volume-mute" : "shield-checkmark"}
+                  size={11}
+                  color={sosMuteStatus.isMuted ? "#B45309" : GLASS_GREEN}
+                />
+                <Text
+                  style={
+                    sosMuteStatus.isMuted
+                      ? styles.sosMutedBadgeText
+                      : styles.alwaysOnText
+                  }
+                >
+                  {sosMuteStatus.isMuted ? "Muted" : "On"}
+                </Text>
+              </View>
             </View>
-            <View
-              style={styles.alwaysOnBadge}
-              accessible
-              accessibilityLabel="Emergency SOS is always on"
+
+            <Collapsible
+              open={sosMuteStatus.isMuted || sosMuteStatus.canMuteToday}
             >
-              <Ionicons name="lock-closed" size={11} color={GLASS_GREEN} />
-              <Text style={styles.alwaysOnText}>Always on</Text>
-            </View>
+              {sosMuteStatus.isMuted ? (
+                <TouchableOpacity
+                  style={[styles.sosResumeBtn, styles.sosControlSpacing]}
+                  activeOpacity={0.75}
+                  disabled={saving}
+                  onPress={() => void applySosMute(0)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Turn SOS alarm back on now"
+                >
+                  <Ionicons name="volume-high-outline" size={15} color={GLASS_PURPLE} />
+                  <Text style={styles.sosResumeText}>Turn on now</Text>
+                </TouchableOpacity>
+              ) : sosMuteStatus.canMuteToday ? (
+                <View style={[styles.sosPresetRow, styles.sosControlSpacing]}>
+                  {SOS_MUTE_PRESETS.map((preset) => (
+                    <TouchableOpacity
+                      key={preset.minutes}
+                      style={styles.sosPresetChip}
+                      activeOpacity={0.75}
+                      disabled={saving}
+                      onPress={() =>
+                        handleMuteSosPress(preset.minutes, preset.label)
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel={`Mute SOS alarm for ${preset.label}`}
+                    >
+                      <Text style={styles.sosPresetText}>{preset.label}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              ) : null}
+            </Collapsible>
           </View>
         </SolidSurface>
 
@@ -932,6 +1044,65 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "700",
     color: GLASS_GREEN,
+  },
+  sosMuteSection: {
+    padding: 16,
+  },
+  sosControlSpacing: {
+    marginTop: 12,
+  },
+  sosMuteHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  sosMutedBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: "#FEF3C7",
+  },
+  sosMutedBadgeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#B45309",
+  },
+  sosPresetRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  sosPresetChip: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 9,
+    borderRadius: 11,
+    backgroundColor: "#F3EEFF",
+    borderWidth: 1,
+    borderColor: "rgba(124, 58, 237, 0.18)",
+  },
+  sosPresetText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: GLASS_PURPLE,
+  },
+  sosResumeBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 11,
+    backgroundColor: "rgba(124, 58, 237, 0.12)",
+  },
+  sosResumeText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: GLASS_PURPLE,
   },
   timeRow: {
     flexDirection: "row",

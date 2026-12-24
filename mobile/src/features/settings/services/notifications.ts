@@ -60,6 +60,14 @@ function mapPreferences(row: any): NotificationPreferencesDto {
     quietStart: normalizeTime(row.quiet_start),
     quietEnd: normalizeTime(row.quiet_end),
     timezone: row.timezone || "UTC",
+    sosMutedUntil:
+      typeof row.sos_muted_until === "string" && row.sos_muted_until.trim()
+        ? row.sos_muted_until
+        : null,
+    sosMuteDay:
+      typeof row.sos_mute_day === "string" && row.sos_mute_day.trim()
+        ? row.sos_mute_day.slice(0, 10)
+        : null,
     updatedAt: row.updated_at,
   };
 }
@@ -105,6 +113,56 @@ export async function updateNotificationPreferences(
     throw new Error("Could not save notification settings.");
   }
   return mapPreferences(row);
+}
+
+/**
+ * Sets or clears the once-a-day, max 2-hour SOS alarm mute.
+ * Pass `minutes = 0` to turn the SOS alarm back on early (daily slot stays used).
+ */
+export async function setSosAlarmMute(
+  minutes: number
+): Promise<NotificationPreferencesDto> {
+  const { data, error } = await supabase.rpc("set_sos_alarm_mute", {
+    p_minutes: Math.max(0, Math.min(120, Math.round(minutes))),
+    p_timezone: getDeviceTimezone(),
+  });
+  if (error) throw notificationError(error);
+
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row?.user_id) {
+    throw new Error("Could not update SOS alarm pause.");
+  }
+  return mapPreferences(row);
+}
+
+export interface CircleSosMutedMember {
+  userId: string;
+  mutedUntil: string;
+}
+
+/**
+ * Returns other circle members who currently have their SOS alarm muted so the
+ * sender knows not to rely on those phones ringing loudly. Returns [] safely if
+ * migration 0029 has not been applied yet.
+ */
+export async function getCircleSosMutedMembers(
+  circleId: string
+): Promise<CircleSosMutedMember[]> {
+  const { data, error } = await supabase.rpc("get_circle_sos_muted_members", {
+    p_circle_id: circleId,
+  });
+  if (error) return [];
+  return (Array.isArray(data) ? data : [])
+    .filter(
+      (row: any) =>
+        row &&
+        typeof row.user_id === "string" &&
+        typeof row.muted_until === "string"
+    )
+    .map((row: any) => ({
+      userId: String(row.user_id),
+      mutedUntil: String(row.muted_until),
+    }));
 }
 
 /** Locale-aware label for an "HH:MM" string, e.g. "10:00 PM". */

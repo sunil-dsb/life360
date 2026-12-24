@@ -16,9 +16,15 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuthStore } from "@/features/auth/store/authStore";
+import { setSosAlarmMute } from "@/features/settings/services/notifications";
+import {
+  formatMuteUntilTime,
+  isSosAlarmMutedNow,
+} from "@/features/settings/services/sosMutePolicy";
 import { supabase, syncRealtimeAuth } from "@/lib/supabase";
 import {
   ContentSwap,
+  Presence,
   Skeleton,
   SkeletonGroup,
   SolidSurface,
@@ -148,6 +154,24 @@ export default function NotificationsScreen() {
   const setPendingMapFocus = useNotificationInboxStore(
     (s) => s.setPendingMapFocus
   );
+  const sosMutedUntil = useNotificationInboxStore((s) => s.sosMutedUntil);
+  const setSosMutedUntil = useNotificationInboxStore((s) => s.setSosMutedUntil);
+  const [resumingSos, setResumingSos] = useState(false);
+  const isSosMuted = isSosAlarmMutedNow(sosMutedUntil);
+  const sosMutedLabel = isSosMuted ? formatMuteUntilTime(sosMutedUntil) : "";
+
+  const handleResumeSosAlarm = useCallback(async () => {
+    if (resumingSos) return;
+    setResumingSos(true);
+    try {
+      const saved = await setSosAlarmMute(0);
+      setSosMutedUntil(saved.sosMutedUntil);
+    } catch {
+      // Non-fatal: user can also turn it on in Alert settings.
+    } finally {
+      setResumingSos(false);
+    }
+  }, [resumingSos, setSosMutedUntil]);
 
   const [filter, setFilter] = useState<NotificationFilter>("all");
   const [items, setItems] = useState<UserNotificationDto[]>([]);
@@ -437,6 +461,37 @@ export default function NotificationsScreen() {
         </ScrollView>
       </View>
 
+      <Presence
+        visible={isSosMuted}
+        from="top"
+        distance={8}
+        duration={200}
+        exitDuration={140}
+        style={styles.sosMuteBanner}
+      >
+        <Ionicons name="volume-mute" size={15} color="#B45309" />
+        <Text style={styles.sosMuteBannerText} numberOfLines={1}>
+          {sosMutedLabel
+            ? `SOS alarm muted until ${sosMutedLabel}`
+            : "SOS alarm is muted"}
+        </Text>
+        <Pressable
+          onPress={() => void handleResumeSosAlarm()}
+          disabled={resumingSos}
+          hitSlop={8}
+          style={({ pressed }) => [
+            styles.sosMuteResumeBtn,
+            pressed && styles.pressedFade,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Turn SOS alarm back on"
+        >
+          <Text style={styles.sosMuteResumeText}>
+            {resumingSos ? "Saving..." : "Turn on"}
+          </Text>
+        </Pressable>
+      </Presence>
+
       <ContentSwap stateKey={stateKey} fill>
         {stateKey === "loading" ? (
           <NotificationListSkeleton />
@@ -674,6 +729,35 @@ const styles = StyleSheet.create({
   },
   filterLabelActive: {
     color: "#FFFFFF",
+  },
+  sosMuteBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginHorizontal: 16,
+    marginTop: 4,
+    marginBottom: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: "#FEF3C7",
+  },
+  sosMuteBannerText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: "#92400E",
+  },
+  sosMuteResumeBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: "#FFFFFF",
+  },
+  sosMuteResumeText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#92400E",
   },
   center: {
     flex: 1,

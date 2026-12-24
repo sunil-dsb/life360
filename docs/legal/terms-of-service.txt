@@ -1,0 +1,51 @@
+SAFECORDON TERMS OF SERVICE
+Package: com.safecordon.app
+Last updated: December 22, 2026
+
+Placeholders to replace before publishing:
+- [Your Company / Developer Name]
+- [City, State, Country]
+- support@safecordon.app
+- https://[your-domain.example]/delete-account.html
+
+----------------------------------------------------------------
+
+1. Acceptance of These Terms
+By creating an account or using SafeCordon (operated by [Your Company / Developer Name], [City, State, Country]), you agree to these Terms of Service and our Privacy Policy. If you do not agree, do not use the app.
+
+2. Eligibility and Account Security
+You must be at least 13 years old (and have parent or legal guardian consent if under 18 or the applicable digital consent age in your country). You are responsible for securing your Google account, managing your Signed-in Devices, and all activity occurring under your account.
+
+3. Location Sharing and Circles
+- SafeCordon shares your location and safety status only with members of the circles you join. Only share with people you know and trust.
+- Location accuracy, battery updates, and place arrival/departure alerts depend on GPS signals, network availability, OS battery optimization, and hardware, and are not guaranteed to be uninterrupted or exact.
+- If you pause location sharing, circle members may still see your last shared location with a paused indicator.
+- Circle admins can manage circle settings, invite or remove members, and delete the circle.
+
+4. Emergency Features, SOS, and Emergency Contacts
+SOS alerts, alarms, and emergency contacts are convenience safety tools and are NOT a replacement for police, ambulance, fire, or local emergency services. In any real emergency, call your local emergency number directly. Alert delivery depends on internet connectivity, device permissions, Do Not Disturb settings, and third-party push networks (such as FCM).
+
+Saved emergency contacts are private to your account and open your phone's dialer pre-filled when tapped; SafeCordon does not automatically send SMS messages or place calls without your action.
+
+5. Notifications and Quiet Hours
+You can enable or disable place alerts and low-battery alerts and configure quiet hours in Settings. Emergency SOS alerts and cancellations always bypass quiet hours and alert toggles.
+
+6. Acceptable Use
+- Do not use SafeCordon to stalk, harass, secretly monitor, or track anyone without their knowledge and consent.
+- Do not attempt to bypass authentication, spoof location/SOS alerts, access another user's private data, or disrupt our servers or APIs.
+- Do not share private circle invite links, codes, or QR codes publicly.
+
+7. Your Content and License
+You retain ownership of the profile details, photos, places, and emergency contacts you submit. You grant us a limited license to host, store, transmit, and display that content only as needed to provide SafeCordon.
+
+8. Termination and Account Deletion
+You may stop using SafeCordon and permanently delete your account at any time under Settings -> Delete Account, or by visiting https://[your-domain.example]/delete-account.html / emailing support@safecordon.app. We may suspend or terminate accounts that violate these terms or threaten user safety or platform security.
+
+9. Disclaimers and Limitation of Liability
+SafeCordon is provided 'as is' and 'as available' without warranties of any kind. To the fullest extent permitted by law, we are not liable for indirect, incidental, special, or consequential damages, or for losses arising from inaccurate location data, delayed or undelivered alerts, or third-party service outages.
+
+10. Governing Law and Changes
+These Terms are governed by the laws of [City, State, Country]. We may update these Terms as the app evolves, updating the 'Last updated' date above and notifying you in the app when required.
+
+11. Contact
+For questions about these Terms, contact [Your Company / Developer Name] at support@safecordon.app.

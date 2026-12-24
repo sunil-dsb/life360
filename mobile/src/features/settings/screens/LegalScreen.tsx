@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
   Linking,
   ScrollView,
@@ -9,6 +9,7 @@ import {
   Text,
   TouchableOpacity,
   View,
+  type ScrollViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -32,6 +33,16 @@ export default function LegalScreen() {
   const [section, setSection] = useState<LegalSectionKey>(
     rawSection === "terms" ? "terms" : "privacy"
   );
+  const scrollRef = useRef<ScrollViewInstance>(null);
+
+  const selectSection = useCallback((next: LegalSectionKey) => {
+    setSection((current) => {
+      if (current === next) return current;
+      // A new document starts at the top instead of inheriting scroll offset.
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+      return next;
+    });
+  }, []);
 
   const document = getLegalDocument(section);
   const hostedUrl = getLegalHostedUrl(section);
@@ -62,7 +73,7 @@ export default function LegalScreen() {
               section === "privacy" && styles.tabActive,
             ]}
             activeOpacity={0.75}
-            onPress={() => setSection("privacy")}
+            onPress={() => selectSection("privacy")}
             accessibilityRole="button"
             accessibilityState={{ selected: section === "privacy" }}
             accessibilityLabel="Privacy Policy"
@@ -79,7 +90,7 @@ export default function LegalScreen() {
           <TouchableOpacity
             style={[styles.tab, section === "terms" && styles.tabActive]}
             activeOpacity={0.75}
-            onPress={() => setSection("terms")}
+            onPress={() => selectSection("terms")}
             accessibilityRole="button"
             accessibilityState={{ selected: section === "terms" }}
             accessibilityLabel="Terms of Service"
@@ -97,6 +108,7 @@ export default function LegalScreen() {
       </View>
 
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,

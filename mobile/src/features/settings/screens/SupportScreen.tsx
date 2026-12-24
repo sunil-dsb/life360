@@ -16,7 +16,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { APP_CONFIG } from "@/lib/config";
-import { GlassButton, SolidSurface, showDialog } from "@/shared/components";
+import { Collapsible, GlassButton, SolidSurface, showDialog } from "@/shared/components";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
@@ -188,9 +188,11 @@ export default function SupportScreen() {
                     color={GLASS_INK_MUTED}
                   />
                 </TouchableOpacity>
-                {open && (
-                  <Text style={styles.faqAnswer}>{item.answer}</Text>
-                )}
+                <Collapsible open={open}>
+                  {open ? (
+                    <Text style={styles.faqAnswer}>{item.answer}</Text>
+                  ) : null}
+                </Collapsible>
               </View>
             );
           })}

@@ -1,12 +1,14 @@
+/* eslint-disable react-hooks/refs, react-hooks/immutability */
 import { BackHandler, StyleSheet, TouchableWithoutFeedback, View, ViewProps, useWindowDimensions } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { scheduleOnRN } from "react-native-worklets";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { glassSheet } from "@/shared/theme/glass";
+import { useMotionPreference } from "@/shared/motion/MotionProvider";
 import { GlassSurface } from "./GlassSurface";
 
 type GlassSheetProps = ViewProps & {
@@ -22,20 +24,32 @@ type GlassSheetProps = ViewProps & {
   surface?: "glass" | "solid";
   /** Blocks backdrop tap, swipe-to-dismiss, and hardware back while true (e.g. during SOS countdown). */
   dismissDisabled?: boolean;
+  /** Fires after the exit slide has finished and the sheet has unmounted. */
+  onClosed?: () => void;
 };
 
 const CLOSE_DURATION = 220;
 const OPEN_DURATION = 260;
 
-export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPoints, surface = "glass", dismissDisabled = false, ...props }: GlassSheetProps) {
+export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: propsSnapPoints, surface = "glass", dismissDisabled = false, ...props }: GlassSheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
+  const reduceMotion = useMotionPreference();
   const [shouldRender, setShouldRender] = useState(visible);
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
 
   const translateY = useSharedValue(windowHeight);
   const startY = useSharedValue(0);
   const contentHeight = useSharedValue(0);
   const closing = useSharedValue(false);
+  const reduceMotionSV = useSharedValue(reduceMotion);
+  const renderedRef = useRef(visible);
+  renderedRef.current = shouldRender;
+
+  useEffect(() => {
+    reduceMotionSV.value = reduceMotion;
+  }, [reduceMotion, reduceMotionSV]);
 
   const snapPoints = useMemo(() => {
     const points = propsSnapPoints ?? [];
@@ -43,36 +57,55 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
     return [windowHeight * 0.12]; // expanded point = bottom 12% exposed
   }, [windowHeight, propsSnapPoints]);
 
+  const handleCloseFinished = useCallback(() => {
+    renderedRef.current = false;
+    setShouldRender(false);
+    onClosedRef.current?.();
+  }, []);
+
   // Open: mount first, then animate in. Close: animate out, then unmount.
   useEffect(() => {
     if (visible) {
       closing.value = false;
+      if (renderedRef.current) return undefined;
       const renderId = setTimeout(() => setShouldRender(true), 0);
       return () => clearTimeout(renderId);
     }
 
+    if (!renderedRef.current) return undefined;
     closing.value = true;
-    translateY.value = withTiming(windowHeight, { duration: CLOSE_DURATION }, (finished) => {
-      // This callback is a worklet: it runs on the UI runtime, so React state
-      // has to hop back to the RN runtime with `scheduleOnRN`. `finished` is
-      // false when the animation gets cancelled by a re-open, and `closing`
-      // guards against unmounting a sheet that opened again in the meantime.
-      if (finished && closing.value) {
-        scheduleOnRN(setShouldRender, false);
+    const duration = reduceMotion ? 0 : CLOSE_DURATION;
+    translateY.value = withTiming(
+      windowHeight,
+      { duration, easing: Easing.in(Easing.cubic) },
+      (finished) => {
+        // Worklet callback: hop back to JS only after the exit truly finishes.
+        if (finished && closing.value) {
+          scheduleOnRN(handleCloseFinished);
+        }
       }
-    });
+    );
     return undefined;
-  }, [visible]);
+  }, [
+    visible,
+    windowHeight,
+    reduceMotion,
+    closing,
+    translateY,
+    handleCloseFinished,
+  ]);
 
-  // Enter animation: slide in from off-screen once the node exists.
+  // Enter animation: slide in from off-screen once the node exists, and
+  // retarget if the sheet is reopened while its exit is still running.
   useEffect(() => {
-    if (!shouldRender) return;
-    // eslint-disable-next-line react-hooks/immutability
+    if (!visible || !shouldRender) return;
+    closing.value = false;
+    const duration = reduceMotion ? 0 : OPEN_DURATION;
     translateY.value = withTiming(0, {
-      duration: OPEN_DURATION,
+      duration,
       easing: Easing.out(Easing.cubic),
     });
-  }, [shouldRender]);
+  }, [visible, shouldRender, reduceMotion, closing, translateY]);
 
   // Back button dismisses the sheet without leaving the route. The `visible`
   // effect above owns the exit animation, so this only asks the parent to close.
@@ -95,6 +128,15 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
     opacity: interpolate(translateY.value, [0, windowHeight], [1, 0], Extrapolation.CLAMP),
   }));
 
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(
+      translateY.value,
+      [0, Math.max(1, windowHeight * 0.6)],
+      [1, 0],
+      Extrapolation.CLAMP
+    ),
+  }));
+
   const pan = Gesture.Pan()
     .enabled(!dismissDisabled)
     .activeOffsetY([-8, 8])
@@ -113,7 +155,6 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
       } else if (next < bottomLimit) {
         target = bottomLimit + (next - bottomLimit) * 0.25; // upward rubber band
       }
-      // eslint-disable-next-line react-hooks/immutability
       translateY.value = target;
     })
     .onEnd((e) => {
@@ -128,10 +169,13 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
         scheduleOnRN(onClose);
         return;
       }
+      if (reduceMotionSV.value) {
+        translateY.value = next > expandedY * 0.5 ? expandedY : 0;
+        return;
+      }
       const anim = next > expandedY * 0.5
         ? withSpring(expandedY, { damping: 22, stiffness: 180 })
         : withSpring(0, { damping: 22, stiffness: 180 });
-      // eslint-disable-next-line react-hooks/immutability
       translateY.value = anim;
     });
 
@@ -141,8 +185,8 @@ export function GlassSheet({ visible, onClose, children, snapPoints: propsSnapPo
 
   return (
     <>
-      <TouchableWithoutFeedback onPress={handleBackdrop}>
-        <View style={styles.backdrop} />
+      <TouchableWithoutFeedback onPress={visible ? handleBackdrop : undefined}>
+        <Animated.View style={[styles.backdrop, backdropStyle]} />
       </TouchableWithoutFeedback>
 
       {/* True overlay: absolute-fill, pinned to the bottom edge. */}

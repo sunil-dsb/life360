@@ -2,6 +2,7 @@ import { ActivityIndicator, Animated, Pressable, StyleSheet, Text, View, ViewPro
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useCallback, useMemo } from "react";
 
+import { useMotionPreference } from "@/shared/motion/MotionProvider";
 import {
   BUTTON_ACCENT_PURPLE,
   BUTTON_INK_DARK,
@@ -55,27 +56,34 @@ export function GlassButton({
   ...props
 }: GlassButtonProps) {
   const isDisabled = disabled || loading || !onPress;
+  const reduceMotion = useMotionPreference();
 
   const scaleAnimValue = useMemo(() => new Animated.Value(1), []);
 
   const pressIn = useCallback(() => {
-    if (isDisabled) return;
+    if (isDisabled || reduceMotion) return;
     Animated.timing(scaleAnimValue, {
       toValue: 0.955,
-      duration: 80,
+      duration: 90,
       useNativeDriver: true,
     }).start();
-  }, [isDisabled, scaleAnimValue]);
+  }, [isDisabled, reduceMotion, scaleAnimValue]);
 
   const pressOut = useCallback(() => {
-    if (isDisabled) return;
+    // Always release, even if `onPress` immediately flipped loading/disabled:
+    // otherwise the button stays visibly pressed until its next interaction.
+    if (reduceMotion) {
+      scaleAnimValue.stopAnimation();
+      scaleAnimValue.setValue(1);
+      return;
+    }
     Animated.spring(scaleAnimValue, {
       toValue: 1,
       damping: 20,
       stiffness: 150,
       useNativeDriver: true,
     }).start();
-  }, [isDisabled, scaleAnimValue]);
+  }, [reduceMotion, scaleAnimValue]);
 
   const press = useCallback(() => {
     if (isDisabled) return;
@@ -147,28 +155,27 @@ export function GlassButton({
                 style={styles.icon}
               />
             )}
-            {loading ? (
-              <ActivityIndicator
-                size="small"
-                color={textColor}
-                style={styles.spinner}
-              />
-            ) : (
-              <View style={styles.childrenWrap}>
-                {typeof children === "string" ? (
-                  <Text
-                    style={[
-                      styles.text,
-                      { color: textColor },
-                    ]}
-                  >
-                    {children}
-                  </Text>
-                ) : (
-                  children
-                )}
-              </View>
-            )}
+            <View style={styles.childrenWrap}>
+              {loading ? (
+                <ActivityIndicator
+                  size="small"
+                  color={textColor}
+                  style={styles.spinner}
+                />
+              ) : null}
+              {typeof children === "string" ? (
+                <Text
+                  style={[
+                    styles.text,
+                    { color: textColor },
+                  ]}
+                >
+                  {children}
+                </Text>
+              ) : (
+                children
+              )}
+            </View>
           </View>
         </View>
       </Animated.View>
@@ -214,6 +221,6 @@ const styles = StyleSheet.create({
     letterSpacing: -0.1,
   },
   spinner: {
-    marginLeft: 4,
+    marginRight: 2,
   },
 });

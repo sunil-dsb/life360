@@ -15,7 +15,10 @@ import { getOrCreateDeviceKey, getSharingPaused } from "@/lib/db";
 import { supabase, syncRealtimeAuth } from "@/lib/supabase";
 import { GlobalDialog } from "@/shared/components";
 import { ConnectionBanner } from "@/shared/components/ConnectionBanner";
+import { TopScrimHeaderBackground } from "@/shared/components/TopScrim";
+import { TOP_SCRIM_COLOR } from "@/shared/theme/glass";
 import { useConnectionMonitor } from "@/shared/hooks/useConnectionMonitor";
+import { MotionProvider } from "@/shared/motion/MotionProvider";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { useInviteStore } from "@/features/circles/store/inviteStore";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
@@ -85,6 +88,7 @@ export default function RootLayout() {
   useConnectionMonitor();
 
   const [bootReady, setBootReady] = useState(false);
+  const [bootSplashDone, setBootSplashDone] = useState(false);
   const [appState, setAppState] = useState<AppStateStatus>(() =>
     AppState.currentState === "background" || AppState.currentState === "inactive"
       ? AppState.currentState
@@ -260,9 +264,15 @@ export default function RootLayout() {
   // `true` when boot is genuinely done: auth resolved and, for signed-in users,
   // the map has warmed up (or the boot fallback has elapsed so a silent map
   // style-load failure can't hang boot forever).
-  const isReady = status === "ready" && (!hasCompletedOnboarding || mapReady || bootFallback);
+  const isReady =
+    bootReady &&
+    status === "ready" &&
+    (!hasCompletedOnboarding || mapReady || bootFallback);
 
-  const showBoot = !bootReady || !isReady;
+  // Keep BootSplash mounted through its fade-out; only unmount after its
+  // onFinish callback fires. Gating permission prompts on the same flag means
+  // nothing shifts underneath a half-faded splash.
+  const showBoot = !bootSplashDone;
 
   // Keep permission prompts and location work gated until the splash is gone.
   useEffect(() => {
@@ -271,11 +281,18 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#240047" }}>
+      <MotionProvider>
       <View style={{ flex: 1 }}>
         <StatusBar style="dark" />
         <ConnectionBanner />
         <GlobalDialog />
-        <Stack>
+        <Stack
+          screenOptions={{
+            headerStyle: { backgroundColor: TOP_SCRIM_COLOR },
+            headerBackground: () => <TopScrimHeaderBackground />,
+            headerShadowVisible: false,
+          }}
+        >
           <Stack.Screen name="index" options={{ headerShown: false }} />
           <Stack.Screen name="map" options={{ headerShown: false }} />
           <Stack.Screen
@@ -350,10 +367,15 @@ export default function RootLayout() {
         </Stack>
         {showBoot && (
           <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}>
-            <BootSplash onFinish={() => {}} onLayout={onBootLayout} isReady={isReady} />
+            <BootSplash
+              onFinish={() => setBootSplashDone(true)}
+              onLayout={onBootLayout}
+              isReady={isReady}
+            />
           </View>
         )}
       </View>
+      </MotionProvider>
     </GestureHandlerRootView>
   );
 }

@@ -241,8 +241,15 @@ export function HistoryDaySheet({
 
   const translateY = useSharedValue(targetYForSnap(snap));
   const dragStartY = useSharedValue(0);
+  const fromGesture = useSharedValue(false);
 
   useEffect(() => {
+    // A release from the drag gesture already started its own settle
+    // animation in onEnd. Re-running timing here restarted/retimed it.
+    if (fromGesture.value) {
+      fromGesture.value = false;
+      return;
+    }
     const target = targetYForSnap(snap);
     translateY.value = reduceMotion
       ? target
@@ -284,7 +291,12 @@ export function HistoryDaySheet({
       translateY.value = reduceMotion
         ? bestY
         : withTiming(bestY, { duration: 240, easing: Easing.out(Easing.cubic) });
-      scheduleOnRN(onSnapChange, bestKey);
+      // Reanimated shared values are mutated from gesture worklets by design.
+      if (bestKey !== snap) {
+        // eslint-disable-next-line react-hooks/immutability
+        fromGesture.value = true;
+        scheduleOnRN(onSnapChange, bestKey);
+      }
     });
 
   const sheetStyle = useAnimatedStyle(() => ({
@@ -321,12 +333,12 @@ export function HistoryDaySheet({
     if (snap === "peek") return undefined;
     if (lastScrolledRef.current === selectedId) return undefined;
     const timer = setTimeout(() => {
-      lastScrolledRef.current = selectedId;
       const y = rowOffsetsRef.current[selectedId];
       if (y != null) {
+        lastScrolledRef.current = selectedId;
         scrollRef.current?.scrollTo({ y: Math.max(0, y - 4), animated: true });
       }
-    }, 90);
+    }, 300);
     return () => clearTimeout(timer);
   }, [selectedId, snap, story?.fitKey]);
 

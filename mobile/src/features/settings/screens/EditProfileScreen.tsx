@@ -16,6 +16,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
+  Collapsible,
   GlassButton,
   GlassTextField,
   KeyboardSafeView,
@@ -349,7 +350,9 @@ export default function EditProfileScreen() {
               </View>
             </View>
 
-            {formError ? <Text style={styles.formError}>{formError}</Text> : null}
+            <Collapsible open={!!formError}>
+              {formError ? <Text style={styles.formError}>{formError}</Text> : null}
+            </Collapsible>
           </View>
         </SolidSurface>
 

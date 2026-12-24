@@ -167,7 +167,7 @@ export function PlaceActivitySheet({
         </View>
       ) : null}
 
-      {error ? (
+      {error && events.length === 0 ? (
         <View style={styles.errorNoticeWrap}>
           <ErrorNotice
             title="Couldn't load activity"
@@ -237,6 +237,23 @@ export function PlaceActivitySheet({
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
         >
+          {error ? (
+            <View style={styles.refreshErrorRow}>
+              <Text style={styles.refreshErrorText}>
+                Couldn’t refresh activity. Showing what was already loaded.
+              </Text>
+              <TouchableOpacity
+                accessibilityRole="button"
+                onPress={() => {
+                  setLoading(true);
+                  setRetryKey((k) => k + 1);
+                }}
+                hitSlop={8}
+              >
+                <Text style={styles.refreshRetryText}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
           {groups.map((group) => (
             <View key={group.key}>
               <Text style={styles.groupLabel}>{group.label}</Text>
@@ -371,6 +388,28 @@ export function PlaceActivitySheet({
 
 const styles: Record<string, any> = {
   container: {},
+  refreshErrorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginHorizontal: 20,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: "rgba(239, 68, 68, 0.08)",
+  },
+  refreshErrorText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: GLASS_INK_MUTED,
+  },
+  refreshRetryText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: GLASS_RED,
+  },
   placeBar: {
     flexDirection: "row",
     alignItems: "center",

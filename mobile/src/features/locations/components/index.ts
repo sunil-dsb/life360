@@ -11,6 +11,11 @@ export { MemberClusterPin } from "./MemberClusterPin";
 export { ClusterMembersSheet } from "./ClusterMembersSheet";
 export { MemberCallout } from "./MemberCallout";
 export { MemberSheet } from "./MemberSheet";
+export {
+  MapVisibilityToggle,
+  MapVisibilityMenu,
+  type MapVisibilityFilter,
+} from "./MapVisibilityToggle";
 export { BackgroundPermissionSheet } from "./BackgroundPermissionSheet";
 export { NotificationEventMapOverlay } from "./NotificationEventMapOverlay";
 export {

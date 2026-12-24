@@ -1,7 +1,9 @@
 import React, { useState } from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
+
+import { ModalSheet } from "@/shared/components/ModalSheet";
 
 import {
   MAX_HISTORY_DAY_OFFSET,
@@ -203,31 +205,14 @@ export function HistoryDatePicker({
   onClose,
 }: HistoryDatePickerProps) {
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}
-    >
-      <View style={styles.root}>
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={onClose}
-          accessibilityLabel="Close date picker"
-          accessibilityRole="button"
-        />
-        {visible ? (
-          <HistoryDatePickerPanel
-            key={`picker-${dayOffset}`}
-            dayOffset={dayOffset}
-            onSelect={onSelect}
-            onClose={onClose}
-          />
-        ) : null}
-      </View>
-    </Modal>
+    <ModalSheet visible={visible} onClose={onClose}>
+      <HistoryDatePickerPanel
+        key={`picker-${dayOffset}`}
+        dayOffset={dayOffset}
+        onSelect={onSelect}
+        onClose={onClose}
+      />
+    </ModalSheet>
   );
 }
 

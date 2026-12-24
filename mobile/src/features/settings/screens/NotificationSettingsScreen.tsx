@@ -21,7 +21,7 @@ import {
   requestNotifications,
   requestNotificationsOrSettings,
 } from "@/features/permissions/services/permissions";
-import { GlassButton, SolidSurface, showDialog } from "@/shared/components";
+import { Collapsible, GlassButton, SolidSurface, showDialog } from "@/shared/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import {
   GLASS_GREEN,
@@ -236,26 +236,27 @@ export default function NotificationSettingsScreen() {
           are always delivered.
         </Text>
 
-        {saving && (
+        <Collapsible open={saving}>
           <View style={styles.savingRow}>
             <ActivityIndicator size="small" color={GLASS_PURPLE} />
             <Text style={styles.savingText}>
               {savingLabel ? `Saving ${savingLabel.toLowerCase()}…` : "Saving…"}
             </Text>
           </View>
-        )}
+        </Collapsible>
 
-        {permission != null && (
-          <SolidSurface
-            style={[
-              styles.permissionCard,
-              notificationGranted
-                ? styles.permissionCardOn
-                : styles.permissionCardOff,
-            ]}
-            washColor="#FFFFFF"
-            shadowless
-          >
+        <Collapsible open={permission != null}>
+          {permission != null ? (
+            <SolidSurface
+              style={[
+                styles.permissionCard,
+                notificationGranted
+                  ? styles.permissionCardOn
+                  : styles.permissionCardOff,
+              ]}
+              washColor="#FFFFFF"
+              shadowless
+            >
             <View style={styles.permissionRow}>
               <View
                 style={[
@@ -323,8 +324,9 @@ export default function NotificationSettingsScreen() {
                 )}
               </TouchableOpacity>
             )}
-          </SolidSurface>
-        )}
+            </SolidSurface>
+          ) : null}
+        </Collapsible>
 
         <View style={styles.sectionLabel}>
           <Text style={styles.sectionTitle}>Alerts</Text>
@@ -413,10 +415,11 @@ export default function NotificationSettingsScreen() {
             />
           </View>
 
-          {prefs.quietHoursEnabled && (
-            <>
-              <View style={styles.divider} />
-              <TouchableOpacity
+          <Collapsible open={prefs.quietHoursEnabled}>
+            {prefs.quietHoursEnabled ? (
+              <>
+                <View style={styles.divider} />
+                <TouchableOpacity
                 style={styles.timeRow}
                 activeOpacity={0.75}
                 disabled={saving}
@@ -475,8 +478,9 @@ export default function NotificationSettingsScreen() {
                   prefs.timezone
                 )}`}
               </Text>
-            </>
-          )}
+              </>
+            ) : null}
+          </Collapsible>
         </SolidSurface>
 
         <Text style={styles.footnote}>

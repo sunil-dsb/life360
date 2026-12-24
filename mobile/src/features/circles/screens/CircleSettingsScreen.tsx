@@ -9,6 +9,7 @@ import {
   View,
   StatusBar,
   ScrollView,
+  useWindowDimensions,
   type ScrollViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -18,6 +19,7 @@ import QRCode from "react-native-qrcode-svg";
 import * as Clipboard from "expo-clipboard";
 
 import {
+  Collapsible,
   SolidSurface,
   GlassTextField,
   GlassButton,
@@ -53,9 +55,10 @@ import {
 } from "@/features/circles/constants/circleIcons";
 import { CircleIconPicker } from "@/features/circles/components/CircleIconPicker";
 import {
+  buildInviteShareMessage,
   buildInviteUrl,
-  createCircleInvite,
   getCircleInvite,
+  getOrCreateCircleInvite,
   inviteStatus,
   revokeCircleInvite,
   type CircleInvite,
@@ -160,7 +163,6 @@ function MemberRow({
 type CircleData = {
   id: string;
   name: string;
-  inviteCode: string;
   icon: CircleIcon;
   members: Member[];
   callerRole?: string | null;
@@ -169,6 +171,8 @@ type CircleData = {
 export default function CircleSettingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const inviteQrSize = windowWidth < 360 ? 96 : windowWidth < 400 ? 132 : 144;
   const scrollRef = useRef<ScrollViewInstance>(null);
   const scheduleScroll = useKeyboardFocusScroll(scrollRef);
   const [circle, setCircle] = useState<CircleData | null>(null);
@@ -178,6 +182,7 @@ export default function CircleSettingsScreen() {
   const [invite, setInvite] = useState<CircleInvite | null>(null);
   const [copiedLink, setCopiedLink] = useState<"link" | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [savingCircle, setSavingCircle] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const setActiveCircleId = useAuthStore((s) => s.setActiveCircleId);
@@ -210,7 +215,7 @@ export default function CircleSettingsScreen() {
           return;
         }
         setCircle(data);
-        setMyRole((data.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
+        setMyRole(data.callerRole === "admin" ? "admin" : "member");
         setNameDraft(data.name);
         try {
           const latestInvite = await getCircleInvite(data.id);
@@ -258,7 +263,7 @@ export default function CircleSettingsScreen() {
   };
 
   const handleRevokeInvite = () => {
-    if (!invite) return;
+    if (!isAdmin || !invite) return;
     const targetInviteId = invite.id;
     showDialog({
       tone: "danger",
@@ -496,24 +501,27 @@ export default function CircleSettingsScreen() {
             )}
           </View>
 
-          {isAdmin && editingIcon && (
-            <>
-              <View style={styles.divider} />
-              <View style={styles.inlineEditor}>
-                <Text style={styles.editorCaption}>Choose an icon</Text>
-                <CircleIconPicker
-                  value={normalizeCircleIcon(circle.icon)}
-                  onSelect={(nextIcon) => void handleSelectIcon(nextIcon)}
-                  disabled={savingCircle}
-                />
-              </View>
-            </>
-          )}
+          <Collapsible open={isAdmin && editingIcon}>
+            {isAdmin && editingIcon ? (
+              <>
+                <View style={styles.divider} />
+                <View style={styles.inlineEditor}>
+                  <Text style={styles.editorCaption}>Choose an icon</Text>
+                  <CircleIconPicker
+                    value={normalizeCircleIcon(circle.icon)}
+                    onSelect={(nextIcon) => void handleSelectIcon(nextIcon)}
+                    disabled={savingCircle}
+                  />
+                </View>
+              </>
+            ) : null}
+          </Collapsible>
 
-          {isAdmin && editingName && (
-            <>
-              <View style={styles.divider} />
-              <View style={styles.inlineEditor}>
+          <Collapsible open={isAdmin && editingName}>
+            {isAdmin && editingName ? (
+              <>
+                <View style={styles.divider} />
+                <View style={styles.inlineEditor}>
                 <GlassTextField
                   label="Circle name"
                   value={nameDraft}
@@ -554,8 +562,9 @@ export default function CircleSettingsScreen() {
                   </GlassButton>
                 </View>
               </View>
-            </>
-          )}
+              </>
+            ) : null}
+          </Collapsible>
         </View>
       </SolidSurface>
 
@@ -584,125 +593,138 @@ export default function CircleSettingsScreen() {
       </View>
       <SolidSurface style={styles.cardInvite} washColor="#FFFFFF" shadowless>
         <View style={styles.inviteCardInner}>
-          {loading || invite === null ? (
+          <Collapsible open={!!inviteError}>
+            {inviteError ? (
+              <Text style={styles.inviteError}>{inviteError}</Text>
+            ) : null}
+          </Collapsible>
+          {loading ? (
             <View style={styles.centerBox}>
               <ActivityIndicator size="large" color={GLASS_PURPLE} />
             </View>
-          ) : inviteStatus(invite) === "active" ? (
-            <>
+          ) : invite && inviteStatus(invite) === "active" ? (
+            <View style={styles.inviteActiveRow}>
               <QRCode
                 value={buildInviteUrl(invite.token)}
-                size={150}
+                size={inviteQrSize}
                 backgroundColor="#FFFFFF"
                 color="#240047"
               />
-              <View style={styles.inviteActions}>
-                <View style={styles.inviteCodeChip}>
-                  <Text style={styles.inviteCodeLabel}>CODE</Text>
-                  <Text style={styles.inviteCode}>{invite.code}</Text>
-                  <GlassIconButton
-                    icon="copy-outline"
-                    size={16}
-                    tint={GLASS_PURPLE}
-                    wash="none"
-                    buttonSize={32}
-                    accessibilityLabel="Copy invite code"
-                    onPress={handleCopyInvite}
-                  />
-                </View>
-                <Text style={styles.inviteExpiry}>
-                  Expires {new Date(invite.expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
-                </Text>
-                <GlassButton
-                  variant="primary"
-                  icon="share-social-outline"
-                  onPress={() => {
-                    void Share.share({
-                      title: `Join "${circle?.name}"`,
-                      message: `Join my SafeCordon circle "${circle?.name}": ${buildInviteUrl(invite.token)}\nOr open SafeCordon and enter code ${invite.code}.`,
-                    });
-                  }}
-                  fullWidth
-                  height={44}
-                  radius={GLASS_RADIUS_MD}
-                  accessibilityLabel="Share invite link"
-                >
-                  Share invite link
-                </GlassButton>
+              <View style={styles.inviteDetails}>
                 <View style={styles.inviteActionRow}>
                   <GlassButton
+                    variant="primary"
+                    icon="share-social-outline"
+                    iconSize={17}
+                    onPress={() => {
+                      void Share.share({
+                        title: `Join "${circle?.name}"`,
+                        message: buildInviteShareMessage(circle?.name, invite),
+                      });
+                    }}
+                    style={styles.inviteActionBtn}
+                    height={40}
+                    radius={GLASS_RADIUS_MD}
+                    accessibilityLabel="Share invite link"
+                  >
+                    Share
+                  </GlassButton>
+                  <GlassButton
                     variant="secondary"
-                    icon={copiedLink === "link" ? "checkmark" : "link-outline"}
+                    icon={copiedLink === "link" ? undefined : "link-outline"}
+                    iconSize={17}
                     onPress={() => {
                       void Clipboard.setStringAsync(buildInviteUrl(invite.token));
                       setCopiedLink("link");
                       setTimeout(() => setCopiedLink(null), 2000);
                     }}
-                    style={{ flex: 1 }}
-                    fullWidth={false}
-                    height={44}
+                    style={styles.inviteActionBtn}
+                    height={40}
                     radius={GLASS_RADIUS_MD}
-                    accessibilityLabel="Copy invite link"
+                    accessibilityLabel={copiedLink === "link" ? "Invite link copied" : "Copy invite link"}
                   >
-                    {copiedLink === "link" ? "Link copied" : "Copy link"}
+                    {copiedLink === "link" ? "Copied" : "Copy"}
                   </GlassButton>
-                  {isAdmin && (
-                    <GlassButton
-                      variant="danger"
-                      icon="trash-outline"
-                      onPress={handleRevokeInvite}
-                      style={{ flex: 1 }}
-                      fullWidth={false}
-                      height={44}
-                      radius={GLASS_RADIUS_MD}
-                      accessibilityLabel="Revoke invite"
-                    >
-                      Revoke invite
-                    </GlassButton>
-                  )}
                 </View>
+                <View style={styles.inviteCodeChip}>
+                  <Text style={styles.inviteCodeLabel}>CODE</Text>
+                  <Text
+                    style={styles.inviteCode}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.65}
+                  >
+                    {invite.code}
+                  </Text>
+                  <GlassIconButton
+                    icon="copy-outline"
+                    size={16}
+                    tint={GLASS_PURPLE}
+                    wash="none"
+                    buttonSize={28}
+                    style={styles.inviteCodeCopy}
+                    accessibilityLabel="Copy invite code"
+                    onPress={handleCopyInvite}
+                  />
+                </View>
+                <Text style={styles.inviteExpiry} numberOfLines={1}>
+                  Expires {new Date(invite.expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+                </Text>
+                {isAdmin && (
+                  <TouchableOpacity
+                    style={styles.inviteRevokeLink}
+                    onPress={handleRevokeInvite}
+                    activeOpacity={0.65}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Revoke invite"
+                  >
+                    <Ionicons name="trash-outline" size={13} color={GLASS_RED} />
+                    <Text style={styles.inviteRevokeText}>Revoke invite</Text>
+                  </TouchableOpacity>
+                )}
               </View>
-            </>
-          ) : isAdmin ? (
+            </View>
+          ) : (
             <>
               <View style={styles.inviteEmpty}>
                 <Ionicons name="link-outline" size={28} color={GLASS_INK_MUTED} />
                 <Text style={styles.inviteEmptyText}>
-                  No active invite. Tap Generate to create a link, code, and QR code.
+                  {isAdmin
+                    ? "No active invite. Tap Generate to create a link, code, and QR code."
+                    : "No active invite. Ask a circle admin to create one."}
                 </Text>
-                <GlassButton
-                  variant="primary"
-                  icon="add-outline"
-                  onPress={() => {
-                    setGenerating(true);
-                    createCircleInvite(circle.id)
-                      .then((latest) => {
-                        setInvite(latest);
-                        setCircle((c) => (c ? { ...c, inviteCode: latest.code } : c));
-                      })
-                      .catch((e) => {
-                        setError(e instanceof Error ? e.message : "Could not create invite.");
-                      })
-                      .finally(() => setGenerating(false));
-                  }}
-                  fullWidth={false}
-                  height={44}
-                  radius={GLASS_RADIUS_MD}
-                  loading={generating}
-                  disabled={generating}
-                  accessibilityLabel="Generate invite link"
-                >
-                  Generate invite
-                </GlassButton>
-              </View>
-            </>
-          ) : (
-            <>
-              <View style={styles.inviteEmpty}>
-                <Ionicons name="ban-outline" size={28} color={GLASS_RED} />
-                <Text style={styles.inviteEmptyText}>
-                  The invite was revoked by an admin. Ask for a fresh link.
-                </Text>
+                {isAdmin && (
+                  <GlassButton
+                    variant="primary"
+                    icon="add-outline"
+                    onPress={() => {
+                      setGenerating(true);
+                      setInviteError(null);
+                      getOrCreateCircleInvite(circle.id)
+                        .then((latest) => {
+                          setInvite(latest);
+                          setInviteError(null);
+                        })
+                        .catch((e) => {
+                          // Keep the page and scroll position; the failure
+                          // belongs to this card, not the whole screen.
+                          setInviteError(
+                            e instanceof Error ? e.message : "Could not create invite."
+                          );
+                        })
+                        .finally(() => setGenerating(false));
+                    }}
+                    fullWidth={false}
+                    height={44}
+                    radius={GLASS_RADIUS_MD}
+                    loading={generating}
+                    disabled={generating}
+                    accessibilityLabel="Generate invite link"
+                  >
+                    Generate invite
+                  </GlassButton>
+                )}
               </View>
             </>
           )}
@@ -730,7 +752,7 @@ export default function CircleSettingsScreen() {
           <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
         </TouchableOpacity>
 
-        <View style={styles.divider} />
+        <View style={styles.navDivider} />
 
         <TouchableOpacity
           style={styles.accountNavRow}
@@ -949,6 +971,11 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0, 0, 0, 0.06)",
     marginVertical: 14,
   },
+  navDivider: {
+    height: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.06)",
+    marginHorizontal: 14,
+  },
   cardInvite: {
     marginHorizontal: 16,
     marginBottom: 12,
@@ -964,48 +991,82 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingVertical: 40,
   },
-  inviteActions: {
+  inviteActiveRow: {
     width: "100%",
-    gap: 10,
-  },
-  inviteCodeChip: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 14,
+  },
+  inviteDetails: {
+    flex: 1,
+    minWidth: 0,
     gap: 8,
-    backgroundColor: "rgba(255, 255, 255, 0.50)",
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: GLASS_RADIUS_MD,
-    maxWidth: 260,
-    alignSelf: "center",
-  },
-  inviteCodeLabel: {
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 1,
-    color: GLASS_INK_MUTED,
-  },
-  inviteCode: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: GLASS_INK,
-    letterSpacing: 3,
-    fontFamily: "monospace",
-  },
-  inviteExpiry: {
-    fontSize: 13,
-    color: GLASS_INK_MUTED,
-    textAlign: "center",
   },
   inviteActionRow: {
     flexDirection: "row",
     gap: 8,
     width: "100%",
   },
+  inviteActionBtn: {
+    flex: 1,
+    width: "auto",
+  },
+  inviteCodeChip: {
+    width: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(124, 58, 237, 0.07)",
+    paddingLeft: 10,
+    paddingRight: 2,
+    paddingVertical: 3,
+    borderRadius: 10,
+  },
+  inviteCodeLabel: {
+    fontSize: 9.5,
+    fontWeight: "700",
+    letterSpacing: 0.8,
+    color: GLASS_INK_MUTED,
+  },
+  inviteCode: {
+    flexShrink: 1,
+    fontSize: 16,
+    fontWeight: "700",
+    color: GLASS_INK,
+    letterSpacing: 1.8,
+    fontFamily: "monospace",
+  },
+  inviteCodeCopy: {
+    marginLeft: "auto",
+  },
+  inviteExpiry: {
+    fontSize: 12.5,
+    color: GLASS_INK_MUTED,
+    textAlign: "left",
+  },
+  inviteRevokeLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 4,
+    paddingVertical: 2,
+    marginTop: -2,
+  },
+  inviteRevokeText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: GLASS_RED,
+  },
   inviteEmpty: {
     alignItems: "center",
     gap: 10,
     paddingVertical: 24,
+  },
+  inviteError: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_RED,
+    marginBottom: 10,
   },
   inviteEmptyText: {
     fontSize: 14,

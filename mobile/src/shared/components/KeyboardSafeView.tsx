@@ -8,6 +8,14 @@ import {
   type ScrollViewInstance,
   type ViewProps,
 } from "react-native";
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
+
+import { useMotionPreference } from "@/shared/motion/MotionProvider";
+import { MOTION } from "@/shared/motion/tokens";
 
 type ViewRefTarget = React.ComponentRef<typeof View>;
 
@@ -84,35 +92,79 @@ export function useKeyboardOverlap(
 }
 
 /**
- * Schedules a smooth scroll on a form ScrollView after the soft keyboard and
- * container bottom inset have settled, canceling any pending timer on unmount.
+ * Schedules a smooth scroll once the soft keyboard is actually visible (or
+ * after the keyboard animation settles for an already-open keyboard), instead
+ * of guessing a fixed delay from focus time.
  */
 export function useKeyboardFocusScroll(
   scrollRef: React.RefObject<ScrollViewInstance | null>,
-  delayMs = 240
+  delayMs = 0
 ): (target?: "end" | number) => void {
+  const pendingRef = useRef<{ target: "end" | number } | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
+  const clearTimer = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
   }, []);
+
+  const runPending = useCallback(() => {
+    clearTimer();
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (!pending) return;
+    const node = scrollRef.current;
+    if (!node) return;
+    if (pending.target === "end") {
+      node.scrollToEnd({ animated: true });
+    } else {
+      node.scrollTo({ y: Math.max(0, pending.target), animated: true });
+    }
+  }, [clearTimer, scrollRef]);
+
+  const scheduleRun = useCallback(
+    (delay: number) => {
+      clearTimer();
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        requestAnimationFrame(runPending);
+      }, Math.max(0, delay));
+    },
+    [clearTimer, runPending]
+  );
+
+  useEffect(() => {
+    const showEvent = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEvent = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const showSub = Keyboard.addListener(showEvent, () => {
+      if (!pendingRef.current) return;
+      // iOS fires "will show" before the keyboard finishes moving; wait for
+      // the keyboard curve to settle before asking the list to scroll.
+      scheduleRun(Platform.OS === "ios" ? 220 : 32);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      pendingRef.current = null;
+      clearTimer();
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+      clearTimer();
+    };
+  }, [clearTimer, scheduleRun]);
 
   return useCallback(
     (target: "end" | number = "end") => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => {
-        const node = scrollRef.current;
-        if (!node) return;
-        if (target === "end") {
-          node.scrollToEnd({ animated: true });
-        } else {
-          node.scrollTo({ y: Math.max(0, target), animated: true });
-        }
-      }, delayMs);
+      pendingRef.current = { target };
+      const alreadyVisible =
+        typeof Keyboard.isVisible === "function" ? Keyboard.isVisible() : false;
+      if (alreadyVisible) {
+        scheduleRun(Math.max(48, delayMs));
+      }
     },
-    [scrollRef, delayMs]
+    [delayMs, scheduleRun]
   );
 }
 
@@ -121,9 +173,9 @@ type KeyboardSafeViewProps = ViewProps & {
 };
 
 /**
- * Full-height wrapper that reserves bottom padding equal to any keyboard
- * overlap above its bottom edge, preventing soft keyboards from covering form
- * inputs and submit buttons under Android edge-to-edge mode and iOS.
+ * Full-height wrapper that follows the keyboard with an animated bottom inset.
+ * The inset is driven on the UI thread so content glides with the keyboard
+ * instead of snapping after `keyboardDidShow`.
  */
 export function KeyboardSafeView({
   children,
@@ -132,19 +184,34 @@ export function KeyboardSafeView({
 }: KeyboardSafeViewProps) {
   const containerRef = useRef<ViewRefTarget>(null);
   const overlap = useKeyboardOverlap(containerRef);
+  const reduceMotion = useMotionPreference();
+  const inset = useSharedValue(0);
+
+  useEffect(() => {
+    if (reduceMotion || overlap === 0) {
+      inset.value = withTiming(overlap, {
+        duration: reduceMotion ? 0 : MOTION.duration.exit,
+      });
+      return;
+    }
+    inset.value = withTiming(overlap, {
+      duration: MOTION.duration.layout,
+    });
+  }, [inset, overlap, reduceMotion]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    paddingBottom: inset.value,
+  }));
 
   return (
-    <View
+    <Animated.View
       ref={containerRef}
-      style={[
-        styles.base,
-        style,
-        overlap > 0 ? { paddingBottom: overlap } : undefined,
-      ]}
+      collapsable={false}
+      style={[styles.base, style, animatedStyle]}
       {...props}
     >
       {children}
-    </View>
+    </Animated.View>
   );
 }
 

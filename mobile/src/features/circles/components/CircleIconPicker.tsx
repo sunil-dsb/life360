@@ -38,16 +38,19 @@ function IconTile({
 
   useEffect(() => {
     if (!animated || reduceMotion) {
+      scale.stopAnimation();
       scale.setValue(1);
-      return;
+      return undefined;
     }
-    Animated.spring(scale, {
+    const animation = Animated.spring(scale, {
       toValue: selected ? 1.08 : 1,
       damping: 13,
       stiffness: 220,
       mass: 0.7,
       useNativeDriver: true,
-    }).start();
+    });
+    animation.start();
+    return () => animation.stop();
   }, [animated, reduceMotion, scale, selected]);
 
   const tile = (
@@ -55,7 +58,7 @@ function IconTile({
       style={[styles.item, selected && styles.itemSelected]}
       onPress={() => onSelect(preset.key)}
       disabled={disabled}
-      reduceMotion={!animated || reduceMotion}
+      reduceMotion={reduceMotion}
       accessibilityRole="button"
       accessibilityLabel={`Select ${preset.label} icon`}
       accessibilityState={{ selected, disabled }}

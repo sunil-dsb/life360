@@ -10,8 +10,14 @@ import {
 } from "react-native";
 import { BlurView } from "expo-blur";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import Animated, { useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
+import Animated, {
+  cancelAnimation,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from "react-native-reanimated";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useMotionPreference } from "@/shared/motion/MotionProvider";
 
 import { useGlassBlurTarget } from "@/shared/components/GlassBlurTarget";
 import {
@@ -94,13 +100,16 @@ export function SosAlertDialog({
 
   // Pulse ring on the SOS badge while the dialog is visible.
   const pulse = useSharedValue(1);
+  const reduceMotion = useMotionPreference();
   useEffect(() => {
-    if (visible) {
+    if (visible && !reduceMotion) {
       pulse.value = withRepeat(withTiming(1.6, { duration: 1400 }), -1, true);
     } else {
+      cancelAnimation(pulse);
       pulse.value = 1;
     }
-  }, [visible, pulse]);
+    return () => cancelAnimation(pulse);
+  }, [visible, pulse, reduceMotion]);
 
   // Vibrate once when the alert first becomes visible.
   const announcedRef = React.useRef(false);
@@ -114,6 +123,8 @@ export function SosAlertDialog({
 
   const [whenText, setWhenText] = useState<string>("just now");
   useEffect(() => {
+    // Do not keep a one-second timer alive while the dialog is hidden.
+    if (!visible) return undefined;
     const tick = () => {
       if (!alert) {
         setWhenText("just now");
@@ -122,14 +133,13 @@ export function SosAlertDialog({
       const delta = Date.now() - alert.receivedAt;
       setWhenText(delta < 10000 ? "just now" : `${Math.round(delta / 1000)}s ago`);
     };
-    // Defer the first tick so setState isn't synchronous in the effect body.
     const handle = setTimeout(tick, 0);
     const interval = setInterval(tick, 1000);
     return () => {
       clearTimeout(handle);
       clearInterval(interval);
     };
-  }, [alert]);
+  }, [alert, visible]);
 
   const senderName = alert?.displayName ?? "A circle member";
   const distanceText = distanceMeters != null
@@ -229,11 +239,12 @@ export function SosAlertDialog({
               accessibilityRole="button"
               accessibilityLabel="Cancel SOS for everyone"
             >
-              {cancelBusy ? (
-                <ActivityIndicator size="small" color={GLASS_RED} />
-              ) : (
+              <View style={styles.cancelSosRow}>
+                {cancelBusy ? (
+                  <ActivityIndicator size="small" color={GLASS_RED} />
+                ) : null}
                 <Text style={styles.cancelSosText}>Cancel SOS for everyone</Text>
-              )}
+              </View>
             </TouchableOpacity>
           </>
         ) : null}
@@ -406,6 +417,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: 10,
   },
+  // keep the cancel button geometry stable when the error appears
   cancelSosButton: {
     marginTop: 12,
     paddingVertical: 10,
@@ -413,6 +425,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     minHeight: 36,
+  },
+  cancelSosRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
   },
   cancelSosText: {
     fontSize: 14,

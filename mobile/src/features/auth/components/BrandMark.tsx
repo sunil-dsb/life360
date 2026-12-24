@@ -20,9 +20,6 @@ import {
 } from "@/features/locations/components/MemberPin";
 import { GLASS_PURPLE } from "@/shared/theme/glass";
 
-/** Deep purple disc colour shared with MemberPin. */
-const PIN_PURPLE = "#240047";
-
 /** Container width keeps the mark centered and prevents layout shifts. */
 const MARK_CONTAINER_WIDTH = 260;
 
@@ -98,12 +95,12 @@ export function BrandMark({
               Animated.timing(rippleScale, {
                 toValue: 1,
                 duration: 1200,
-                useNativeDriver: false,
+                useNativeDriver: true,
               }),
               Animated.timing(rippleOpacity, {
                 toValue: 0,
                 duration: 1200,
-                useNativeDriver: false,
+                useNativeDriver: true,
               }),
             ]),
             Animated.delay(600),
@@ -111,12 +108,12 @@ export function BrandMark({
               Animated.timing(rippleScale, {
                 toValue: 0,
                 duration: 1,
-                useNativeDriver: false,
+                useNativeDriver: true,
               }),
               Animated.timing(rippleOpacity, {
                 toValue: 1,
                 duration: 1,
-                useNativeDriver: false,
+                useNativeDriver: true,
               }),
             ]),
             Animated.delay(600),

@@ -15,6 +15,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import houseIcon from "../../../../assets/place-home.png";
 import { buildCallout } from "@/features/locations/utils/callout";
 import type { MemberPresence, MemberLocation } from "@/features/locations/types";
+import { Presence } from "@/shared/components/Presence";
 import {
   PIN_DISC_CENTER_Y,
   PIN_HEIGHT,
@@ -52,6 +53,7 @@ export function MemberCallout({
   member,
   pinOffsetDp,
   isThreaded = false,
+  hidden = false,
   onPress,
 }: ViewProps & {
   mapRef: React.RefObject<MapRef | null> | null;
@@ -67,34 +69,46 @@ export function MemberCallout({
    */
   pinOffsetDp?: { x: number; y: number };
   isThreaded?: boolean;
+  /** True while the map camera is moving: the pill fades out instead of chasing it. */
+  hidden?: boolean;
   onPress?: () => void;
 }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
-  const [pixel, setPixel] = useState<{ x: number; y: number } | null>(null);
+  const pinOffsetX = pinOffsetDp?.x ?? 0;
+  const pinOffsetY = pinOffsetDp?.y ?? 0;
+  const projectionKey = `${lng}|${lat}|${pinOffsetX}|${pinOffsetY}|${cameraKey}`;
+  const [pixel, setPixel] = useState<{
+    x: number;
+    y: number;
+    key: string;
+  } | null>(null);
   const [pillSize, setPillSize] = useState<{
     width: number;
     height: number;
   } | null>(null);
 
-  const pinOffsetX = pinOffsetDp?.x ?? 0;
-  const pinOffsetY = pinOffsetDp?.y ?? 0;
-  const projectPosition = useCallback(async () => {
-    const current = mapRef?.current ?? null;
-    if (!current) return;
-    try {
-      const p: PixelPoint = await current.project([lng, lat]);
-      setPixel({
-        x: p[0] + pinOffsetX,
-        y: p[1] + pinOffsetY,
-      });
-    } catch {
-      // projection not ready yet
-    }
-  }, [mapRef, lng, lat, pinOffsetX, pinOffsetY]);
-
+  // Re-project only after the camera settles (cameraKey changes once on
+  // regionDidChange). The key stamp keeps the previous position on screen
+  // during panning so the pill never trails the map frame-by-frame.
   useEffect(() => {
-    void projectPosition();
-  }, [projectPosition, cameraKey]);
+    const current = mapRef?.current ?? null;
+    if (!current) return undefined;
+    let cancelled = false;
+    current
+      .project([lng, lat])
+      .then((p: PixelPoint) => {
+        if (cancelled) return;
+        setPixel({
+          x: p[0] + pinOffsetX,
+          y: p[1] + pinOffsetY,
+          key: projectionKey,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [mapRef, lng, lat, pinOffsetX, pinOffsetY, projectionKey]);
 
   const handlePillLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -113,12 +127,12 @@ export function MemberCallout({
     pixel.x < screenWidth + PIN_WIDTH &&
     pixel.y > -PIN_HEIGHT &&
     pixel.y < screenHeight + PIN_HEIGHT;
+  const visible = !hidden && !!pixel && pixel.key === projectionKey && onScreen;
 
-  if (!member || !content || !pixel || !onScreen) return null;
+  if (!member || !content || !pixel) return null;
 
   const pillWidth = pillSize?.width ?? 0;
   const pillHeight = pillSize?.height ?? 0;
-  const measured = pillSize != null;
 
   const discCenterY =
     pixel.y - (isThreaded ? PIN_THREADED_DISC_CENTER_Y : PIN_DISC_CENTER_Y);
@@ -152,15 +166,24 @@ export function MemberCallout({
   );
 
   return (
-    <View
-      pointerEvents="box-none"
-      style={[styles.container, { left, top, opacity: measured ? 1 : 0 }]}
+    <Presence
+      visible={visible}
+      from="bottom"
+      distance={6}
+      duration={160}
+      exitDuration={130}
+      style={[styles.container, { left, top }]}
+      pointerEvents={visible ? "box-none" : "none"}
     >
       <TouchableOpacity
         activeOpacity={0.85}
         onPress={onPress}
         onLayout={handlePillLayout}
-        style={[styles.pill, { maxWidth: screenWidth - SCREEN_MARGIN * 2 }]}
+        style={[
+          styles.pill,
+          { maxWidth: screenWidth - SCREEN_MARGIN * 2 },
+          pillSize == null && { opacity: 0 },
+        ]}
         accessibilityRole="button"
         accessibilityLabel={`${content.label}, ${content.value}`}
       >
@@ -174,7 +197,7 @@ export function MemberCallout({
           </Text>
         </View>
       </TouchableOpacity>
-    </View>
+    </Presence>
   );
 }
 

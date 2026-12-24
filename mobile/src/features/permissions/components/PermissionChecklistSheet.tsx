@@ -296,8 +296,6 @@ export function PermissionChecklistSheet({
     ]
   );
 
-  if (!visible) return null;
-
   return (
     <Modal
       visible={visible}

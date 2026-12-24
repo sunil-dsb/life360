@@ -25,6 +25,7 @@ import {
 } from "@/features/locations/services/sharing";
 import { getSharingPaused, getSharingSyncPending } from "@/lib/db";
 import {
+  Collapsible,
   GlassButton,
   SolidSurface,
   hideDialog,
@@ -242,24 +243,27 @@ export default function SettingsScreen() {
                 When off, this device stops sending your location. Your circle will
                 see that you paused sharing.
               </Text>
-              {sharingSyncPending &&
-                (connStatus === "offline" ? (
-                  <Text style={styles.syncHint}>
-                    Saved on this device. Will update your circle when you&apos;re back online.
-                  </Text>
-                ) : (
-                  <TouchableOpacity
-                    activeOpacity={0.7}
-                    disabled={sharingBusy}
-                    onPress={() => void handleRetrySharingSync()}
-                    accessibilityRole="button"
-                    accessibilityLabel="Retry syncing location sharing state"
-                  >
+              <Collapsible open={sharingSyncPending}>
+                {sharingSyncPending ? (
+                  connStatus === "offline" ? (
                     <Text style={styles.syncHint}>
-                      Waiting to sync with your circle. Tap to retry.
+                      Saved on this device. Will update your circle when you&apos;re back online.
                     </Text>
-                  </TouchableOpacity>
-                ))}
+                  ) : (
+                    <TouchableOpacity
+                      activeOpacity={0.7}
+                      disabled={sharingBusy}
+                      onPress={() => void handleRetrySharingSync()}
+                      accessibilityRole="button"
+                      accessibilityLabel="Retry syncing location sharing state"
+                    >
+                      <Text style={styles.syncHint}>
+                        Waiting to sync with your circle. Tap to retry.
+                      </Text>
+                    </TouchableOpacity>
+                  )
+                ) : null}
+              </Collapsible>
             </View>
             <Switch
               value={!sharingPaused}

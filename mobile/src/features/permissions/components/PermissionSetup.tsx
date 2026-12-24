@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { BrandMark } from "@/features/auth/components/BrandMark";
 import { OnboardingProgress } from "@/features/auth/components/OnboardingProgress";
+import { AnimatedHeightView } from "@/shared/components";
 import { useReduceMotionEnabled } from "@/shared/hooks/useReduceMotionEnabled";
 import { glassSheet } from "@/shared/theme/glass";
 
@@ -60,13 +61,13 @@ export function PermissionSetup({
             <BrandMark compact onDark />
           </View>
           <View style={glassSheet()}>
-            <View style={styles.sheetContent}>
+            <AnimatedHeightView contentStyle={styles.sheetContent}>
               <OnboardingProgress activeIndex={3} reduceMotion={reduceMotion} />
               <PermissionStepper
                 reduceMotion={reduceMotion}
                 onFinish={handleFinish}
               />
-            </View>
+            </AnimatedHeightView>
           </View>
         </View>
       </ScrollView>

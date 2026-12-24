@@ -38,6 +38,7 @@ import {
 import { updateCircleIcon } from "@/features/circles/services/circles";
 
 import {
+  AnimatedHeightView,
   GlassButton,
   GlassTextField,
   KeyboardSafeView,
@@ -360,7 +361,7 @@ export default function OnboardingScreen() {
             </View>
 
             <View style={glassSheet()}>
-              <View style={styles.sheetContent}>
+              <AnimatedHeightView contentStyle={styles.sheetContent}>
                 <OnboardingProgress
                   activeIndex={isPermissionsStep ? 3 : isCircleStep ? 2 : 1}
                   reduceMotion={reduceMotion}
@@ -503,7 +504,7 @@ export default function OnboardingScreen() {
                     </View>
                   </Reveal>
                 ) : null}
-              </View>
+              </AnimatedHeightView>
             </View>
           </View>
         </ScrollView>

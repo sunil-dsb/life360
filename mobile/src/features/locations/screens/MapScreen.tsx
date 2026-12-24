@@ -30,7 +30,9 @@ import {
   GlassPill,
   GlassSheet,
   GlassSurface,
+  Presence,
 } from "@/shared/components";
+import { TopScrim } from "@/shared/components/TopScrim";
 import {
   BUTTON_INK_ROSE,
   SCREEN_BACKGROUND,
@@ -103,6 +105,9 @@ import {
   DevPinSimulator,
   MemberCallout,
   MemberSheet,
+  MapVisibilityToggle,
+  MapVisibilityMenu,
+  type MapVisibilityFilter,
   NotificationEventMapOverlay,
   NotificationEventBanner,
   NotificationEventCard,
@@ -233,7 +238,6 @@ export default function MapScreen() {
   const [circleId, setCircleIdState] = useState<string | null>(null);
   const [circleName, setCircleNameState] = useState<string | null>(null);
   const [circleIcon, setCircleIcon] = useState<CircleIcon>(DEFAULT_CIRCLE_ICON);
-  const [circleInviteCode, setCircleInviteCodeState] = useState<string | null>(null);
   const [places, setPlaces] = useState<MapPlace[]>([]);
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
   const [location, setLocation] = useState<Location.LocationObject | null>(null);
@@ -245,6 +249,7 @@ export default function MapScreen() {
   const [locatingStage, setLocatingStage] = useState<"initial" | "stalled" | "gpsOff" | null>(null);
   const [providerStatus, setProviderStatus] = useState<Location.LocationProviderStatus | null>(null);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
+  const [mapFilter, setMapFilter] = useState<MapVisibilityFilter>("both");
 
   const profileScale = useMemo(() => new Animated.Value(1), []);
   const handleProfilePressIn = useCallback(() => {
@@ -271,16 +276,17 @@ export default function MapScreen() {
   const isRetryingRef = useRef(false);
   const [mapStyleId, setMapStyleId] = useState<MapStyleId>("streets");
   const [stylePickerOpen, setStylePickerOpen] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const activeMapStyle =
     MAP_STYLES.find((option) => option.id === mapStyleId) ?? MAP_STYLES[0];
   const mapPitch = activeMapStyle.pitch ?? 0;
   const [orientationLocked, setOrientationLocked] = useState(true);
-  const [mapBearing, setMapBearing] = useState(0);
-  const [mapPitchState, setMapPitchState] = useState(mapPitch);
+  const [orientationMisaligned, setOrientationMisaligned] = useState(false);
   const orientationRef = useRef({ bearing: 0, pitch: mapPitch });
-  const orientationMisaligned =
-    Math.abs(mapBearing) > 0.5 || Math.abs(mapPitchState - mapPitch) > 0.5;
 
+  // Store camera orientation in a ref and only touch React state when the
+  // compass reset button's visibility actually flips. Updating state every
+  // region event re-rendered the whole map screen on every frame of a rotate.
   const syncMapOrientation = useCallback(
     (next: { bearing?: number; pitch?: number }) => {
       const prev = orientationRef.current;
@@ -296,11 +302,24 @@ export default function MapScreen() {
         return;
       }
       orientationRef.current = { bearing, pitch };
-      setMapBearing(bearing);
-      setMapPitchState(pitch);
+      const misaligned =
+        Math.abs(bearing) > 0.5 || Math.abs(pitch - mapPitch) > 0.5;
+      setOrientationMisaligned((current) =>
+        current === misaligned ? current : misaligned
+      );
     },
-    []
+    [mapPitch]
   );
+
+  // True while the map camera is moving. The callout hides during motion and
+  // re-projects once the camera settles instead of chasing every frame.
+  const [mapMoving, setMapMoving] = useState(false);
+  const mapMovingRef = useRef(false);
+  const markMapMoving = useCallback((moving: boolean) => {
+    if (mapMovingRef.current === moving) return;
+    mapMovingRef.current = moving;
+    setMapMoving(moving);
+  }, []);
 
   const resetMapAlignment = useCallback(() => {
     cameraRef.current?.setStop({
@@ -347,6 +366,7 @@ export default function MapScreen() {
   // Permission setup + permission sheet state.
   const bootComplete = useAppBootStore((s) => s.bootComplete);
   const permissionSetupDone = usePermissionStore((s) => s.setupDone);
+  const permissionSetupHydrated = usePermissionStore((s) => s.hydrated);
   const [showChecklistSheet, setShowChecklistSheet] = useState(false);
   const [missingKeys, setMissingKeys] = useState<string[]>([]);
   const [permissionState, setPermissionState] = useState<PermissionState | null>(null);
@@ -407,8 +427,8 @@ export default function MapScreen() {
   // map-load callbacks that call markMapReady() can never fire. Mark ready now
   // so BootSplash completes and reveals PermissionSetup underneath.
   useEffect(() => {
-    if (!permissionSetupDone) markMapReady();
-  }, [permissionSetupDone, markMapReady]);
+    if (permissionSetupHydrated && !permissionSetupDone) markMapReady();
+  }, [permissionSetupDone, permissionSetupHydrated, markMapReady]);
 
   const [myUserId, setMyUserId] = useState<string | null>(null);
   const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
@@ -428,7 +448,6 @@ export default function MapScreen() {
     (circle: any) => {
       setCircleNameState(circle.name);
       setCircleIcon(normalizeCircleIcon(circle.icon));
-      setCircleInviteCodeState(circle.inviteCode ?? null);
       if (circle.callerRole) {
         setMyRole((circle.callerRole === "admin" ? "admin" : "member") as "admin" | "member");
       }
@@ -486,6 +505,8 @@ export default function MapScreen() {
   // --- Place geofence circles and pins ---
   const handlePlacePress = useCallback((place: MapPlace) => {
     clearEventFocus(false);
+    setMapFilter("both");
+    setFilterMenuOpen(false);
     setSelectedPlaceId(place.id);
     setSelectedMember(null);
     setPlaceEventsReloadKey((k) => k + 1);
@@ -526,8 +547,16 @@ export default function MapScreen() {
     [eventFocusTheme?.isPlaceEvent, eventPlaceId, places]
   );
 
+  // The layer filter never hides event/SOS content: while an event is focused,
+  // both layers remain available and the filter pill is hidden.
+  const eventFocusActive = eventFocus !== null;
+  const showPlacesOnMap = eventFocusActive || mapFilter !== "people";
+  const showPeopleOnMap = eventFocusActive || mapFilter !== "places";
+
   const activeSelectedPlaceId =
-    selectedPlaceId && places.some((place) => place.id === selectedPlaceId)
+    showPlacesOnMap &&
+    selectedPlaceId &&
+    places.some((place) => place.id === selectedPlaceId)
       ? selectedPlaceId
       : null;
   const activeSelectedPlace = activeSelectedPlaceId
@@ -555,15 +584,15 @@ export default function MapScreen() {
       ? eventFocusTheme?.badgeLabel ?? null
       : null;
 
-  const placeCircles = (
+  const placeCircles = showPlacesOnMap ? (
     <PlaceCircles
       places={places}
       selectedPlaceId={activeSelectedPlaceId}
       accentColor={placeCircleAccent}
       dashed={Boolean(placeCircleAccent)}
     />
-  );
-  const placeMarkers = (
+  ) : null;
+  const placeMarkers = showPlacesOnMap ? (
     <PlaceMarkers
       places={places}
       selectedPlaceId={activeSelectedPlaceId}
@@ -573,12 +602,12 @@ export default function MapScreen() {
       selectedLabelPrefix={placeMarkerPrefix}
       onPlacePress={handlePlacePress}
     />
-  );
+  ) : null;
 
   // --- My marker: skip it when our own member pin already marks us ---
   const showMyDot = location != null && !(myUserId && members[myUserId]);
   const myDotDimmed = Boolean(eventFocus && eventFocus.focus.userId !== myUserId);
-  const myMarker = showMyDot && location ? (
+  const myMarker = showPeopleOnMap && showMyDot && location ? (
     <Marker
       id="me"
       lngLat={[location.coords.longitude, location.coords.latitude]}
@@ -610,16 +639,18 @@ export default function MapScreen() {
     return ids;
   }, [eventFocusUserId, selectedMember, sosAlertUserId]);
 
-  const memberDeselectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closingMemberIdRef = useRef<string | null>(null);
 
   const cancelPendingMemberDeselect = useCallback(() => {
-    if (memberDeselectTimerRef.current) {
-      clearTimeout(memberDeselectTimerRef.current);
-      memberDeselectTimerRef.current = null;
-    }
+    closingMemberIdRef.current = null;
   }, []);
 
-  useEffect(() => cancelPendingMemberDeselect, [cancelPendingMemberDeselect]);
+  const handleMemberSheetClosed = useCallback(() => {
+    const closingId = closingMemberIdRef.current;
+    closingMemberIdRef.current = null;
+    if (!closingId) return;
+    setSelectedMember((curr) => (curr === closingId ? null : curr));
+  }, []);
 
   const clearSelectedMember = useCallback(() => {
     cancelPendingMemberDeselect();
@@ -629,18 +660,14 @@ export default function MapScreen() {
 
   const closeMemberSheet = useCallback(() => {
     cancelPendingMemberDeselect();
-    const closingId = selectedMember;
+    closingMemberIdRef.current = selectedMember;
     setActivePanel(null);
-    if (!closingId) return;
-    // Let GlassSheet finish its 220ms exit slide before clearing member selection.
-    memberDeselectTimerRef.current = setTimeout(() => {
-      memberDeselectTimerRef.current = null;
-      setSelectedMember((curr) => (curr === closingId ? null : curr));
-    }, 240);
   }, [cancelPendingMemberDeselect, selectedMember]);
 
   const handleSelectMemberFromFan = useCallback((userId: string) => {
     clearEventFocus();
+    setMapFilter("both");
+    setFilterMenuOpen(false);
     cancelPendingMemberDeselect();
     setSelectedPlaceId(null);
     setSelectedMember(userId);
@@ -673,6 +700,7 @@ export default function MapScreen() {
     mapRef,
     cameraRef,
     mapReady,
+    enabled: showPeopleOnMap,
     members: renderableMembers,
     excludeUserIds: excludeFromGrouping,
     windowWidth,
@@ -680,6 +708,49 @@ export default function MapScreen() {
     safeInsets: mapSafeInsets,
     onSelectMember: handleSelectMemberFromFan,
   });
+
+  const handleMapFilterChange = useCallback(
+    (next: MapVisibilityFilter) => {
+      setFilterMenuOpen(false);
+      if (next === mapFilter) return;
+      if (next === "places") {
+        // People will be hidden: drop any member-specific map UI.
+        dismissFan();
+        clearSelectedMember();
+      } else if (next === "people") {
+        // Places will be hidden: drop the selected place and its sheet.
+        dismissFan();
+        if (selectedPlaceId) {
+          setSelectedPlaceId(null);
+          setActivePanel((prev) => (prev === "place-events" ? null : prev));
+        }
+      }
+      setStylePickerOpen(false);
+      setMapFilter(next);
+    },
+    [clearSelectedMember, dismissFan, mapFilter, selectedPlaceId]
+  );
+
+  const handleFilterMenuOpenChange = useCallback((open: boolean) => {
+    setFilterMenuOpen(open);
+    if (open) {
+      setStylePickerOpen(false);
+      setActivePanel((prev) => (prev === "circle-menu" ? null : prev));
+    }
+  }, []);
+
+  // Outside taps are captured by a transparent layer while either map popover
+  // is open. Only close the circle menu when it is the active panel so open
+  // sheets are never dismissed by this helper.
+  const dismissPopovers = useCallback(() => {
+    setFilterMenuOpen(false);
+    setActivePanel((prev) => (prev === "circle-menu" ? null : prev));
+  }, []);
+
+  const circleMenuOpen = activePanel === "circle-menu";
+  const filterMenuVisible =
+    filterMenuOpen && activePanel === null && !eventFocus;
+  const hasOpenPopover = circleMenuOpen || filterMenuVisible;
 
   const resolveMemberProfile = useCallback(
     (member: any) => {
@@ -693,82 +764,95 @@ export default function MapScreen() {
     [authUserId, authStatus, myAvatarUrl, myDisplayName]
   );
 
-  const clusterMarkers = memberClusters.map((cluster) => (
-    <MemberClusterPin
-      key={cluster.id}
-      id={cluster.id}
-      lat={cluster.centerLngLat[1]}
-      lng={cluster.centerLngLat[0]}
-      dimmed={Boolean(eventFocus)}
-      members={cluster.members.map((m) => {
-        const resolved = resolveMemberProfile(m.member);
-        return {
-          userId: m.userId,
-          displayName: resolved.displayName,
-          avatarUrl: resolved.avatarUrl,
-        };
-      })}
-      onPress={() => {
-        clearEventFocus();
-        handleClusterPress(cluster);
-      }}
-    />
-  ));
+  const clusterMarkers = showPeopleOnMap
+    ? memberClusters.map((cluster) => (
+        <MemberClusterPin
+          key={cluster.id}
+          id={cluster.id}
+          lat={cluster.centerLngLat[1]}
+          lng={cluster.centerLngLat[0]}
+          dimmed={Boolean(eventFocus)}
+          members={cluster.members.map((m) => {
+            const resolved = resolveMemberProfile(m.member);
+            return {
+              userId: m.userId,
+              displayName: resolved.displayName,
+              avatarUrl: resolved.avatarUrl,
+            };
+          })}
+          onPress={() => {
+            setMapFilter("both");
+            setFilterMenuOpen(false);
+            clearEventFocus();
+            handleClusterPress(cluster);
+          }}
+        />
+      ))
+    : null;
 
-  const memberMarkers = groupedSingles.map((member: any) => {
-    const isSelected = selectedMember === member.userId;
-    const isUrgent = sosAlertUserId === member.userId;
-    const isDimmed = Boolean(eventFocus && member.userId !== eventFocusUserId);
-    const hideLabelNearFocusedPlace = Boolean(
-      eventFocusTheme?.isPlaceEvent &&
-        activeEventPlace &&
-        member.userId === eventFocusUserId &&
-        haversineMeters(
-          member.lat,
-          member.lng,
-          activeEventPlace.lat,
-          activeEventPlace.lng
-        ) <= 220
-    );
-    const resolved = resolveMemberProfile(member);
-    return (
-      <MemberPin
-        key={member.userId}
-        userId={member.userId}
-        lat={member.lat}
-        lng={member.lng}
-        initials={(resolved.displayName ?? member.userId ?? "?").charAt(0).toUpperCase()}
-        displayName={resolved.displayName}
-        avatarUrl={resolved.avatarUrl}
-        batteryLevel={member.batteryLevel}
-        isCharging={member.isCharging}
-        lastSeenAt={member.lastSeenAt}
-        status={member.status}
-        sharingPaused={member.sharingPaused === true}
-        isSelected={isSelected}
-        isUrgent={isUrgent}
-        dimmed={isDimmed}
-        showLabel={!hideLabelNearFocusedPlace}
-        onPress={() => {
-          clearEventFocus();
-          dismissFan();
-          setSelectedPlaceId(null);
-          if (selectedMember === member.userId) {
-            clearSelectedMember();
-            return;
-          }
-          cancelPendingMemberDeselect();
-          setSelectedMember(member.userId);
-          setActivePanel("member");
-        }}
-      />
-    );
-  });
+  const memberMarkers = showPeopleOnMap
+    ? groupedSingles.map((member: any) => {
+        const isSelected = selectedMember === member.userId;
+        const isUrgent = sosAlertUserId === member.userId;
+        const isDimmed = Boolean(
+          eventFocus && member.userId !== eventFocusUserId
+        );
+        const hideLabelNearFocusedPlace = Boolean(
+          eventFocusTheme?.isPlaceEvent &&
+            activeEventPlace &&
+            member.userId === eventFocusUserId &&
+            haversineMeters(
+              member.lat,
+              member.lng,
+              activeEventPlace.lat,
+              activeEventPlace.lng
+            ) <= 220
+        );
+        const resolved = resolveMemberProfile(member);
+        return (
+          <MemberPin
+            key={member.userId}
+            userId={member.userId}
+            lat={member.lat}
+            lng={member.lng}
+            initials={(resolved.displayName ?? member.userId ?? "?")
+              .charAt(0)
+              .toUpperCase()}
+            displayName={resolved.displayName}
+            avatarUrl={resolved.avatarUrl}
+            batteryLevel={member.batteryLevel}
+            isCharging={member.isCharging}
+            lastSeenAt={member.lastSeenAt}
+            status={member.status}
+            sharingPaused={member.sharingPaused === true}
+            isSelected={isSelected}
+            isUrgent={isUrgent}
+            dimmed={isDimmed}
+            showLabel={!hideLabelNearFocusedPlace}
+            mapRef={mapRef}
+            onPress={() => {
+              setMapFilter("both");
+              setFilterMenuOpen(false);
+              clearEventFocus();
+              dismissFan();
+              setSelectedPlaceId(null);
+              if (selectedMember === member.userId) {
+                clearSelectedMember();
+                return;
+              }
+              cancelPendingMemberDeselect();
+              setSelectedMember(member.userId);
+              setActivePanel("member");
+            }}
+          />
+        );
+      })
+    : null;
 
   // --- Selected member radius circle (GeoJSON layer) ---
-  const selectedMemberData = membersArray.find(
-    (m: any) => m.userId === selectedMember
-  );
+  const selectedMemberData = showPeopleOnMap
+    ? membersArray.find((m: any) => m.userId === selectedMember)
+    : undefined;
 
   const calloutLngLat: [number, number] | null = selectedMemberData
     ? [selectedMemberData.lng, selectedMemberData.lat]
@@ -939,6 +1023,7 @@ export default function MapScreen() {
   }, []);
 
   const handleRecenterPress = useCallback(() => {
+    setFilterMenuOpen(false);
     if (permissionDenied) {
       openPermissionChecklist();
       return;
@@ -949,6 +1034,7 @@ export default function MapScreen() {
   const handleMemberFocus = (userId: string) => {
     const m = membersArray.find((x) => x.userId === userId);
     if (!m) return;
+    setMapFilter("both");
     dismissFan();
     cancelPendingMemberDeselect();
     setActivePanel(null);
@@ -1257,10 +1343,13 @@ export default function MapScreen() {
   // --- Center camera on first GPS fix after map loads ---
   useEffect(() => {
     if (!mapReady || centeredOnce.current || !location) return;
-    cameraRef.current?.jumpTo({
+    // Ease the first centering instead of snapping after the splash lifts.
+    cameraRef.current?.flyTo({
       center: [location.coords.longitude, location.coords.latitude],
       zoom: APP_CONFIG.defaultMapZoom,
       pitch: mapPitch,
+      duration: 520,
+      easing: "ease",
     });
     centeredOnce.current = true;
   }, [mapReady, location, mapPitch]);
@@ -1321,7 +1410,6 @@ export default function MapScreen() {
     try {
       const circle = await apiGetCircle(circleId);
       if (circle) {
-        setCircleInviteCodeState(circle.inviteCode ?? null);
         applyCircle(circle);
       }
     } catch (err) {
@@ -1427,6 +1515,7 @@ export default function MapScreen() {
       if (isNotificationEventFocus(focusTarget)) {
         dismissFan();
         cancelPendingMemberDeselect();
+        setFilterMenuOpen(false);
         setSelectedMember(null);
         setActivePanel(null);
         const focusId = ++eventFocusSeqRef.current;
@@ -1500,6 +1589,8 @@ export default function MapScreen() {
 
       if (!latest) return;
       clearEventFocus();
+      setMapFilter("both");
+      setFilterMenuOpen(false);
       setSelectedPlaceId(null);
 
       const matched = focusTarget.userId
@@ -1768,6 +1859,8 @@ export default function MapScreen() {
   const handleEventSecondaryAction = useCallback(() => {
     if (!eventFocus) return;
     if (eventFocusTheme?.isPlaceEvent && activeEventPlace) {
+      setMapFilter("both");
+      setFilterMenuOpen(false);
       setSelectedPlaceId(activeEventPlace.id);
       setPlaceEventsReloadKey((k) => k + 1);
       clearEventFocus(false);
@@ -2159,7 +2252,6 @@ export default function MapScreen() {
         setCircleError(null);
         const circle = await apiGetCircle(id);
         if (circle) {
-          setCircleInviteCodeState(circle.inviteCode ?? null);
           applyCircle(circle);
         }
       } catch (err) {
@@ -2309,6 +2401,7 @@ export default function MapScreen() {
   const handleSOS = useCallback(async () => {
     if (!circleId || (!location && !myActiveSos)) return;
     clearEventFocus();
+    setFilterMenuOpen(false);
     setActivePanel("sos");
   }, [circleId, clearEventFocus, location, myActiveSos]);
 
@@ -2357,6 +2450,8 @@ export default function MapScreen() {
         current && current.userId === alert.userId ? null : current
       );
       if (alert.lat != null && alert.lng != null) {
+        setMapFilter("both");
+        setFilterMenuOpen(false);
         dismissFan();
         focusCamera(alert.lat, alert.lng, 16);
         // Only open the member sheet if we already know this member; the
@@ -2379,6 +2474,8 @@ export default function MapScreen() {
       setActivePanel(null);
       setSelectedPlaceId(null);
       if (item.lat == null || item.lng == null) return;
+      setMapFilter("both");
+      setFilterMenuOpen(false);
       dismissFan();
       focusCamera(item.lat, item.lng, 16);
       const member = Object.values(members)
@@ -2393,7 +2490,12 @@ export default function MapScreen() {
   );
 
   // Permission setup overlay: shown on first launch before the map is usable.
-  // Wait for the boot splash to finish so its Modal cannot appear above it.
+  // Wait for persisted flags first so returning users never see the setup
+  // screen flash for a frame while hydration resolves.
+  if (!permissionSetupHydrated) {
+    return <View style={{ flex: 1, backgroundColor: "#240047" }} />;
+  }
+
   if (!permissionSetupDone) {
     return (
       <View style={{ flex: 1, backgroundColor: "#240047" }}>
@@ -2436,26 +2538,32 @@ export default function MapScreen() {
             markMapReady();
           }}
           onRegionWillChange={(e) => {
+            markMapMoving(true);
             onFanRegionWillChange(e.nativeEvent.userInteraction);
           }}
           onRegionIsChanging={(e) => {
-            if (selectedMember) {
-              setCameraKey((k) => k + 1);
-            }
+            markMapMoving(true);
             syncMapOrientation(e.nativeEvent);
             onFanRegionIsChanging(e.nativeEvent.userInteraction);
           }}
           onRegionDidChange={(e) => {
+            // Only settle-time updates: bump the callout projection key once
+            // per gesture/animation, never on every region frame.
             if (selectedMember) {
               setCameraKey((k) => k + 1);
             }
             syncMapOrientation(e.nativeEvent);
             onFanRegionDidChange();
+            markMapMoving(false);
           }}
           onPress={() => {
             const hadFan = dismissFan();
             setSelectedPlaceId(null);
             setStylePickerOpen(false);
+            setFilterMenuOpen(false);
+            setActivePanel((prev) =>
+              prev === "circle-menu" ? null : prev
+            );
             if (!hadFan) {
               clearSelectedMember();
             }
@@ -2521,7 +2629,7 @@ export default function MapScreen() {
         </Map>
       }>
 
-        {activeFan && (
+        {showPeopleOnMap && activeFan && (
           <PinFanOverlay
             key={activeFan.openId}
             spotPoint={activeFan.spotPoint}
@@ -2545,22 +2653,33 @@ export default function MapScreen() {
           />
         )}
 
+        <TopScrim />
+
         {/* Header: circle menu (left) + notification bell & profile avatar (right) */}
-        <View style={[styles.header, { top: insets.top + 8 }]}>
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.header,
+            circleMenuOpen && styles.headerRaised,
+            { top: insets.top + 8 },
+          ]}
+        >
           <CircleMenu
-            open={activePanel === "circle-menu"}
-            onOpenChange={(open) => setActivePanel(open ? "circle-menu" : null)}
+            open={circleMenuOpen}
+            onOpenChange={(open) => {
+              setFilterMenuOpen(false);
+              setActivePanel(open ? "circle-menu" : null);
+            }}
             circleId={circleId}
             circleName={circleName}
             circleIcon={circleIcon}
-            inviteCode={circleInviteCode}
             memberCount={membersArray.length}
             onCircleChange={handleCircleChange}
             onSettings={() => router.push("/circle-settings")}
             onJoinCircle={() => router.push("/join-circle")}
             onCreateCircle={() => router.push("/create-circle")}
           />
-          <View style={styles.headerRightActions}>
+          <View pointerEvents="box-none" style={styles.headerRightActions}>
             <View style={styles.bellWrap}>
               <GlassIconButton
                 icon="notifications-outline"
@@ -2569,7 +2688,10 @@ export default function MapScreen() {
                     ? `Notifications, ${unreadNotificationCount} unread`
                     : "Notifications"
                 }
-                onPress={() => router.push("/notifications")}
+                onPress={() => {
+                  dismissPopovers();
+                  router.push("/notifications");
+                }}
                 tint={GLASS_INK}
               />
               {unreadNotificationCount > 0 && (
@@ -2587,7 +2709,10 @@ export default function MapScreen() {
               style={styles.profilePressable}
               onPressIn={handleProfilePressIn}
               onPressOut={handleProfilePressOut}
-              onPress={() => router.push("/settings")}
+              onPress={() => {
+                dismissPopovers();
+                router.push("/settings");
+              }}
             >
               <Animated.View
                 style={[
@@ -2609,24 +2734,55 @@ export default function MapScreen() {
         </View>
 
         {/* Top floating Event Mode indicator when inspecting a notification */}
-        {eventFocus && eventFocusTheme && (
-          <View style={[styles.eventBannerWrap, { top: insets.top + 64 }]}>
+        <Presence
+          visible={!!(eventFocus && eventFocusTheme)}
+          from="top"
+          distance={10}
+          style={[styles.eventBannerWrap, { top: insets.top + 64 }]}
+        >
+          {eventFocus && eventFocusTheme ? (
             <NotificationEventBanner
               theme={eventFocusTheme}
               timeLabel={eventTimeLabel}
               onClose={() => clearEventFocus()}
             />
-          </View>
-        )}
+          ) : null}
+        </Presence>
+
+        {/* Places-only empty hint */}
+        {!eventFocus &&
+          mapFilter === "places" &&
+          places.length === 0 &&
+          !placeEventBanner && (
+            <View style={[styles.noPlacesWrap, { top: insets.top + 64 }]}>
+              <GlassPill
+                compact
+                onPress={() => router.push("/places")}
+                accessibilityLabel="No places yet. Add a place"
+              >
+                <Ionicons
+                  name="add-circle-outline"
+                  size={16}
+                  color={GLASS_PURPLE}
+                />
+                <Text style={styles.noPlacesText}>
+                  No places yet · Add a place
+                </Text>
+              </GlassPill>
+            </View>
+          )}
 
         {/* Place arrival/left banner (foreground only; hidden while inspecting an alert) */}
-        {!eventFocus && placeEventBanner && (
-          <View style={[styles.placeEventWrap, { top: insets.top + 64 }]}>
-            <GlassPill>
-              <Text style={styles.placeEventText}>{placeEventBanner}</Text>
-            </GlassPill>
-          </View>
-        )}
+        <Presence
+          visible={!eventFocus && !!placeEventBanner}
+          from="top"
+          distance={10}
+          style={[styles.placeEventWrap, { top: insets.top + 64 }]}
+        >
+          <GlassPill>
+            <Text style={styles.placeEventText}>{placeEventBanner ?? ""}</Text>
+          </GlassPill>
+        </Presence>
 
         {/* Right stack: locate / layers / plus */}
         <View style={[styles.rightStack, { top: insets.top + 64 }]}>
@@ -2645,11 +2801,24 @@ export default function MapScreen() {
             icon="layers-outline"
             accessibilityLabel="Map style"
             accessibilityState={{ expanded: stylePickerOpen }}
-            onPress={() => setStylePickerOpen((open) => !open)}
+            onPress={() => {
+              setFilterMenuOpen(false);
+              setStylePickerOpen((open) => !open);
+            }}
             tint={GLASS_INK}
           />
-          {stylePickerOpen && (
-            <GlassSurface style={[styles.styleMenu, glassSurface()]} tint="default">
+          <Presence
+            visible={stylePickerOpen}
+            from="top"
+            distance={8}
+            duration={200}
+            exitDuration={150}
+            style={styles.styleMenu}
+          >
+            <GlassSurface
+              style={[glassSurface(), { width: "100%" }]}
+              tint="default"
+            >
               <ScrollView
                 style={{ maxHeight: Math.min(460, windowHeight * 0.6) }}
                 showsVerticalScrollIndicator={false}
@@ -2737,25 +2906,36 @@ export default function MapScreen() {
                 </Pressable>
               </ScrollView>
             </GlassSurface>
-          )}
+          </Presence>
           <GlassIconButton
             icon="add-outline"
             accessibilityLabel="Add place"
-            onPress={() => router.push("/places")}
+            onPress={() => {
+              setFilterMenuOpen(false);
+              router.push("/places");
+            }}
             tint={GLASS_INK_ON_PURPLE}
             wash="purple"
           />
-          {orientationMisaligned && (
-            <GlassIconButton
-              icon="compass-outline"
-              accessibilityLabel="Reset map orientation to north"
-              onPress={resetMapAlignment}
-              tint={GLASS_INK}
-            />
-          )}
+          <Presence
+            visible={orientationMisaligned}
+            from="scale"
+            distance={6}
+            duration={180}
+            exitDuration={130}
+          >
+            {orientationMisaligned ? (
+              <GlassIconButton
+                icon="compass-outline"
+                accessibilityLabel="Reset map orientation to north"
+                onPress={resetMapAlignment}
+                tint={GLASS_INK}
+              />
+            ) : null}
+          </Presence>
         </View>
 
-        {__DEV__ && !eventFocus && (
+        {__DEV__ && !eventFocus && activePanel !== "circle-menu" && (
           <DevPinSimulator
             topOffset={insets.top + 64}
             resolveAnchor={async () => {
@@ -2867,6 +3047,7 @@ export default function MapScreen() {
         ) : (
           <View style={[styles.bottomBar, { bottom: insets.bottom + 20 }]}>
             <GlassPill
+              compact
               onPress={handleSOS}
               wash="rose"
               disabled={!circleId || (!location && !myActiveSos)}
@@ -2882,14 +3063,20 @@ export default function MapScreen() {
               </Text>
             </GlassPill>
             <GlassPill
-              onPress={() => setActivePanel("members")}
+              compact
+              onPress={() => {
+                setFilterMenuOpen(false);
+                setActivePanel("members");
+              }}
               accessibilityLabel="Circle members"
             >
               <Ionicons name="people-outline" size={16} color={GLASS_PURPLE} />
               <Text style={styles.bottomPillText}>Members</Text>
             </GlassPill>
             <GlassPill
+              compact
               onPress={() => {
+                setFilterMenuOpen(false);
                 setSelectedPlaceId(null);
                 setPlaceEventsReloadKey((k) => k + 1);
                 setActivePanel("place-events");
@@ -2899,7 +3086,33 @@ export default function MapScreen() {
               <Ionicons name="pulse-outline" size={16} color={GLASS_INK} />
               <Text style={styles.bottomPillText}>Activity</Text>
             </GlassPill>
+            <View style={styles.bottomFilterWrap}>
+              <MapVisibilityToggle
+                value={mapFilter}
+                open={filterMenuVisible}
+                onOpenChange={handleFilterMenuOpenChange}
+              />
+            </View>
           </View>
+        )}
+
+        {/* Light-dismiss layer: one outside tap closes whichever popover is open. */}
+        {hasOpenPopover && (
+          <Pressable
+            style={styles.popoverDismissLayer}
+            onPress={dismissPopovers}
+            accessible={false}
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+          />
+        )}
+
+        {!eventFocus && (
+          <MapVisibilityMenu
+            value={mapFilter}
+            onChange={handleMapFilterChange}
+            open={filterMenuVisible}
+          />
         )}
 
         {/* Member callout overlay: absolute positioned by pixel projection */}
@@ -2916,6 +3129,7 @@ export default function MapScreen() {
             presence={presence}
             member={selectedMemberData}
             pinOffsetDp={calloutPinOffset}
+            hidden={mapMoving}
             onPress={clearSelectedMember}
           />
         )}
@@ -2924,6 +3138,7 @@ export default function MapScreen() {
         <GlassSheet
           visible={activePanel === "member"}
           onClose={closeMemberSheet}
+          onClosed={handleMemberSheetClosed}
           surface="solid"
         >
           <MemberSheet
@@ -3071,10 +3286,29 @@ const styles = StyleSheet.create({
     position: "absolute",
     left: 16,
     right: 16,
+    zIndex: 10,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     gap: 10,
+  },
+  headerRaised: {
+    // Keep the header's circle trigger and dropdown above the dismiss layer.
+    zIndex: 50,
+  },
+  popoverDismissLayer: {
+    ...StyleSheet.absoluteFill,
+    zIndex: 40,
+  },
+  noPlacesWrap: {
+    position: "absolute",
+    left: 16,
+    zIndex: 4,
+  },
+  noPlacesText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_INK,
   },
   headerRightActions: {
     flexDirection: "row",
@@ -3208,10 +3442,14 @@ const styles = StyleSheet.create({
   bottomBar: {
     position: "absolute",
     left: 16,
-    right: 48,
+    right: 16,
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 6,
+  },
+  bottomFilterWrap: {
+    marginLeft: "auto",
+    zIndex: 5,
   },
   eventCardWrap: {
     position: "absolute",

@@ -193,6 +193,10 @@ export default function NotificationsScreen() {
       if (nextFilter === filter) return;
       setFilter(nextFilter);
       setHasMore(false);
+      setError(null);
+      // Clear the old rows so the filtered list never swaps in place at the
+      // previous scroll offset; loading shows a stable centered state first.
+      setItems([]);
       void loadInitial(nextFilter);
     },
     [filter, loadInitial]
@@ -386,9 +390,11 @@ export default function NotificationsScreen() {
         </View>
       ) : (
         <SectionList
+          key={filter}
           sections={sections}
           keyExtractor={(item) => item.id}
           stickySectionHeadersEnabled={false}
+          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
           contentContainerStyle={[
             styles.listContent,
             sections.length === 0 && styles.emptyListContent,
@@ -625,9 +631,11 @@ const styles = StyleSheet.create({
   itemCard: {
     marginBottom: 10,
     overflow: "hidden",
+    // Always reserve the border width so unread → read never changes height.
+    borderWidth: 1,
+    borderColor: "transparent",
   },
   itemCardUnread: {
-    borderWidth: 1,
     borderColor: "rgba(124, 58, 237, 0.22)",
   },
   itemRow: {

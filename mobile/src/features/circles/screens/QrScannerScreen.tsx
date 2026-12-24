@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   StyleSheet,
@@ -12,7 +12,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
 
-import { GlassButton } from "@/shared/components";
+import { Collapsible, GlassButton } from "@/shared/components";
 import { GLASS_INK_ON_PURPLE, GLASS_PURPLE, GLASS_RADIUS_MD } from "@/shared/theme/glass";
 import { useInviteStore } from "../store/inviteStore";
 import { parseInviteInput } from "../services/invites";
@@ -27,6 +27,12 @@ export default function QrScannerScreen() {
   const [scanError, setScanError] = useState<string | null>(null);
   const handledRef = useRef(false);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, []);
 
   const handleClose = () => {
     if (router.canGoBack()) router.back();
@@ -147,7 +153,13 @@ export default function QrScannerScreen() {
       <View style={[styles.footer, { paddingBottom: insets.bottom + 20 }]}>
         <View style={styles.frame} />
         <Text style={styles.hint}>Point at a SafeCordon invite QR code</Text>
-        {scanError ? <Text style={styles.scanError}>{scanError}</Text> : null}
+        {/* Reserve room for two error lines so showing the message never
+            pushes the scan frame and hint upward. */}
+        <View style={styles.scanErrorSlot}>
+          <Collapsible open={!!scanError}>
+            {scanError ? <Text style={styles.scanError}>{scanError}</Text> : null}
+          </Collapsible>
+        </View>
       </View>
     </View>
   );
@@ -218,6 +230,11 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: GLASS_INK_ON_PURPLE,
     textAlign: "center",
+  },
+  scanErrorSlot: {
+    minHeight: 38,
+    alignSelf: "stretch",
+    justifyContent: "flex-start",
   },
   scanError: {
     fontSize: 14,

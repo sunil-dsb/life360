@@ -1,31 +1,11 @@
-import { AccessibilityInfo } from "react-native";
-import { useEffect, useState } from "react";
+import { useMotionPreference } from "../motion/MotionProvider";
+
+export { MotionProvider, useMotionPreference } from "../motion/MotionProvider";
+export { MOTION } from "../motion/tokens";
 
 /**
- * System reduce-motion setting, tracked live. Animations that honour it
- * snap instantly instead of moving when this is true.
+ * Backwards-compatible alias for the shared live reduce-motion preference.
  */
 export function useReduceMotionEnabled(): boolean {
-  const [enabled, setEnabled] = useState(false);
-
-  useEffect(() => {
-    let mounted = true;
-    AccessibilityInfo.isReduceMotionEnabled()
-      .then((value) => {
-        if (mounted) setEnabled(value);
-      })
-      .catch(() => undefined);
-    const sub = AccessibilityInfo.addEventListener(
-      "reduceMotionChanged",
-      (value) => {
-        setEnabled(value);
-      }
-    );
-    return () => {
-      mounted = false;
-      sub.remove();
-    };
-  }, []);
-
-  return enabled;
+  return useMotionPreference();
 }

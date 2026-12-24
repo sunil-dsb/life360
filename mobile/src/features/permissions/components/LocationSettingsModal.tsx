@@ -50,8 +50,6 @@ export function LocationSettingsModal({
     }
   }, [busy, onOpenSettings]);
 
-  if (!visible) return null;
-
   return (
     <Modal
       visible={visible}

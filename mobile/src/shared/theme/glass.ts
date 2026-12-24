@@ -37,6 +37,9 @@ export type ButtonHaloSize = "default" | "compact";
 export const GLASS_BACKGROUND = "rgba(255, 255, 255, 0.48)";
 export const GLASS_BACKGROUND_DARK = "rgba(10, 8, 24, 0.48)";
 export const SCREEN_BACKGROUND = "#EFEEF4";
+/** Soft top-of-screen wash used behind status bars and floating headers. */
+export const TOP_SCRIM_COLOR = "#F8F6FB";
+export const TOP_SCRIM_HEIGHT = 146;
 export const GLASS_BUTTON_WASH = "rgba(255, 255, 255, 0.88)";
 export const GLASS_BUTTON_WASH_PURPLE = "rgba(124, 58, 237, 0.88)";
 export const GLASS_CARD_WASH = "rgba(255, 255, 255, 0.80)";

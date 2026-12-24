@@ -54,6 +54,7 @@ import { PlaceCircles, PlaceMarkers } from "../components/PlaceLayers";
 import { PlaceSearchBar } from "../components/PlaceSearchBar";
 import { RadiusSlider, normalizeRadius } from "../components/RadiusSlider";
 import { PlacesHeader, PLACES_HEADER_HEIGHT } from "../components/PlacesHeader";
+import { TopScrim } from "@/shared/components/TopScrim";
 import { usePlaceSearch } from "../hooks/usePlaceSearch";
 import type { PlaceSearchResult } from "../services/placeSearch";
 import { getCircleId } from "@/lib/db";
@@ -314,19 +315,38 @@ function StepSlideTransition(props: {
 }) {
   const { width } = useWindowDimensions();
   const [displayedStep, setDisplayedStep] = useState(props.step);
+  const [pendingEnter, setPendingEnter] = useState<{
+    step: WizardStep;
+    enterX: number;
+  } | null>(null);
   const prevStepRef = useRef(props.step);
   const translateX = useSharedValue(0);
   const opacity = useSharedValue(1);
+
+  // Runs after the new step has committed. Only then move it to the entering
+  // edge and slide in; doing this inside the exit callback animated the OLD
+  // step back in before React swapped the content.
+  const finishExit = useCallback((toStep: WizardStep, enterX: number) => {
+    setPendingEnter({ step: toStep, enterX });
+    setDisplayedStep(toStep);
+  }, []);
 
   useEffect(() => {
     const fromStep = prevStepRef.current;
     const toStep = props.step;
     if (fromStep === toStep) return;
+
     prevStepRef.current = toStep;
+    setPendingEnter(null);
 
     if (props.reduceMotion) {
-      const timer = setTimeout(() => setDisplayedStep(toStep), 0);
-      return () => clearTimeout(timer);
+      cancelAnimation(translateX);
+      cancelAnimation(opacity);
+      translateX.value = 0;
+      opacity.value = 1;
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setDisplayedStep(toStep);
+      return;
     }
 
     const forward = toStep > fromStep;
@@ -334,21 +354,34 @@ function StepSlideTransition(props: {
     const exitX = forward ? -travel : travel;
     const enterX = -exitX;
 
-    translateX.value = withTiming(exitX, { duration: 180, easing: Easing.in(Easing.ease) }, (finished) => {
-      if (!finished) return;
-      scheduleOnRN(setDisplayedStep, toStep);
-      translateX.value = enterX;
-      opacity.value = 0;
-      translateX.value = withTiming(0, { duration: 260, easing: Easing.out(Easing.ease) });
-      opacity.value = withTiming(1, { duration: 260, easing: Easing.out(Easing.ease) });
-    });
+    translateX.value = withTiming(
+      exitX,
+      { duration: 180, easing: Easing.in(Easing.ease) },
+      (finished) => {
+        if (finished) {
+          scheduleOnRN(finishExit, toStep, enterX);
+        }
+      }
+    );
     opacity.value = withTiming(0, { duration: 180, easing: Easing.in(Easing.ease) });
 
     return () => {
       cancelAnimation(translateX);
       cancelAnimation(opacity);
     };
-  }, [props.step, props.reduceMotion, width, translateX, opacity]);
+  }, [props.step, props.reduceMotion, width, translateX, opacity, finishExit]);
+
+  useEffect(() => {
+    if (!pendingEnter || pendingEnter.step !== displayedStep) return;
+    // eslint-disable-next-line react-hooks/immutability
+    translateX.value = pendingEnter.enterX;
+    // eslint-disable-next-line react-hooks/immutability
+    opacity.value = 0;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPendingEnter(null);
+    translateX.value = withTiming(0, { duration: 260, easing: Easing.out(Easing.ease) });
+    opacity.value = withTiming(1, { duration: 260, easing: Easing.out(Easing.ease) });
+  }, [displayedStep, pendingEnter, translateX, opacity]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: translateX.value }],
@@ -405,6 +438,7 @@ export default function PlacesScreen() {
 
   const mapRef = useRef<MapRef | null>(null);
   const [mapReady, setMapReady] = useState(false);
+  const [mapDragging, setMapDragging] = useState(false);
 
   const {
     results: searchResults,
@@ -1086,7 +1120,9 @@ export default function PlacesScreen() {
   );
 
   const draftCircle =
-    mode === "wizard" && draftCoords ? (
+    mode === "wizard" &&
+    draftCoords &&
+    !(wizardStep === 1 && mapDragging) ? (
       <AnimatedDraftCircle lat={draftCoords.lat} lng={draftCoords.lng} targetRadius={draftRadius} />
     ) : null;
 
@@ -1124,6 +1160,7 @@ export default function PlacesScreen() {
             isCharging={member.isCharging ?? false}
             lastSeenAt={member.lastSeenAt ?? ""}
             isSelected={selectedMemberId === member.userId}
+            mapRef={mapRef}
             onPress={() => {
               dismissFan();
               if (selectedMemberId === member.userId) {
@@ -1136,7 +1173,9 @@ export default function PlacesScreen() {
         ));
 
   const draftMarker =
-    mode === "wizard" && draftCoords ? (
+    mode === "wizard" &&
+    draftCoords &&
+    !(wizardStep === 1 && mapDragging) ? (
       <Marker id="draft-pin" lngLat={[draftCoords.lng, draftCoords.lat]} anchor="bottom">
         <View style={styles.draftPinWrap} pointerEvents="none">
           <View style={styles.draftPin}>
@@ -1609,6 +1648,14 @@ export default function PlacesScreen() {
         attribution
         onDidFinishLoadingMap={() => setMapReady(true)}
         onRegionWillChange={(event) => {
+          if (
+            mode === "wizard" &&
+            wizardStep === 1 &&
+            event.nativeEvent.userInteraction &&
+            isUserMapGesture(event.nativeEvent)
+          ) {
+            setMapDragging(true);
+          }
           onFanRegionWillChange(event.nativeEvent.userInteraction);
         }}
         onRegionIsChanging={(event) => {
@@ -1618,20 +1665,26 @@ export default function PlacesScreen() {
           // Only real map drags move the pin. Programmatic flights are
           // already reflected in draftCoords by the code that starts them.
           if (!isUserMapGesture(event.nativeEvent)) return;
+          if (!mapDragging) setMapDragging(true);
           if (searchOpen || searchQuery.length > 0) {
             setSearchQuery("");
             setSearchOpen(false);
             Keyboard.dismiss();
           }
-          const [lng, lat] = event.nativeEvent.center;
+          // Do not setDraftCoords per frame: the fixed centre pin is rendered
+          // in screen space while dragging, and coordinates are committed once
+          // when the gesture settles in onRegionDidChange.
+        }}
+        onRegionDidChange={(event) => {
+          onFanRegionDidChange();
+          if (mapDragging) setMapDragging(false);
+          if (mode !== "wizard" || wizardStep !== 1) return;
+          const [lng, lat] = event.nativeEvent.center ?? [];
           if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
           setDraftCoords((prev) => {
-            if (prev && haversineMeters(prev.lat, prev.lng, lat, lng) < 4) return prev;
+            if (prev && haversineMeters(prev.lat, prev.lng, lat, lng) < 1) return prev;
             return { lat, lng };
           });
-        }}
-        onRegionDidChange={() => {
-          onFanRegionDidChange();
         }}
         onPress={() => {
           if (mode === "wizard" && wizardStep === 1 && searchOpen) {
@@ -1665,6 +1718,29 @@ export default function PlacesScreen() {
         {draftMarker}
       </Map>
 
+      {/* Screen-space pick pin while dragging: glued to the visual centre, so
+          it never lags behind the map waiting for a JS state round-trip. */}
+      {mode === "wizard" && wizardStep === 1 && mapDragging ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.dragPinOverlay,
+            {
+              left: windowWidth / 2 - 26,
+              top: Math.max(
+                headerTop + PLACES_HEADER_HEIGHT + 24,
+                (windowHeight - panelHeight) / 2 - 61
+              ),
+            },
+          ]}
+        >
+          <View style={styles.draftPin}>
+            <Ionicons name="location" size={24} color="#FFFFFF" />
+          </View>
+          <View style={styles.draftPinTail} />
+        </View>
+      ) : null}
+
       {activeFan && mode !== "wizard" && (
         <PinFanOverlay
           key={activeFan.openId}
@@ -1679,6 +1755,8 @@ export default function PlacesScreen() {
           onCloseAnimationEnd={handleCloseAnimationEnd}
         />
       )}
+
+      <TopScrim />
 
       {/* Compact frosted header: title + step subtitle, quiet Cancel, back
           chevron only when there is somewhere to go back to. */}
@@ -1762,6 +1840,11 @@ const styles = StyleSheet.create({
   // Map pins
   draftPinWrap: {
     alignItems: "center",
+  },
+  dragPinOverlay: {
+    position: "absolute",
+    alignItems: "center",
+    zIndex: 20,
   },
   draftPin: {
     width: 52,

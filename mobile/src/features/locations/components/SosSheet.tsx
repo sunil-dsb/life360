@@ -35,7 +35,7 @@ import { getEmergencyContacts } from "@/features/settings/services/emergencyCont
 import type { EmergencyContactDto } from "@/features/settings/types";
 import { getCircleId } from "@/lib/db";
 import { getCurrentUserId } from "@/lib/supabase";
-import { GlassButton } from "@/shared/components";
+import { AnimatedHeightView, GlassButton } from "@/shared/components";
 import { GLASS_GREEN, GLASS_INK, GLASS_INK_MUTED } from "@/shared/theme/glass";
 
 export type SosRecipient = {
@@ -200,9 +200,15 @@ function SlideToCancelBar({
   useEffect(() => {
     completedSV.set(false);
     draggingSV.set(false);
-    thumbScale.set(1);
-    translateX.set(0);
-  }, [resetToken, completedSV, draggingSV, thumbScale, translateX]);
+    thumbScale.set(
+      reduceMotion ? 1 : withSpring(1, { damping: 22, stiffness: 280 })
+    );
+    translateX.set(
+      reduceMotion
+        ? 0
+        : withSpring(0, { damping: 22, stiffness: 280, mass: 0.9 })
+    );
+  }, [resetToken, completedSV, draggingSV, reduceMotion, thumbScale, translateX]);
 
   // Subtle idle nudge on the thumb arrow so the swipe direction reads instantly.
   useEffect(() => {
@@ -750,7 +756,8 @@ export function SosSheet({
       : "your circle";
 
   return (
-    <View style={styles.sheet}>
+    <AnimatedHeightView style={{ backgroundColor: "#FFFFFF" }}>
+      <View style={styles.sheet}>
       {/* SafeCordon drag handle */}
       <View style={styles.handleArea}>
         <View style={styles.handle} />
@@ -1040,7 +1047,8 @@ export function SosSheet({
           </View>
         </View>
       )}
-    </View>
+      </View>
+    </AnimatedHeightView>
   );
 }
 

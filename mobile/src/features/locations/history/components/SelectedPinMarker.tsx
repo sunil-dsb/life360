@@ -8,6 +8,7 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 
 import type { HistoryPin } from "../historyPins";
 import {
@@ -46,6 +47,9 @@ function AnimatedPinMarker({
   onExited,
 }: AnimatedPinMarkerProps) {
   const progress = useSharedValue(mode === "enter" ? 0 : 1);
+  const notifyExited = useCallback(() => {
+    onExited?.(pin);
+  }, [onExited, pin]);
 
   useEffect(() => {
     cancelAnimation(progress);
@@ -65,16 +69,23 @@ function AnimatedPinMarker({
 
     if (reduceMotion) {
       progress.value = 0;
-      const timer = setTimeout(() => onExited?.(pin), 0);
-      return () => clearTimeout(timer);
+      scheduleOnRN(notifyExited);
+      return undefined;
     }
-    progress.value = withTiming(0, {
-      duration: EXIT_MS,
-      easing: Easing.in(Easing.cubic),
-    });
-    const timer = setTimeout(() => onExited?.(pin), EXIT_MS + 16);
-    return () => clearTimeout(timer);
-  }, [mode, pin, progress, reduceMotion, onExited]);
+    progress.value = withTiming(
+      0,
+      {
+        duration: EXIT_MS,
+        easing: Easing.in(Easing.cubic),
+      },
+      (finished) => {
+        if (finished) {
+          scheduleOnRN(notifyExited);
+        }
+      }
+    );
+    return undefined;
+  }, [mode, pin, progress, reduceMotion, notifyExited]);
 
   // progress 0 = resting size / invisible, 1 = 2x selected with halo visible.
   const animatedStyle = useAnimatedStyle(() => ({

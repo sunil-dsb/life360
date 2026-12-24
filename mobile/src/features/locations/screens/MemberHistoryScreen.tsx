@@ -10,8 +10,8 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
+import { TopScrim } from "@/shared/components/TopScrim";
 import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { getLastSentLocation } from "@/lib/db";
 import { useLocationStore } from "../store/locationStore";
@@ -272,18 +272,7 @@ export default function MemberHistoryScreen() {
       />
 
       {/* Top scrim keeps the minimal header legible over any map tiles. */}
-      <View style={styles.scrimWrap} pointerEvents="none">
-        <Svg width="100%" height="100%">
-          <Defs>
-            <LinearGradient id="historyTopScrim" x1="0" y1="0" x2="0" y2="1">
-              <Stop offset="0" stopColor={HISTORY_COLORS.scrim} stopOpacity="0.98" />
-              <Stop offset="0.58" stopColor={HISTORY_COLORS.scrim} stopOpacity="0.82" />
-              <Stop offset="1" stopColor={HISTORY_COLORS.scrim} stopOpacity="0" />
-            </LinearGradient>
-          </Defs>
-          <Rect x="0" y="0" width="100%" height="100%" fill="url(#historyTopScrim)" />
-        </Svg>
-      </View>
+      <TopScrim style={styles.scrimWrap} />
 
       <View style={[styles.topBar, { top: insets.top + 8 }]}>
         <Pressable
@@ -447,11 +436,6 @@ const styles = StyleSheet.create({
     backgroundColor: "#EFEEF4",
   },
   scrimWrap: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 146,
     zIndex: 15,
   },
   topBar: {

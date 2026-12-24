@@ -23,6 +23,21 @@ npx expo install --fix      # fix incompatible package versions
 
 Run lint and typecheck before declaring any task done.
 
+## Motion & interaction smoothness (mandatory)
+
+Read `docs/MOTION.md` before building or changing any UI. The app must never feel jerky, jumpy or delayed. Every new screen, component, gesture, sheet, list and map overlay must follow these rules:
+
+1. **No un-animated visual mount/unmount.** Anything that appears, disappears, grows, shrinks, slides or changes layout uses `Presence`, `Collapsible`, `AnimatedHeightView`, `GlassSheet` (with `onClosed`), or the shared step/sheet primitives. Do not write bare `{open && <View />}` for visual overlays, errors, accordions, banners or changing panels. Keep the element mounted until its exit finishes.
+2. **UI-thread animation only.** Use `react-native-reanimated` shared values/worklets in `src/shared/motion/tokens.ts` vocabulary. Do not animate with `requestAnimationFrame` + `setState`, JS-driven `Animated`, per-frame listeners, or layout-property loops outside the shared primitives.
+3. **No timer-based choreography.** Never use `setTimeout`/`setInterval` to wait for an animation, sheet, camera flight, keyboard or async projection to finish. Use animation completion callbacks, `onClosed`, gesture/region callbacks and cancellable sequence tokens. Timers are only for real debounce/retry logic.
+4. **Transform/opacity first.** Animate `transform` and `opacity`; measured height only via `Collapsible` / `AnimatedHeightView`. Use shared motion tokens, ease-out on enter, ease-in on exit, near-critically-damped springs (no accidental overshoot), and short stagger totals. Honour `useMotionPreference()` everywhere.
+5. **Keep layout still.** Reserve or animate space for helper/error text, banners, loading rows and section toggles. Do not insert text above a focused input or button without animating its height. Loading buttons keep their label/width (spinner alongside, not replacing). Skeletons match final dimensions.
+6. **Keyboard is part of the transition.** Use `KeyboardSafeView` / keyboard-aware scrolling; never apply an inset after `keyboardDidShow` without animation or scroll with fixed delays. Do not `autoFocus` during a navigation transition.
+7. **Map rules.** Never call React `setState` on map region frames. Never position overlays/callouts with per-frame async `map.project()`. Use native anchored markers or hide-during-motion and re-project after settle. Interpolate short pin moves; cut/crossfade teleports; never regroup/cluster mid-gesture; camera motion has one owner, cancellable stale sequences and no `jumpTo` after the UI is visible. No per-frame `setState` pin-fan loops.
+8. **Isolate work.** Keep animation state in leaf components, memoize heavy map layers/overlays and GeoJSON identities, use selectors instead of subscribing whole stores, and avoid blur/shadow stacks on moving content.
+9. **Every state matters.** Loading, empty, error and ready states must crossfade/morph like any other transition. Refreshing must not wipe already-loaded content. Deleting list items animates them out; tab/filter changes reset scroll intentionally.
+10. **Definition of done.** For every UI change: `npx expo lint`, `npx tsc --noEmit`, and an on-device smoothness check covering rapid taps, interrupted transitions, keyboard open/close, slow/offline network and reduce-motion mode. A change that introduces any visible pop, jump, trailing overlay or dropped-frame loop is not done.
+
 ## Navigation & Routing
 
 - Use **Expo Router** for all navigation. Routes live in `src/app/` , every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.

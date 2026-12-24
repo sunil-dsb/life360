@@ -1,4 +1,5 @@
-import React, { useCallback } from "react";
+/* eslint-disable react-hooks/refs */
+import React, { useCallback, useRef } from "react";
 
 import { GlassDialog } from "./GlassDialog";
 import { useDialogStore } from "../store/dialogStore";
@@ -11,6 +12,8 @@ export function GlobalDialog() {
   const dialog = useDialogStore((s) => s.dialog);
   const hide = useDialogStore((s) => s.hide);
   const setState = useDialogStore((s) => s.setState);
+  const lastDialogRef = useRef(dialog);
+  if (dialog) lastDialogRef.current = dialog;
 
   const handleCancel = useCallback(() => {
     if (!dialog || dialog.loading) return;
@@ -47,23 +50,26 @@ export function GlobalDialog() {
     }
   }, [dialog, hide, setState]);
 
-  if (!dialog) return null;
+  // Keep the modal mounted with `visible={false}` so the native fade-out can
+  // finish instead of the dialog disappearing in one frame.
+  const shownDialog = dialog ?? lastDialogRef.current;
+  if (!shownDialog) return null;
 
   return (
     <GlassDialog
-      visible
-      icon={dialog.icon}
-      tone={dialog.tone ?? "default"}
-      title={dialog.title}
-      message={dialog.message}
-      confirmLabel={dialog.confirmLabel}
-      cancelLabel={dialog.cancelLabel}
-      loading={dialog.loading}
-      error={dialog.error}
+      visible={!!dialog}
+      icon={shownDialog.icon}
+      tone={shownDialog.tone ?? "default"}
+      title={shownDialog.title}
+      message={shownDialog.message}
+      confirmLabel={shownDialog.confirmLabel}
+      cancelLabel={shownDialog.cancelLabel}
+      loading={shownDialog.loading}
+      error={shownDialog.error}
       onConfirm={() => void handleConfirm()}
       onCancel={handleCancel}
     >
-      {dialog.children}
+      {shownDialog.children}
     </GlassDialog>
   );
 }

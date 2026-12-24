@@ -9,6 +9,7 @@ import {
   GLASS_RED,
   GLASS_RADIUS_MD,
 } from "@/shared/theme/glass";
+import { Collapsible } from "./Collapsible";
 
 type GlassTextFieldProps = ViewProps & TextInputProps & {
   /** Optional label shown above the field. Defaults to `placeholder` when omitted. */
@@ -147,11 +148,11 @@ export function GlassTextField({
           {trailing ? <View style={styles.trailing}>{trailing}</View> : null}
         </View>
       </View>
-      {hasError ? (
-        <Text style={[styles.helper, styles.helperError]}>{error}</Text>
-      ) : helper ? (
-        <Text style={styles.helper}>{helper}</Text>
-      ) : null}
+      <Collapsible open={hasError || !!helper}>
+        <Text style={[styles.helper, hasError && styles.helperError]}>
+          {hasError ? error : helper}
+        </Text>
+      </Collapsible>
     </View>
   );
 }

@@ -16,6 +16,7 @@ import {
   GLASS_PURPLE,
   GLASS_RED,
 } from "@/shared/theme/glass";
+import { Presence } from "@/shared/components/Presence";
 import type { PlaceSearchResult } from "../services/placeSearch";
 
 const MIN_QUERY_LENGTH = 2;
@@ -93,34 +94,41 @@ export function PlaceSearchBar({
           accessibilityLabel="Search for a place or address"
           selectionColor={GLASS_PURPLE}
         />
-        {showPanel && loading ? (
-          <ActivityIndicator
-            size="small"
-            color={GLASS_PURPLE}
-            style={styles.loadingIndicator}
-          />
-        ) : null}
-        {value.length > 0 ? (
-          <TouchableOpacity
-            style={styles.clearButton}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="Clear search"
-            hitSlop={8}
-            onPress={onClear}
-          >
-            <Ionicons
-              name="close-circle"
-              size={19}
-              color={GLASS_INK_MUTED}
-            />
-          </TouchableOpacity>
-        ) : null}
+        <View style={styles.loadingSlot}>
+          {showPanel && loading ? (
+            <ActivityIndicator size="small" color={GLASS_PURPLE} />
+          ) : null}
+        </View>
+        <View style={styles.clearSlot}>
+          {value.length > 0 ? (
+            <TouchableOpacity
+              style={styles.clearButton}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              hitSlop={8}
+              onPress={onClear}
+            >
+              <Ionicons
+                name="close-circle"
+                size={19}
+                color={GLASS_INK_MUTED}
+              />
+            </TouchableOpacity>
+          ) : null}
+        </View>
       </View>
 
-      {showPanel ? (
-        <View style={[styles.panel, { maxHeight: maxListHeight }]}>
-          {showHint ? (
+      <Presence
+        visible={showPanel}
+        from="top"
+        distance={8}
+        duration={180}
+        exitDuration={140}
+        style={[styles.panel, { maxHeight: maxListHeight }]}
+        pointerEvents={showPanel ? "auto" : "none"}
+      >
+        {showHint ? (
             <View style={styles.stateRow}>
               <Ionicons
                 name="search-outline"
@@ -163,6 +171,7 @@ export function PlaceSearchBar({
             </View>
           ) : showResults ? (
             <ScrollView
+              key={results.map((result) => result.id).join("|")}
               keyboardShouldPersistTaps="handled"
               nestedScrollEnabled
               showsVerticalScrollIndicator={false}
@@ -209,8 +218,7 @@ export function PlaceSearchBar({
               ))}
             </ScrollView>
           ) : null}
-        </View>
-      ) : null}
+      </Presence>
     </View>
   );
 }
@@ -242,15 +250,23 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
     textAlignVertical: "center",
   },
-  loadingIndicator: {
-    marginLeft: 6,
+  loadingSlot: {
+    width: 24,
+    height: 30,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  clearSlot: {
+    width: 30,
+    height: 30,
+    alignItems: "center",
+    justifyContent: "center",
   },
   clearButton: {
     width: 30,
     height: 30,
     alignItems: "center",
     justifyContent: "center",
-    marginLeft: 2,
   },
   panel: {
     marginTop: 8,

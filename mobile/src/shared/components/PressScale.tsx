@@ -8,6 +8,8 @@ import {
   type ViewStyle,
 } from "react-native";
 
+import { useMotionPreference } from "@/shared/motion/MotionProvider";
+
 type PressScaleProps = Omit<PressableProps, "style" | "children"> & {
   children?: React.ReactNode;
   /** Layout / hit-area style applied to the Pressable wrapper. */
@@ -35,24 +37,26 @@ export function PressScale({
   ...rest
 }: PressScaleProps) {
   const scale = useMemo(() => new Animated.Value(1), []);
+  const systemReduceMotion = useMotionPreference();
+  const reduce = reduceMotion || systemReduceMotion;
 
   const handlePressIn = useCallback(
     (event: GestureResponderEvent) => {
-      if (!disabled && !reduceMotion) {
+      if (!disabled && !reduce) {
         Animated.timing(scale, {
           toValue: pressedScale,
-          duration: 80,
+          duration: 90,
           useNativeDriver: true,
         }).start();
       }
       onPressIn?.(event);
     },
-    [disabled, onPressIn, pressedScale, reduceMotion, scale]
+    [disabled, onPressIn, pressedScale, reduce, scale]
   );
 
   const handlePressOut = useCallback(
     (event: GestureResponderEvent) => {
-      if (!disabled && !reduceMotion) {
+      if (!disabled && !reduce) {
         Animated.spring(scale, {
           toValue: 1,
           damping: 18,
@@ -64,7 +68,7 @@ export function PressScale({
       }
       onPressOut?.(event);
     },
-    [disabled, onPressOut, reduceMotion, scale]
+    [disabled, onPressOut, reduce, scale]
   );
 
   return (

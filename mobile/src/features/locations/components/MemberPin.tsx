@@ -1,10 +1,21 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Image, StyleSheet, Text, View, ViewProps } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { Marker } from "@maplibre/maplibre-react-native";
+import {
+  Marker,
+  type MapRef,
+} from "@maplibre/maplibre-react-native";
+import Animated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import { GLASS_INK_ON_PURPLE, GLASS_PURPLE } from "@/shared/theme/glass";
 import { statusLabel } from "@/features/locations/utils/geo";
+import { useMotionPreference } from "@/shared/motion/MotionProvider";
 
 type MemberPinProps = ViewProps & {
   userId: string;
@@ -35,6 +46,8 @@ type MemberPinProps = ViewProps & {
    * MapRef.project() units.
    */
   offsetDp?: { x: number; y: number };
+  /** Map handle used to glide short coordinate updates smoothly into place. */
+  mapRef?: React.RefObject<MapRef | null>;
   onPress?: () => void;
 };
 
@@ -173,8 +186,72 @@ export function MemberPin({
   showLabel = true,
   dimmed = false,
   offsetDp,
+  mapRef,
   onPress,
 }: MemberPinProps) {
+  const reduceMotion = useMotionPreference();
+  const moveX = useSharedValue(0);
+  const moveY = useSharedValue(0);
+  const previousCoordRef = useRef({ lng, lat });
+
+  useEffect(() => {
+    const previous = previousCoordRef.current;
+    if (previous.lng === lng && previous.lat === lat) return;
+    previousCoordRef.current = { lng, lat };
+
+    const reset = () => {
+      cancelAnimation(moveX);
+      cancelAnimation(moveY);
+      moveX.value = 0;
+      moveY.value = 0;
+    };
+
+    const map = mapRef?.current ?? null;
+    if (reduceMotion || !map) {
+      reset();
+      return undefined;
+    }
+
+    let cancelled = false;
+    Promise.all([
+      map.project([previous.lng, previous.lat]),
+      map.project([lng, lat]),
+    ])
+      .then(([fromPx, toPx]) => {
+        if (cancelled) return;
+        const dx = fromPx[0] - toPx[0];
+        const dy = fromPx[1] - toPx[1];
+        const distance = Math.hypot(dx, dy);
+        // Ignore sub-pixel jitter and large teleports (app resumed after a
+        // long gap): gliding across a whole city looks worse than a cut.
+        if (distance < 0.75 || distance > 520) {
+          reset();
+          return;
+        }
+        cancelAnimation(moveX);
+        cancelAnimation(moveY);
+        moveX.value = dx;
+        moveY.value = dy;
+        moveX.value = withTiming(0, {
+          duration: 560,
+          easing: Easing.out(Easing.cubic),
+        });
+        moveY.value = withTiming(0, {
+          duration: 560,
+          easing: Easing.out(Easing.cubic),
+        });
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [lng, lat, mapRef, moveX, moveY, reduceMotion]);
+
+  const moveStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: moveX.value }, { translateY: moveY.value }],
+  }));
+
   const label = showLabel && !dimmed ? formatPinName(displayName) : null;
   const hasLabel = label !== null;
   const statusText = sharingPaused
@@ -214,8 +291,8 @@ export function MemberPin({
         onPress?.();
       }}
     >
-      <View
-        style={[markerStyle, dimmed && { opacity: 0.42 }]}
+      <Animated.View
+        style={[markerStyle, dimmed && { opacity: 0.42 }, moveStyle]}
         accessible
         accessibilityRole="button"
         accessibilityLabel={`${label ?? displayName ?? userId}${statusText ? `, ${statusText}` : ""}`}
@@ -249,7 +326,7 @@ export function MemberPin({
             </Text>
           </View>
         )}
-      </View>
+      </Animated.View>
     </Marker>
   );
 }

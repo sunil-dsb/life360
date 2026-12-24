@@ -30,7 +30,13 @@ export function ErrorNotice({ title, message, onRetry, retrying }: ErrorNoticePr
         {message && <Text style={styles.message}>{message}</Text>}
         {onRetry && (
           <TouchableOpacity style={styles.retry} onPress={handleRetry} activeOpacity={0.7}>
-            <ActivityIndicator size="small" color="#7C3AED" style={{ marginRight: 6 }} />
+            {retrying ? (
+              <ActivityIndicator
+                size="small"
+                color="#7C3AED"
+                style={{ marginRight: 6 }}
+              />
+            ) : null}
             <Text style={styles.retryText}>{retrying ? "Trying…" : "Retry"}</Text>
           </TouchableOpacity>
         )}

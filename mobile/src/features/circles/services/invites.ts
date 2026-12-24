@@ -69,6 +69,18 @@ export function buildInviteDeepLink(token: string): string {
   return `safecordon://join/${encodeURIComponent(token)}`;
 }
 
+/**
+ * Message used when sharing an active invite. Keeps the link as the primary
+ * action while still including the manual code as a fallback.
+ */
+export function buildInviteShareMessage(
+  circleName: string | null | undefined,
+  invite: Pick<CircleInvite, "token" | "code">
+): string {
+  const name = circleName?.trim();
+  return `Join my SafeCordon circle${name ? ` "${name}"` : ""}: ${buildInviteUrl(invite.token)}\nOr open SafeCordon and enter code ${invite.code}.`;
+}
+
 const TOKEN_RE = /^[a-f0-9]{64}$/i;
 const CODE_RE = /^[A-Z0-9]{6,8}$/;
 
@@ -120,7 +132,10 @@ export function parseInviteInput(raw: string): ParsedInvite | null {
   return null;
 }
 
-/** Latest invite for a circle (may be expired/revoked), or null when none. */
+/**
+ * Any member: latest invite for a circle (may be expired/revoked), or null
+ * when none.
+ */
 export async function getCircleInvite(circleId: string): Promise<CircleInvite | null> {
   const { data, error } = await supabase.rpc("get_circle_invite", {
     p_circle_id: circleId,
@@ -128,6 +143,21 @@ export async function getCircleInvite(circleId: string): Promise<CircleInvite | 
   throwIfError(error);
   const row = firstRow(data);
   return row ? mapInviteRow(row) : null;
+}
+
+/**
+ * Admin only: return the current active invite, or mint a fresh 7-day one when
+ * none is active. Never rotates a working invite, so it is safe to call while
+ * opening the invite actions.
+ */
+export async function getOrCreateCircleInvite(circleId: string): Promise<CircleInvite> {
+  const { data, error } = await supabase.rpc("get_or_create_circle_invite", {
+    p_circle_id: circleId,
+  });
+  throwIfError(error);
+  const row = firstRow(data);
+  if (!row) throw new Error("Could not create an invite. Try again.");
+  return mapInviteRow(row);
 }
 
 /** Admin only: revoke the current invite and mint a fresh 7-day one. */

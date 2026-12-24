@@ -18,10 +18,15 @@ export { GlassIconButton } from "./GlassIconButton";
 export { GlassSheet } from "./GlassSheet";
 export { GlassButton } from "./GlassButton";
 export { PressScale } from "./PressScale";
+export { Presence } from "./Presence";
+export { Collapsible } from "./Collapsible";
+export { AnimatedHeightView } from "./AnimatedHeightView";
+export { ModalSheet } from "./ModalSheet";
 export { Reveal } from "./Reveal";
 export { GlassTextField } from "./GlassTextField";
 export { SolidSurface } from "./SolidSurface";
 export { SheetHeader } from "./SheetHeader";
+export { TopScrim } from "./TopScrim";
 export {
   KeyboardSafeView,
   useKeyboardFocusScroll,

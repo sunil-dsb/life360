@@ -13,6 +13,7 @@ type GlassPillProps = ViewProps & {
   onPress?: () => void;
   wash?: "light" | "purple" | "rose";
   disabled?: boolean;
+  compact?: boolean;
 };
 
 export function GlassPill({
@@ -20,6 +21,7 @@ export function GlassPill({
   onPress,
   wash = "light",
   disabled,
+  compact = false,
   style,
   ...props
 }: GlassPillProps) {
@@ -35,14 +37,13 @@ export function GlassPill({
   }, [disabled, scaleAnimValue]);
 
   const pressOut = useCallback(() => {
-    if (disabled) return;
     Animated.spring(scaleAnimValue, {
       toValue: 1,
       damping: 20,
       stiffness: 150,
       useNativeDriver: true,
     }).start();
-  }, [disabled, scaleAnimValue]);
+  }, [scaleAnimValue]);
 
   const press = useCallback(() => {
     if (disabled) return;
@@ -82,7 +83,11 @@ export function GlassPill({
           style={[
             glassButton(999),
             styles.glass,
-            { paddingHorizontal: 16, paddingVertical: 10, gap: 6 },
+            {
+              paddingHorizontal: compact ? 12 : 16,
+              paddingVertical: compact ? 9 : 10,
+              gap: compact ? 4 : 6,
+            },
           ]}
           tint="default"
           washStyle={overlayStyle}

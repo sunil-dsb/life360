@@ -9,6 +9,7 @@ import Animated, {
 import { scheduleOnRN } from "react-native-worklets";
 
 import { GLASS_INK_MUTED, GLASS_PURPLE } from "@/shared/theme/glass";
+import { useMotionPreference } from "@/shared/motion/MotionProvider";
 
 /** Geofence radius bounds, matching the server-side clamp (50–2000 m). */
 export const RADIUS_MIN = 50;
@@ -44,18 +45,23 @@ export function RadiusSlider({
   onChange,
   accessibilityLabel = "Place size",
 }: RadiusSliderProps) {
-  const progress = useSharedValue(0);
+  const initialProgress = (normalizeRadius(value) - RADIUS_MIN) / (RADIUS_MAX - RADIUS_MIN);
+  const progress = useSharedValue(initialProgress);
   const trackWidth = useSharedValue(0);
   const thumbScale = useSharedValue(1);
   const lastSent = useSharedValue<number | null>(null);
+  const reduceMotion = useMotionPreference();
 
   const current = normalizeRadius(value);
 
   // Keep the thumb in sync when the value changes from outside a drag
-  // (opening the step, editing a place, accessibility actions).
+  // (opening the step, editing a place, accessibility actions). Ignore prop
+  // echoes while a drag is in flight: on a busy JS thread the echoed value can
+  // lag behind the UI-thread thumb and snap it backwards for a frame.
   useEffect(() => {
+    if (lastSent.value !== null) return;
     progress.set((current - RADIUS_MIN) / (RADIUS_MAX - RADIUS_MIN));
-  }, [current, progress]);
+  }, [current, progress, lastSent]);
 
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -88,15 +94,23 @@ export function RadiusSlider({
     const pan = Gesture.Pan()
       .activeOffsetX([-4, 4])
       .failOffsetY([-18, 18])
-      .onBegin(() => {
-        thumbScale.set(withSpring(1.12, { damping: 20, stiffness: 320 }));
+      .onStart(() => {
+        // Scale only after the gesture wins, so a vertical scroll that starts
+        // on the track never pulses the thumb on touch-down.
+        thumbScale.set(
+          reduceMotion
+            ? 1.06
+            : withSpring(1.06, { damping: 20, stiffness: 320 })
+        );
       })
       .onUpdate((event) => {
         applyFromX(event.x);
       })
       .onFinalize(() => {
         lastSent.set(null);
-        thumbScale.set(withSpring(1, { damping: 20, stiffness: 300 }));
+        thumbScale.set(
+          reduceMotion ? 1 : withSpring(1, { damping: 20, stiffness: 300 })
+        );
       });
 
     const tap = Gesture.Tap()
@@ -106,7 +120,7 @@ export function RadiusSlider({
       });
 
     return Gesture.Race(pan, tap);
-  }, [lastSent, onChange, progress, thumbScale, trackWidth]);
+  }, [lastSent, onChange, progress, reduceMotion, thumbScale, trackWidth]);
 
   const fillStyle = useAnimatedStyle(() => ({
     width: progress.value * trackWidth.value,

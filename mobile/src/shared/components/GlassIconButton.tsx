@@ -47,14 +47,13 @@ export function GlassIconButton({
   }, [disabled, scaleAnimValue]);
 
   const pressOut = useCallback(() => {
-    if (disabled) return;
     Animated.spring(scaleAnimValue, {
       toValue: 1,
       damping: 20,
       stiffness: 150,
       useNativeDriver: true,
     }).start();
-  }, [disabled, scaleAnimValue]);
+  }, [scaleAnimValue]);
 
   const press = useCallback(() => {
     if (disabled) return;

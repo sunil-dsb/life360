@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GLASS_RED, GLASS_RADIUS_SM } from "@/shared/theme/glass";
 import { useConnectionStore } from "@/shared/store/connectionStore";
+import { Presence } from "./Presence";
 
 /**
  * Full-width overlay strip shown only while the backend is unreachable.
@@ -25,10 +26,13 @@ export function ConnectionBanner() {
     void retry().finally(() => setRetrying(false));
   }, [retry, retrying]);
 
-  if (status === "online") return null;
-
   return (
-    <View style={[styles.container, { paddingTop: insets.top + 8 }]}>
+    <Presence
+      visible={status !== "online"}
+      from="top"
+      distance={18}
+      style={[styles.container, { paddingTop: insets.top + 8 }]}
+    >
       <View style={styles.row}>
         <Ionicons name="wifi-outline" size={18} color={GLASS_RED} />
         <Text style={styles.text}>Cannot reach the server</Text>
@@ -45,7 +49,7 @@ export function ConnectionBanner() {
         )}
         <Text style={styles.retryText}>{retrying ? "Retrying…" : "Retry"}</Text>
       </TouchableOpacity>
-    </View>
+    </Presence>
   );
 }
 

@@ -14,6 +14,8 @@ import {
 type PermissionStore = {
   // Current permission states
   state: PermissionState | null;
+  // Whether persisted setup flags have finished loading from storage
+  hydrated: boolean;
   // Whether the first-run rationale flow has been shown at least once
   setupDone: boolean;
   // Whether notifications prompt has been shown
@@ -35,6 +37,7 @@ type PermissionStore = {
 
 export const usePermissionStore = create<PermissionStore>((set, get) => ({
   state: null,
+  hydrated: false,
   setupDone: false,
   notificationsPrompted: false,
   batteryPrompted: false,
@@ -104,5 +107,6 @@ void (async () => {
     setupDone,
     notificationsPrompted,
     batteryPrompted,
+    hydrated: true,
   });
 })();

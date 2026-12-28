@@ -1,4 +1,9 @@
-import { getLocalValue, setLocalValue } from "@/lib/db";
+import {
+  getLocalValue,
+  runSerializedDatabaseTask,
+  setLocalValueWithinTask,
+  setLocalValue,
+} from "@/lib/db";
 import { haversineMeters } from "../utils/geo";
 import { DEFAULT_SAMPLING_STATE, type SamplingMode, type SamplingState } from "./constants";
 import type { LocationPoint } from "../types";
@@ -24,8 +29,8 @@ export async function getSamplingState(): Promise<SamplingState> {
   }
 }
 
-export async function setSamplingState(state: SamplingState): Promise<void> {
-  await setLocalValue(SAMPLING_STATE_KEY, JSON.stringify(state));
+async function setSamplingStateWithinTask(state: SamplingState): Promise<void> {
+  await setLocalValueWithinTask(SAMPLING_STATE_KEY, JSON.stringify(state));
 }
 
 /** The mode actually registered with the OS location task (may lag state). */
@@ -114,9 +119,11 @@ export function nextSamplingState(
 }
 
 export async function evaluateSampling(points: LocationPoint[]): Promise<SamplingState> {
-  const previous = await getSamplingState();
-  if (points.length === 0) return previous;
-  const { state } = nextSamplingState(previous, points);
-  await setSamplingState(state);
-  return state;
+  return runSerializedDatabaseTask(async () => {
+    const previous = await getSamplingState();
+    if (points.length === 0) return previous;
+    const { state } = nextSamplingState(previous, points);
+    await setSamplingStateWithinTask(state);
+    return state;
+  });
 }

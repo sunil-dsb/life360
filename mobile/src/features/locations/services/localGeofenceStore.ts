@@ -1,4 +1,8 @@
-import { getDatabase } from "@/lib/db";
+import {
+  getDatabase,
+  runInDatabaseTransaction,
+  runSerializedDatabaseTask,
+} from "@/lib/db";
 import type {
   GeofenceEvent,
   GeofenceFix,
@@ -47,7 +51,6 @@ export async function replacePlaceCache(
   circleId: string,
   places: CachedPlaceInput[]
 ): Promise<void> {
-  const database = await getDatabase();
   const valid = places.filter(
     (place) =>
       place &&
@@ -60,10 +63,10 @@ export async function replacePlaceCache(
   );
   const now = Date.now();
 
-  await database.withExclusiveTransactionAsync(async (txn) => {
-    await txn.runAsync("DELETE FROM place_cache");
+  await runInDatabaseTransaction(async (database) => {
+    await database.runAsync("DELETE FROM place_cache");
     for (const place of valid) {
-      await txn.runAsync(
+      await database.runAsync(
         `INSERT INTO place_cache
           (id, circle_id, name, lat, lng, radius_meters, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -80,19 +83,19 @@ export async function replacePlaceCache(
     }
 
     if (valid.length === 0) {
-      await txn.runAsync("DELETE FROM place_state");
-      await txn.runAsync("DELETE FROM place_event_queue");
+      await database.runAsync("DELETE FROM place_state");
+      await database.runAsync("DELETE FROM place_event_queue");
       return;
     }
 
     if (valid.length <= 500) {
       const ids = valid.map((place) => place.id);
       const placeholders = ids.map(() => "?").join(",");
-      await txn.runAsync(
+      await database.runAsync(
         `DELETE FROM place_state WHERE place_id NOT IN (${placeholders})`,
         ids
       );
-      await txn.runAsync(
+      await database.runAsync(
         `DELETE FROM place_event_queue WHERE place_id NOT IN (${placeholders})`,
         ids
       );
@@ -281,39 +284,43 @@ export async function getPendingPlaceEvents(
   );
 }
 
-export async function removePlaceEvents(ids: number[]): Promise<void> {
-  if (ids.length === 0) return;
-  const database = await getDatabase();
-  for (const id of ids) {
-    await database.runAsync("DELETE FROM place_event_queue WHERE id = ?", [id]);
-  }
+export function removePlaceEvents(ids: number[]): Promise<void> {
+  if (ids.length === 0) return Promise.resolve();
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    for (const id of ids) {
+      await database.runAsync("DELETE FROM place_event_queue WHERE id = ?", [id]);
+    }
+  });
 }
 
-export async function markPlaceEventAttempt(
+export function markPlaceEventAttempt(
   ids: number[],
   errorMessage: string
 ): Promise<number> {
-  if (ids.length === 0) return 0;
-  const database = await getDatabase();
-  let maxDelay = 0;
-  for (const id of ids) {
-    const rows = await database.getAllAsync<{ attempts: number }>(
-      "SELECT attempts FROM place_event_queue WHERE id = ?",
-      [id]
-    );
-    const attempts = (rows[0]?.attempts ?? 0) + 1;
-    const base = Math.min(15_000 * Math.pow(4, attempts - 1), 15 * 60 * 1000);
-    const jitter = Math.floor(base * 0.2 * Math.random());
-    const delay = base + jitter;
-    maxDelay = Math.max(maxDelay, delay);
-    await database.runAsync(
-      `UPDATE place_event_queue
-       SET attempts = ?, next_attempt_at = ?, last_error = ?
-       WHERE id = ?`,
-      [attempts, Date.now() + delay, errorMessage.slice(0, 300), id]
-    );
-  }
-  return maxDelay;
+  if (ids.length === 0) return Promise.resolve(0);
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    let maxDelay = 0;
+    for (const id of ids) {
+      const rows = await database.getAllAsync<{ attempts: number }>(
+        "SELECT attempts FROM place_event_queue WHERE id = ?",
+        [id]
+      );
+      const attempts = (rows[0]?.attempts ?? 0) + 1;
+      const base = Math.min(15_000 * Math.pow(4, attempts - 1), 15 * 60 * 1000);
+      const jitter = Math.floor(base * 0.2 * Math.random());
+      const delayMs = base + jitter;
+      maxDelay = Math.max(maxDelay, delayMs);
+      await database.runAsync(
+        `UPDATE place_event_queue
+         SET attempts = ?, next_attempt_at = ?, last_error = ?
+         WHERE id = ?`,
+        [attempts, Date.now() + delayMs, errorMessage.slice(0, 300), id]
+      );
+    }
+    return maxDelay;
+  });
 }
 
 export async function getPlaceEventQueueCount(userId: string): Promise<number> {

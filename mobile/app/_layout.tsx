@@ -301,6 +301,10 @@ export default function RootLayout() {
           />
           <Stack.Screen name="places" options={{ headerShown: false }} />
           <Stack.Screen
+            name="activity-insights"
+            options={{ headerShown: false }}
+          />
+          <Stack.Screen
             name="circle-settings"
             options={{ headerTitle: "Circle Settings" }}
           />

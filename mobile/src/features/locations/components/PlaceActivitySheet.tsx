@@ -16,6 +16,15 @@ import { ErrorNotice } from "@/shared/components/ErrorNotice";
 import { SheetHeader } from "@/shared/components/SheetHeader";
 import { getCircleActivity } from "@/features/locations/services/locations";
 import type { CircleActivityItem } from "@/features/locations/types";
+import { buildActivityInsights } from "@/features/locations/activity/activityInsights";
+
+export interface ActivityHereNowMember {
+  userId: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  placeId?: string | null;
+  placeName: string;
+}
 
 // location_history / place events follow the 30-day retention window.
 const MAX_DAY_OFFSET = 29;
@@ -31,6 +40,11 @@ type PlaceActivitySheetProps = {
   onClose: () => void;
   /** Focus the sender/location for an SOS row. */
   onFocusSos?: (item: CircleActivityItem) => void;
+  /** Saved places (id + name) so the summary can label per-place stats. */
+  placesList?: { id: string; name: string }[];
+  /** Members currently inside a saved place, from the live member store. */
+  membersHereNow?: ActivityHereNowMember[];
+  memberCount?: number;
 };
 
 type DayGroup = {
@@ -106,6 +120,9 @@ export function PlaceActivitySheet({
   reloadKey = 0,
   onClose,
   onFocusSos,
+  placesList = [],
+  membersHereNow = [],
+  memberCount,
 }: PlaceActivitySheetProps) {
   const router = useRouter();
   const [events, setEvents] = React.useState<CircleActivityItem[]>([]);
@@ -183,6 +200,51 @@ export function PlaceActivitySheet({
           ? "empty"
           : "ready";
 
+  const [summaryNowMs] = React.useState(() => Date.now());
+  const summary = React.useMemo(
+    () =>
+      buildActivityInsights(events, {
+        nowMs: summaryNowMs,
+        preset: "7d",
+        exhausted: events.length < MAX_EVENTS,
+        places: placesList,
+      }),
+    [events, placesList, summaryNowMs],
+  );
+
+  const activeSosEvents = React.useMemo(
+    () => events.filter((event) => event.eventKind === "sos" && !event.resolvedAt),
+    [events],
+  );
+
+  const hereNowMembers = React.useMemo(() => {
+    if (!isPlaceView) return membersHereNow;
+    return membersHereNow.filter(
+      (member) =>
+        member.placeId === placeId ||
+        (!member.placeId && placeName != null && member.placeName === placeName),
+    );
+  }, [isPlaceView, membersHereNow, placeId, placeName]);
+
+  const openInsights = () => {
+    if (!circleId) return;
+    const targetPlaceId = placeId;
+    const targetPlaceName = placeName;
+    onClose();
+    router.push({
+      pathname: "/activity-insights",
+      params: {
+        circleId,
+        ...(targetPlaceId
+          ? {
+              placeId: targetPlaceId,
+              ...(targetPlaceName ? { placeName: targetPlaceName } : {}),
+            }
+          : {}),
+      },
+    });
+  };
+
   const retry = () => {
     setError(null);
     setLoading(true);
@@ -211,6 +273,111 @@ export function PlaceActivitySheet({
               Arrivals, departures and SOS alerts
             </Text>
           </View>
+        </View>
+      ) : null}
+
+      {stateKey === "ready" ? (
+        <View style={styles.summary}>
+          {activeSosEvents.map((event) => {
+            const canFocus =
+              event.lat != null && event.lng != null && !!onFocusSos;
+            const banner = (
+              <View style={styles.activeSosBanner}>
+                <Ionicons name="alert-circle" size={18} color={GLASS_RED} />
+                <Text style={styles.activeSosBannerText} numberOfLines={1}>
+                  {event.actorName} triggered SOS · active since{" "}
+                  {formatClock(event.occurredAt)}
+                </Text>
+                {canFocus ? (
+                  <Ionicons
+                    name="chevron-forward"
+                    size={16}
+                    color={GLASS_RED}
+                  />
+                ) : null}
+              </View>
+            );
+            return canFocus ? (
+              <TouchableOpacity
+                key={event.eventKey}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={`${event.actorName} SOS is active. View location`}
+                onPress={() => onFocusSos?.(event)}
+              >
+                {banner}
+              </TouchableOpacity>
+            ) : (
+              <View key={event.eventKey}>{banner}</View>
+            );
+          })}
+
+          <View style={styles.kpiRow}>
+            <View style={styles.kpiChip}>
+              <Text style={styles.kpiValue}>{summary.kpis.arrivals}</Text>
+              <Text style={styles.kpiLabel}>Arrivals · 7d</Text>
+            </View>
+            <View style={styles.kpiChip}>
+              <Text style={styles.kpiValue}>{summary.kpis.departures}</Text>
+              <Text style={styles.kpiLabel}>Departures · 7d</Text>
+            </View>
+            <View style={styles.kpiChip}>
+              <Text
+                style={[
+                  styles.kpiValue,
+                  summary.kpis.activeSos > 0 && styles.kpiValueAlert,
+                ]}
+              >
+                {summary.kpis.sos}
+              </Text>
+              <Text style={styles.kpiLabel}>
+                SOS{summary.kpis.activeSos > 0 ? " · active" : " · 7d"}
+              </Text>
+            </View>
+          </View>
+          <Text style={styles.summaryCaption}>
+            Last 7 days · from the latest {events.length} events
+            {memberCount != null && memberCount > 0
+              ? ` · ${summary.kpis.distinctMembers}/${memberCount} members active`
+              : ""}
+          </Text>
+
+          {hereNowMembers.length > 0 ? (
+            <View style={styles.hereNow}>
+              <Text style={styles.hereNowLabel}>
+                {isPlaceView ? "Here now" : "At a place now"}
+              </Text>
+              {hereNowMembers.slice(0, 3).map((member) => (
+                <View key={member.userId} style={styles.hereNowRow}>
+                  <View style={styles.hereNowAvatar}>
+                    <Text style={styles.hereNowAvatarText}>
+                      {member.displayName.trim().charAt(0).toUpperCase() || "?"}
+                    </Text>
+                  </View>
+                  <Text style={styles.hereNowText} numberOfLines={1}>
+                    {member.displayName}
+                    {isPlaceView ? "" : ` at ${member.placeName}`}
+                  </Text>
+                </View>
+              ))}
+              {hereNowMembers.length > 3 ? (
+                <Text style={styles.hereNowMore}>
+                  +{hereNowMembers.length - 3} more
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+
+          <TouchableOpacity
+            style={styles.insightsButton}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="View activity insights"
+            onPress={openInsights}
+          >
+            <Ionicons name="bar-chart-outline" size={17} color="#FFFFFF" />
+            <Text style={styles.insightsButtonText}>View insights</Text>
+          </TouchableOpacity>
         </View>
       ) : null}
 
@@ -607,6 +774,118 @@ const styles: Record<string, any> = {
     backgroundColor: GLASS_PURPLE,
   },
   addPlaceButtonText: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  summary: {
+    marginHorizontal: 20,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    borderRadius: 16,
+    backgroundColor: "rgba(124, 58, 237, 0.06)",
+  },
+  activeSosBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: 12,
+    marginBottom: 10,
+    backgroundColor: "rgba(239, 68, 68, 0.10)",
+  },
+  activeSosBannerText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: "700",
+    color: GLASS_RED,
+  },
+  kpiRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  kpiChip: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: "rgba(255, 255, 255, 0.75)",
+  },
+  kpiValue: {
+    fontSize: 18,
+    fontWeight: "800",
+    color: GLASS_INK,
+  },
+  kpiValueAlert: {
+    color: GLASS_RED,
+  },
+  kpiLabel: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+    marginTop: 2,
+  },
+  summaryCaption: {
+    fontSize: 11,
+    color: GLASS_INK_MUTED,
+    marginTop: 8,
+    textAlign: "center",
+  },
+  hereNow: {
+    marginTop: 12,
+  },
+  hereNowLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 0.4,
+    color: GLASS_INK_MUTED,
+    textTransform: "uppercase",
+    marginBottom: 6,
+  },
+  hereNowRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 3,
+  },
+  hereNowAvatar: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(124, 58, 237, 0.14)",
+    marginRight: 8,
+  },
+  hereNowAvatarText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: GLASS_PURPLE,
+  },
+  hereNowText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: "600",
+    color: GLASS_INK,
+  },
+  hereNowMore: {
+    fontSize: 12,
+    color: GLASS_INK_MUTED,
+    marginTop: 4,
+    marginLeft: 34,
+  },
+  insightsButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    marginTop: 12,
+    paddingVertical: 10,
+    borderRadius: 999,
+    backgroundColor: GLASS_PURPLE,
+  },
+  insightsButtonText: {
     color: "#FFFFFF",
     fontSize: 13,
     fontWeight: "700",

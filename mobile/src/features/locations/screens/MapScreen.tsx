@@ -3379,6 +3379,20 @@ export default function MapScreen() {
               setSelectedPlaceId(null);
             }}
             onFocusSos={handleActivitySosFocus}
+            placesList={places.map((place) => ({ id: place.id, name: place.name }))}
+            memberCount={membersArray.length}
+            membersHereNow={membersArray
+              .filter((member: any) => Boolean(member?.placeName))
+              .map((member: any) => {
+                const resolved = resolveMemberProfile(member);
+                return {
+                  userId: member.userId,
+                  displayName: resolved.displayName ?? "Member",
+                  avatarUrl: resolved.avatarUrl ?? null,
+                  placeId: member.placeId ?? null,
+                  placeName: member.placeName as string,
+                };
+              })}
           />
         </GlassSheet>
         <GlassSheet

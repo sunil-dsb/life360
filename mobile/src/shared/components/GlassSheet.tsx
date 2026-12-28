@@ -284,11 +284,15 @@ const styles = StyleSheet.create({
   backdrop: {
     ...StyleSheet.absoluteFill,
     backgroundColor: "rgba(0, 0, 0, 0.32)",
+    zIndex: 20,
   },
   wrapper: {
     ...StyleSheet.absoluteFill,
     justifyContent: "flex-end",
     pointerEvents: "box-none",
+    // Above map chrome that carries its own z-index (for example the map
+    // filter button at z-index 5), below popover dismiss layers (40 and up).
+    zIndex: 21,
   },
   safeArea: {
     flex: 1,

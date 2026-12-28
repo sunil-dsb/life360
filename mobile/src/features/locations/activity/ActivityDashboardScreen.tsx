@@ -57,14 +57,16 @@ const KIND_OPTIONS: { value: ActivityKindFilter; label: string }[] = [
 
 const RECENT_LIST_CAP = 100;
 const LEFT_BLUE = "#2563EB";
+const WEEKDAY_LABELS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+const PLACE_BAR_COLORS = ["#7C3AED", "#10B981", "#2563EB", "#F59E0B", "#EF4444", "#06B6D4"];
 
 function formatDay(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return "-";
   return new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" });
 }
 
 function formatDayTime(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return "-";
   const date = new Date(iso);
   return `${date.toLocaleDateString([], { day: "numeric", month: "short" })} · ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 }
@@ -229,6 +231,36 @@ export default function ActivityDashboardScreen() {
   const totalMembers = members.length;
   const maxDayTotal = Math.max(1, ...insights.perDay.map((day) => day.total));
   const maxPlaceArrivals = Math.max(1, ...insights.perPlace.map((place) => place.arrivals));
+  const maxHourTotal = Math.max(
+    1,
+    ...insights.hourHistogram.map(
+      (count, hour) => count + insights.hourDepartureHistogram[hour],
+    ),
+  );
+  const maxWeekdayTotal = Math.max(1, ...insights.weekdayHistogram);
+  const maxBucketCount = Math.max(
+    1,
+    ...insights.visitLengthBuckets.map((bucket) => bucket.count),
+  );
+  const sosChartMaxMs = Math.max(
+    60_000,
+    ...insights.sosSeries.map((point) => point.resolutionMs ?? 0),
+  );
+  const placesWithDwell = insights.perPlace
+    .filter((place) => place.completedVisits > 0 && place.totalDwellMs > 0)
+    .sort((a, b) => b.totalDwellMs - a.totalDwellMs);
+  const totalDwellAll = placesWithDwell.reduce(
+    (sum, place) => sum + place.totalDwellMs,
+    0,
+  );
+  const presetLabel =
+    preset === "24h" ? "24 hours" : preset === "7d" ? "7 days" : "30 days";
+  const deltaText = (current: number, prior: number): string => {
+    const diff = current - prior;
+    if (diff > 0) return `up ${diff}`;
+    if (diff < 0) return `down ${-diff}`;
+    return "same";
+  };
   const recentShown = insights.filtered.slice(0, RECENT_LIST_CAP);
   const partial = !insights.coverage.coversRangeStart && !exhausted && events.length > 0;
 
@@ -433,13 +465,13 @@ export default function ActivityDashboardScreen() {
             <View style={styles.card}>
               <Text style={styles.cardText}>
                 {insights.coverage.loadedCount} events loaded ·{" "}
-                {formatDay(insights.coverage.oldestLoadedAt)} –{" "}
+                {formatDay(insights.coverage.oldestLoadedAt)} to{" "}
                 {formatDay(insights.coverage.newestLoadedAt)}
                 {exhausted ? " · full history" : ""}
               </Text>
               <Collapsible open={partial}>
                 <Text style={styles.warningText}>
-                  Newest events first — load older events to cover the full
+                  Newest events first. Load older events to cover the full
                   selected range. Totals below only cover the loaded window.
                 </Text>
               </Collapsible>
@@ -490,7 +522,7 @@ export default function ActivityDashboardScreen() {
                     <Ionicons name="alert-circle" size={20} color={GLASS_RED} />
                     <View style={styles.activeSosBody}>
                       <Text style={styles.activeSosTitle}>
-                        {event.actorName} needs help
+                        {event.actorName} triggered SOS
                       </Text>
                       <Text style={styles.activeSosSub}>
                         SOS since {formatDayTime(event.occurredAt)}
@@ -549,6 +581,43 @@ export default function ActivityDashboardScreen() {
               </View>
             </View>
 
+            {insights.previousPeriod.coversPrior ? (
+              <View style={styles.card}>
+                <Text style={styles.sectionTitle}>
+                  Compared with previous {presetLabel}
+                </Text>
+                <View style={styles.compareRow}>
+                  <View style={styles.compareStat}>
+                    <Text style={styles.compareValue}>{insights.kpis.arrivals}</Text>
+                    <Text style={styles.compareLabel}>Arrivals</Text>
+                    <Text style={styles.compareSub}>
+                      {insights.previousPeriod.arrivals} before ·{" "}
+                      {deltaText(insights.kpis.arrivals, insights.previousPeriod.arrivals)}
+                    </Text>
+                  </View>
+                  <View style={styles.compareStat}>
+                    <Text style={styles.compareValue}>{insights.kpis.departures}</Text>
+                    <Text style={styles.compareLabel}>Departures</Text>
+                    <Text style={styles.compareSub}>
+                      {insights.previousPeriod.departures} before ·{" "}
+                      {deltaText(
+                        insights.kpis.departures,
+                        insights.previousPeriod.departures,
+                      )}
+                    </Text>
+                  </View>
+                  <View style={styles.compareStat}>
+                    <Text style={styles.compareValue}>{insights.kpis.sos}</Text>
+                    <Text style={styles.compareLabel}>SOS</Text>
+                    <Text style={styles.compareSub}>
+                      {insights.previousPeriod.sos} before ·{" "}
+                      {deltaText(insights.kpis.sos, insights.previousPeriod.sos)}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            ) : null}
+
             {hereNow.length > 0 ? (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>
@@ -575,7 +644,7 @@ export default function ActivityDashboardScreen() {
                         </Text>
                         <Text style={styles.rankSub} numberOfLines={1}>
                           at {presence.place?.name ?? "a place"} · since{" "}
-                          {presence.since ? formatClock(presence.since) : "—"} ·{" "}
+                          {presence.since ? formatClock(presence.since) : "unknown"} ·{" "}
                           {formatDurationMs(presence.durationMinutes * 60_000)}
                         </Text>
                       </View>
@@ -648,6 +717,193 @@ export default function ActivityDashboardScreen() {
                 ) : null}
               </View>
             </View>
+
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Activity by weekday</Text>
+              <View
+                style={styles.chart}
+                accessibilityLabel={`Activity by weekday. ${insights.weekdayHistogram.map((count, index) => `${WEEKDAY_LABELS[index]}: ${count}`).join(", ")}`}
+              >
+                {insights.weekdayHistogram.map((count, index) => (
+                  <View key={WEEKDAY_LABELS[index]} style={styles.chartColumn}>
+                    <View style={styles.chartBars}>
+                      {count > 0 ? (
+                        <View
+                          style={[
+                            styles.chartPurple,
+                            { height: (count / maxWeekdayTotal) * 72 },
+                          ]}
+                        />
+                      ) : (
+                        <View style={styles.chartEmpty} />
+                      )}
+                    </View>
+                    <Text style={styles.chartLabel} numberOfLines={1}>
+                      {WEEKDAY_LABELS[index]}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Activity by hour of day</Text>
+              <View
+                style={styles.chart}
+                accessibilityLabel={`Activity by hour. Arrivals peak at ${insights.peakHour ? hourLabel(insights.peakHour.hour) : "no hour"}.`}
+              >
+                {insights.hourHistogram.map((arrived, hour) => {
+                  const left = insights.hourDepartureHistogram[hour];
+                  return (
+                    <View key={hour} style={styles.chartColumn}>
+                      <View style={styles.chartBars}>
+                        {left > 0 ? (
+                          <View
+                            style={[
+                              styles.chartLeft,
+                              { height: (left / maxHourTotal) * 72 },
+                            ]}
+                          />
+                        ) : null}
+                        {arrived > 0 ? (
+                          <View
+                            style={[
+                              styles.chartArrived,
+                              { height: (arrived / maxHourTotal) * 72 },
+                            ]}
+                          />
+                        ) : null}
+                        {arrived + left === 0 ? <View style={styles.chartEmpty} /> : null}
+                      </View>
+                      <Text style={styles.chartLabel} numberOfLines={1}>
+                        {hour % 6 === 0 ? hour : ""}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+              <View style={styles.legendRow}>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, styles.legendArrived]} />
+                  <Text style={styles.legendText}>Arrivals</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, styles.legendLeft]} />
+                  <Text style={styles.legendText}>Departures</Text>
+                </View>
+                <Text style={styles.legendText}>Hour shown every 6 hours</Text>
+              </View>
+            </View>
+
+            {!isPlaceView && placesWithDwell.length > 0 && totalDwellAll > 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.sectionTitle}>Time at places</Text>
+                <View style={styles.timeBar}>
+                  {placesWithDwell.map((place, index) => (
+                    <View
+                      key={place.placeId}
+                      style={{
+                        width: `${(place.totalDwellMs / totalDwellAll) * 100}%`,
+                        height: "100%",
+                        backgroundColor:
+                          PLACE_BAR_COLORS[index % PLACE_BAR_COLORS.length],
+                      }}
+                    />
+                  ))}
+                </View>
+                <View style={styles.timeLegend}>
+                  {placesWithDwell.map((place, index) => (
+                    <View key={place.placeId} style={styles.legendItem}>
+                      <View
+                        style={[
+                          styles.legendDot,
+                          {
+                            backgroundColor:
+                              PLACE_BAR_COLORS[index % PLACE_BAR_COLORS.length],
+                          },
+                        ]}
+                      />
+                      <Text style={styles.legendText} numberOfLines={1}>
+                        {place.placeName} · {formatDurationMs(place.totalDwellMs)}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Visit length</Text>
+              <View style={styles.chart}>
+                {insights.visitLengthBuckets.map((bucket) => (
+                  <View key={bucket.id} style={styles.chartColumn}>
+                    <Text style={styles.barValueText} numberOfLines={1}>
+                      {bucket.count}
+                    </Text>
+                    <View style={styles.chartBars}>
+                      {bucket.count > 0 ? (
+                        <View
+                          style={[
+                            styles.chartPurple,
+                            { height: (bucket.count / maxBucketCount) * 72 },
+                          ]}
+                        />
+                      ) : (
+                        <View style={styles.chartEmpty} />
+                      )}
+                    </View>
+                    <Text style={styles.bucketLabel} numberOfLines={2}>
+                      {bucket.label}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+
+            {insights.sosSeries.length > 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.sectionTitle}>SOS resolution time</Text>
+                <View
+                  style={styles.chart}
+                  accessibilityLabel={`SOS resolution times. ${insights.sosSeries.map((point) => `${point.actorName}: ${point.active ? "still active" : formatDurationMs(point.resolutionMs)}`).join(", ")}`}
+                >
+                  {insights.sosSeries.map((point) => (
+                    <View key={point.eventKey} style={styles.chartColumn}>
+                      <Text
+                        style={[
+                          styles.barValueText,
+                          point.active && styles.barValueAlert,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {point.active ? "active" : formatDurationMs(point.resolutionMs)}
+                      </Text>
+                      <View style={styles.chartBars}>
+                        <View
+                          style={[
+                            styles.chartSos,
+                            {
+                              height: point.active
+                                ? 72
+                                : Math.max(
+                                    8,
+                                    ((point.resolutionMs ?? 0) / sosChartMaxMs) * 72,
+                                  ),
+                            },
+                          ]}
+                        />
+                      </View>
+                      <Text style={styles.chartLabel} numberOfLines={1}>
+                        {point.actorName.split(" ")[0]}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+                <Text style={styles.sectionHint}>
+                  Time from SOS sent to resolved. Active SOS are shown at full height.
+                </Text>
+              </View>
+            ) : null}
 
             {!isPlaceView && insights.perPlace.length > 0 ? (
               <View style={styles.card}>
@@ -889,11 +1145,6 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFFFFF",
     borderRadius: 18,
     padding: 14,
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
-    elevation: 3,
   },
   cardText: {
     fontSize: 13,
@@ -1016,11 +1267,6 @@ const styles = StyleSheet.create({
     backgroundColor: "#FFFFFF",
     borderRadius: 18,
     padding: 14,
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
-    elevation: 3,
   },
   kpiCardSkeleton: {
     width: "48%",
@@ -1134,6 +1380,67 @@ const styles = StyleSheet.create({
     backgroundColor: GLASS_GREEN,
     borderBottomLeftRadius: 3,
     borderBottomRightRadius: 3,
+  },
+  chartPurple: {
+    backgroundColor: GLASS_PURPLE,
+    borderTopLeftRadius: 3,
+    borderTopRightRadius: 3,
+    borderBottomLeftRadius: 3,
+    borderBottomRightRadius: 3,
+  },
+  barValueText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: GLASS_INK,
+    height: 14,
+    textAlign: "center",
+  },
+  barValueAlert: {
+    color: GLASS_RED,
+  },
+  bucketLabel: {
+    fontSize: 10,
+    color: GLASS_INK_MUTED,
+    marginTop: 4,
+    textAlign: "center",
+    height: 26,
+  },
+  compareRow: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  compareStat: {
+    flex: 1,
+  },
+  compareValue: {
+    fontSize: 19,
+    fontWeight: "800",
+    color: GLASS_INK,
+  },
+  compareLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: GLASS_INK,
+    marginTop: 1,
+  },
+  compareSub: {
+    fontSize: 11,
+    color: GLASS_INK_MUTED,
+    marginTop: 2,
+    lineHeight: 15,
+  },
+  timeBar: {
+    flexDirection: "row",
+    height: 16,
+    borderRadius: 8,
+    overflow: "hidden",
+    backgroundColor: "rgba(124, 58, 237, 0.08)",
+  },
+  timeLegend: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 10,
+    marginTop: 10,
   },
   chartLeft: {
     backgroundColor: LEFT_BLUE,

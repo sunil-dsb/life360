@@ -8,7 +8,7 @@ export interface UseActivityEventsResult {
   events: CircleActivityItem[];
   loading: boolean;
   loadingOlder: boolean;
-  /** True when the last fetched page was short — no older rows exist. */
+  /** True when the last fetched page was short. No older rows exist then. */
   exhausted: boolean;
   error: Error | null;
   loadOlder: () => void;

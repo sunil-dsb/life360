@@ -226,6 +226,54 @@ test("perDay is zero-filled across the range and peak hour is found", () => {
   assert.equal(insights.hourHistogram[9], 1);
 });
 
+test("hourly departures, visit buckets, SOS series and previous period", () => {
+  const insights = buildActivityInsights(sampleEvents(), {
+    nowMs: NOW,
+    preset: "7d",
+    exhausted: false,
+    members: MEMBERS,
+  });
+
+  // Arrivals and departures per local hour, from the filtered set.
+  assert.equal(insights.hourHistogram[18], 2);
+  assert.equal(insights.hourDepartureHistogram[18], 1);
+  assert.equal(insights.hourDepartureHistogram[17], 1);
+  assert.equal(insights.hourDepartureHistogram[10], 1);
+
+  // Completed visits in range: Amit 18 min, Vikrant 8 h. Sloth visit is open.
+  assert.deepEqual(
+    insights.visitLengthBuckets.map((bucket) => bucket.count),
+    [0, 1, 0, 1],
+  );
+  assert.equal(insights.visitLengthBuckets[0].label, "Under 15 min");
+
+  // SOS series is oldest first with resolution times.
+  assert.equal(insights.sosSeries.length, 2);
+  assert.equal(insights.sosSeries[0].actorName, "Amit Narwal");
+  assert.equal(insights.sosSeries[0].resolutionMs, 5 * 60_000);
+  assert.equal(insights.sosSeries[0].active, false);
+  assert.equal(insights.sosSeries[1].resolutionMs, 15 * 60_000);
+
+  // Prior window is Dec 10 19:00 to Dec 17 19:00. Only the Dec 17 18:00
+  // Home arrival falls in it, and loaded data reaches back past its start.
+  assert.equal(insights.previousPeriod.arrivals, 1);
+  assert.equal(insights.previousPeriod.departures, 0);
+  assert.equal(insights.previousPeriod.sos, 0);
+  assert.equal(insights.previousPeriod.coversPrior, true);
+});
+
+test("previous period reports not covered when older events are not loaded", () => {
+  const recent = sampleEvents().filter(
+    (e) => Date.parse(e.occurredAt) >= new Date(2026, 11, 20, 0, 0).getTime(),
+  );
+  const insights = buildActivityInsights(recent, {
+    nowMs: NOW,
+    preset: "7d",
+    exhausted: false,
+  });
+  assert.equal(insights.previousPeriod.coversPrior, false);
+});
+
 test("coverage reports partial data honestly until exhausted", () => {
   const recent = sampleEvents().filter(
     (e) => Date.parse(e.occurredAt) >= new Date(2026, 11, 20, 0, 0).getTime(),
@@ -279,6 +327,6 @@ test("formatDurationMs renders compact durations", () => {
   assert.equal(formatDurationMs(12 * 60_000), "12m");
   assert.equal(formatDurationMs(65 * 60_000), "1h 05m");
   assert.equal(formatDurationMs(26 * 3_600_000), "1d 2h");
-  assert.equal(formatDurationMs(null), "—");
-  assert.equal(formatDurationMs(-5), "—");
+  assert.equal(formatDurationMs(null), "-");
+  assert.equal(formatDurationMs(-5), "-");
 });

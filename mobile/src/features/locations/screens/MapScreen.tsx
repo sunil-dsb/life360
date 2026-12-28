@@ -3296,7 +3296,7 @@ export default function MapScreen() {
           />
         )}
 
-        {!eventFocus && (
+        {!eventFocus && !activePanel && (
           <MapVisibilityMenu
             value={mapFilter}
             onChange={handleMapFilterChange}

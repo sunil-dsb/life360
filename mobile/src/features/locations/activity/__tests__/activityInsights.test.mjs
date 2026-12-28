@@ -220,13 +220,19 @@ test("perDay is zero-filled across the range and peak hour is found", () => {
   assert.equal(today.arrived, 2);
   assert.equal(today.left, 1);
   assert.equal(today.sos, 1);
+  // Day labels carry the weekday so the day chart can show both.
+  const expectedWeekday = new Date(2026, 11, 24).toLocaleDateString([], {
+    weekday: "short",
+  });
+  assert.ok(today.label.startsWith(expectedWeekday));
+  assert.ok(today.label.includes("24"));
   const quiet = insights.perDay.find((d) => d.arrived + d.left + d.sos === 0);
   assert.ok(quiet, "expected at least one zero-filled day");
   assert.deepEqual(insights.peakHour, { hour: 18, count: 2 });
   assert.equal(insights.hourHistogram[9], 1);
 });
 
-test("hourly departures, visit buckets, SOS series and previous period", () => {
+test("hourly departures and previous period", () => {
   const insights = buildActivityInsights(sampleEvents(), {
     nowMs: NOW,
     preset: "7d",
@@ -240,26 +246,46 @@ test("hourly departures, visit buckets, SOS series and previous period", () => {
   assert.equal(insights.hourDepartureHistogram[17], 1);
   assert.equal(insights.hourDepartureHistogram[10], 1);
 
-  // Completed visits in range: Amit 18 min, Vikrant 8 h. Sloth visit is open.
-  assert.deepEqual(
-    insights.visitLengthBuckets.map((bucket) => bucket.count),
-    [0, 1, 0, 1],
-  );
-  assert.equal(insights.visitLengthBuckets[0].label, "Under 15 min");
-
-  // SOS series is oldest first with resolution times.
-  assert.equal(insights.sosSeries.length, 2);
-  assert.equal(insights.sosSeries[0].actorName, "Amit Narwal");
-  assert.equal(insights.sosSeries[0].resolutionMs, 5 * 60_000);
-  assert.equal(insights.sosSeries[0].active, false);
-  assert.equal(insights.sosSeries[1].resolutionMs, 15 * 60_000);
-
   // Prior window is Dec 10 19:00 to Dec 17 19:00. Only the Dec 17 18:00
   // Home arrival falls in it, and loaded data reaches back past its start.
   assert.equal(insights.previousPeriod.arrivals, 1);
   assert.equal(insights.previousPeriod.departures, 0);
   assert.equal(insights.previousPeriod.sos, 0);
   assert.equal(insights.previousPeriod.coversPrior, true);
+});
+
+test("windowMs override scopes the combined card window, invalid values fall back", () => {
+  // 6 hour window: Dec 24 13:00 to 19:00. Only the Ground Floor visits and
+  // the 18:09 SOS fall inside. Amit dwell is 18 min, Sloth visit is open.
+  const sixHours = buildActivityInsights(sampleEvents(), {
+    nowMs: NOW,
+    preset: "7d",
+    windowMs: 6 * 3_600_000,
+    exhausted: false,
+    members: MEMBERS,
+  });
+  assert.equal(sixHours.kpis.arrivals, 2);
+  assert.equal(sixHours.kpis.departures, 1);
+  assert.equal(sixHours.hourHistogram[18], 2);
+  assert.equal(sixHours.hourDepartureHistogram[18], 1);
+  assert.equal(sixHours.hourDepartureHistogram[17], 0);
+  const gf = sixHours.perPlace.find((p) => p.placeId === "gf");
+  assert.equal(gf.arrivals, 2);
+  assert.equal(gf.totalDwellMs, 18 * 60_000);
+  assert.equal(gf.completedVisits, 1);
+  assert.equal(sixHours.coverage.coversRangeStart, true);
+
+  // Invalid windowMs falls back to the preset (24h here: from Dec 23 19:00,
+  // which still only catches the Dec 24 events above).
+  const fallback = buildActivityInsights(sampleEvents(), {
+    nowMs: NOW,
+    preset: "24h",
+    windowMs: -5,
+    exhausted: false,
+  });
+  assert.equal(fallback.kpis.arrivals, 2);
+  assert.equal(fallback.kpis.departures, 1);
+  assert.equal(fallback.kpis.sos, 1);
 });
 
 test("previous period reports not covered when older events are not loaded", () => {

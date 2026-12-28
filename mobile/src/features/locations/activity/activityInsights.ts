@@ -80,20 +80,6 @@ export interface MemberActivityStats {
   lastAt: string | null;
 }
 
-export interface VisitLengthBucket {
-  id: string;
-  label: string;
-  count: number;
-}
-
-export interface SosSeriesPoint {
-  eventKey: string;
-  actorName: string;
-  occurredAt: string;
-  resolutionMs: number | null;
-  active: boolean;
-}
-
 export interface DayActivityBucket {
   /** Local calendar day start (ms). */
   dayStartMs: number;
@@ -144,12 +130,6 @@ export interface ActivityInsights {
   /** Departures per local hour of day (index 0-23), from the filtered set. */
   hourDepartureHistogram: number[];
   peakHour: { hour: number; count: number } | null;
-  /** Arrivals+departures per weekday, Monday-first (index 0 = Monday). */
-  weekdayHistogram: number[];
-  /** Completed visits grouped by how long they lasted. */
-  visitLengthBuckets: VisitLengthBucket[];
-  /** SOS events in the range, oldest first, with time to resolve. */
-  sosSeries: SosSeriesPoint[];
   /** Same filters applied to the equal length window before this range. */
   previousPeriod: {
     arrivals: number;
@@ -164,6 +144,12 @@ export interface ActivityInsights {
 export interface BuildActivityInsightsOptions {
   nowMs: number;
   preset: ActivityRangePreset;
+  /**
+   * Overrides the preset length. Used by the combined time/hour card, which
+   * has its own window picker (including 6 hours) independent of the top
+   * preset chips. Invalid values fall back to the preset.
+   */
+  windowMs?: number;
   exhausted?: boolean;
   placeId?: string | null;
   memberUserId?: string | null;
@@ -302,6 +288,7 @@ export function buildActivityInsights(
   const {
     nowMs,
     preset,
+    windowMs,
     exhausted = false,
     placeId = null,
     memberUserId = null,
@@ -310,7 +297,11 @@ export function buildActivityInsights(
     places = [],
   } = options;
 
-  const rangeStartMs = nowMs - RANGE_MS[preset];
+  const effectiveWindowMs =
+    windowMs != null && Number.isFinite(windowMs) && windowMs > 0
+      ? windowMs
+      : RANGE_MS[preset];
+  const rangeStartMs = nowMs - effectiveWindowMs;
   const sortedDesc = events.filter(isValidEvent).sort(compareActivityDesc);
   const oldest = sortedDesc[sortedDesc.length - 1] ?? null;
   const oldestMs = oldest ? occurredMs(oldest) : null;
@@ -406,7 +397,6 @@ export function buildActivityInsights(
   }
   const hourHistogram = new Array<number>(24).fill(0);
   const hourDepartureHistogram = new Array<number>(24).fill(0);
-  const weekdayHistogram = new Array<number>(7).fill(0);
   for (const event of filtered) {
     const ms = occurredMs(event);
     const bucket = perDay[bucketIndexByDay.get(startOfLocalDayMs(ms)) ?? -1];
@@ -419,10 +409,6 @@ export function buildActivityInsights(
     const date = new Date(ms);
     if (event.eventKind === "arrived") hourHistogram[date.getHours()] += 1;
     if (event.eventKind === "left") hourDepartureHistogram[date.getHours()] += 1;
-    if (event.eventKind !== "sos") {
-      // JS: Sunday = 0 … Saturday = 6. Convert to Monday-first.
-      weekdayHistogram[(date.getDay() + 6) % 7] += 1;
-    }
   }
   let peakHour: ActivityInsights["peakHour"] = null;
   hourHistogram.forEach((count, hour) => {
@@ -577,52 +563,6 @@ export function buildActivityInsights(
       return a.actorName.localeCompare(b.actorName);
     });
 
-  // Visit length buckets from completed visits in the range.
-  const bucketDefs = [
-    { id: "under15", label: "Under 15 min", maxMs: 15 * 60_000 },
-    { id: "15to60", label: "15 to 60 min", maxMs: 3_600_000 },
-    { id: "1to3h", label: "1 to 3 h", maxMs: 10_800_000 },
-    { id: "over3h", label: "Over 3 h", maxMs: null as number | null },
-  ];
-  const visitLengthBuckets: VisitLengthBucket[] = bucketDefs.map((def) => ({
-    id: def.id,
-    label: def.label,
-    count: 0,
-  }));
-  for (const visit of visitsInRange) {
-    if (visit.dwellMs == null) continue;
-    const index = bucketDefs.findIndex(
-      (def) => def.maxMs == null || visit.dwellMs! < def.maxMs,
-    );
-    if (index >= 0) visitLengthBuckets[index].count += 1;
-  }
-
-  // SOS resolution series, oldest first, from the range set.
-  const sosSeries: SosSeriesPoint[] = rangeEvents
-    .filter((event) => event.eventKind === "sos")
-    .sort((a, b) => occurredMs(a) - occurredMs(b))
-    .map((event) => {
-      if (!event.resolvedAt) {
-        return {
-          eventKey: event.eventKey,
-          actorName: event.actorName,
-          occurredAt: event.occurredAt,
-          resolutionMs: null,
-          active: true,
-        };
-      }
-      const resolvedMs = Date.parse(event.resolvedAt);
-      return {
-        eventKey: event.eventKey,
-        actorName: event.actorName,
-        occurredAt: event.occurredAt,
-        resolutionMs: Number.isFinite(resolvedMs)
-          ? Math.max(0, resolvedMs - occurredMs(event))
-          : null,
-        active: false,
-      };
-    });
-
   // Previous period with the same place, member and kind filters.
   const priorStartMs = rangeStartMs - (nowMs - rangeStartMs);
   let priorArrivals = 0;
@@ -682,9 +622,6 @@ export function buildActivityInsights(
     hourHistogram,
     hourDepartureHistogram,
     peakHour,
-    weekdayHistogram,
-    visitLengthBuckets,
-    sosSeries,
     previousPeriod,
     openVisits: [...openVisits].sort(
       (a, b) => Date.parse(b.arrivedAt) - Date.parse(a.arrivedAt),

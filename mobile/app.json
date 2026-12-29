@@ -2,7 +2,7 @@
   "expo": {
     "name": "SafeCordon",
     "slug": "safecordon",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -30,7 +30,12 @@
         "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "WAKE_LOCK"
       ],
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
       "package": "com.safecordon.app",
+      "versionCode": 2,
       "googleServicesFile": "./google-services.json"
     },
     "web": {
@@ -93,6 +98,7 @@
         }
       ],
       "./plugins/withAndroidLongPathFix",
+      "./plugins/withDevPackageSuffix",
       "@react-native-google-signin/google-signin"
     ]
   }

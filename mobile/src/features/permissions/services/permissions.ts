@@ -1,3 +1,4 @@
+import * as Application from "expo-application";
 import * as Battery from "expo-battery";
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
@@ -442,6 +443,9 @@ function mapNotificationStatus(status: string): PermissionState["notifications"]
 }
 
 function getCurrentAppPackageName(): string {
+  if (Application.applicationId) {
+    return Application.applicationId;
+  }
   const expoConfig = (globalThis as any).__expoConfig as
     | { android?: { package?: string } }
     | undefined;

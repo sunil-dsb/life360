@@ -109,6 +109,39 @@ export async function signInWithGoogle() {
   });
 }
 
+/**
+ * Email & password sign-in only (no self-serve sign-up).
+ * Intended for pre-created Supabase Auth accounts (e.g. testing / review).
+ */
+export async function signInWithEmailPassword(email: string, password: string) {
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail || !/\S+@\S+\.\S+/.test(normalizedEmail)) {
+    throw new Error("Please enter a valid email address.");
+  }
+  if (!password) {
+    throw new Error("Please enter your password.");
+  }
+
+  return await withDeviceLoginSync(async () => {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: normalizedEmail,
+      password,
+    });
+    if (error) {
+      const msg = error.message?.trim() || "";
+      if (/invalid login credentials/i.test(msg)) {
+        throw new Error("Invalid email or password.");
+      }
+      if (/email not confirmed/i.test(msg)) {
+        throw new Error("Please confirm this email address in Supabase Auth first.");
+      }
+      throw new Error(msg || "Could not sign in. Try again.");
+    }
+    await syncCurrentDevice({ isLogin: true }).catch(() => undefined);
+    return data;
+  });
+}
+
 let signOutInFlight: Promise<void> | null = null;
 
 /**

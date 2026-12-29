@@ -2,6 +2,7 @@ import { useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import {
   Keyboard,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -24,6 +25,7 @@ import { setCircleId } from "@/lib/db";
 import {
   createCircle,
   joinCircle,
+  signInWithEmailPassword,
   signInWithGoogle,
   updateDisplayName,
 } from "../services/auth";
@@ -49,6 +51,7 @@ import { useReduceMotionEnabled } from "@/shared/hooks/useReduceMotionEnabled";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
+  GLASS_PURPLE,
   GLASS_RED,
   GLASS_RADIUS_MD,
   glassSheet,
@@ -76,6 +79,10 @@ export default function OnboardingScreen() {
   const inviteRedirectHandledRef = useRef(false);
 
   const [step, setStep] = useState<Step>(userId ? "name" : "login");
+  const [emailMode, setEmailMode] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayNameText] = useState("");
   const [circleName, setCircleName] = useState("");
   const [circleIcon, setCircleIcon] = useState<CircleIcon>(DEFAULT_CIRCLE_ICON);
@@ -87,7 +94,8 @@ export default function OnboardingScreen() {
   const isJoinStep = step === "join-circle";
   const isCircleStep = step === "create-circle" || isJoinStep;
   const isPermissionsStep = step === "permissions";
-  const isCompactStep = isCircleStep || isPermissionsStep;
+  const isCompactStep =
+    isCircleStep || isPermissionsStep || (step === "login" && emailMode);
   const trimmedInviteCode = inviteCode.trim().toUpperCase();
   const inviteCodeValid =
     trimmedInviteCode.length >= 6 && trimmedInviteCode.length <= 8;
@@ -179,6 +187,25 @@ export default function OnboardingScreen() {
       void data;
     } catch (err: any) {
       setError(err?.message || "Could not sign in with Google. Try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleEmailSignIn() {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setError("Please enter both email and password.");
+      return;
+    }
+    Keyboard.dismiss();
+    setLoading(true);
+    setError("");
+    try {
+      await signInWithEmailPassword(trimmedEmail, password);
+      setPassword("");
+    } catch (err: any) {
+      setError(err?.message || "Could not sign in with email. Try again.");
     } finally {
       setLoading(false);
     }
@@ -373,40 +400,177 @@ export default function OnboardingScreen() {
                     onFinish={handlePermissionsFinished}
                   />
                 ) : step === "login" ? (
-                  <>
-                    <Reveal reduceMotion={reduceMotion} delay={20}>
-                      <Text style={styles.headline}>Welcome to SafeCordon</Text>
-                    </Reveal>
-                    <Reveal
-                      reduceMotion={reduceMotion}
-                      delay={70}
-                      offsetY={10}
-                      style={styles.subtitleWrap}
-                    >
-                      <Text style={styles.subtitle}>
-                        See your family on the map , live, private, only for your circle.
-                      </Text>
-                    </Reveal>
-                    <Reveal reduceMotion={reduceMotion} delay={120} offsetY={12}>
-                      <GlassButton
-                        variant="secondary"
-                        icon="logo-google"
-                        loading={loading}
-                        disabled={loading}
-                        onPress={handleGoogleSignIn}
-                        height={54}
-                        radius={999}
-                        accessibilityLabel="Continue with Google"
+                  emailMode ? (
+                    <>
+                      <Reveal reduceMotion={reduceMotion} delay={20}>
+                        <Text style={styles.headline}>Sign in with email</Text>
+                      </Reveal>
+                      <Reveal
+                        reduceMotion={reduceMotion}
+                        delay={60}
+                        offsetY={10}
+                        style={styles.subtitleWrap}
                       >
-                        Continue with Google
-                      </GlassButton>
-                    </Reveal>
-                    <Reveal reduceMotion={reduceMotion} delay={170} offsetY={8}>
-                      <Text style={styles.loginHelper}>
-                        New here? Signing in creates your account automatically.
-                      </Text>
-                    </Reveal>
-                  </>
+                        <Text style={styles.subtitle}>
+                          Use an account created for you in SafeCordon.
+                        </Text>
+                      </Reveal>
+                      <Reveal reduceMotion={reduceMotion} delay={100} offsetY={12}>
+                        <GlassTextField
+                          label="Email"
+                          icon="mail-outline"
+                          placeholder="name@example.com"
+                          value={email}
+                          onChangeText={(text) => {
+                            setEmail(text);
+                            setError("");
+                          }}
+                          onFocus={handleFieldFocus}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          keyboardType="email-address"
+                          textContentType="emailAddress"
+                          returnKeyType="next"
+                          editable={!loading}
+                        />
+                      </Reveal>
+                      <Reveal reduceMotion={reduceMotion} delay={130} offsetY={12}>
+                        <GlassTextField
+                          label="Password"
+                          icon="lock-closed-outline"
+                          placeholder="Enter password"
+                          value={password}
+                          onChangeText={(text) => {
+                            setPassword(text);
+                            setError("");
+                          }}
+                          onFocus={handleFieldFocus}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          secureTextEntry={!showPassword}
+                          textContentType="password"
+                          returnKeyType="done"
+                          onSubmitEditing={handleEmailSignIn}
+                          editable={!loading}
+                          trailing={
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={
+                                showPassword ? "Hide password" : "Show password"
+                              }
+                              hitSlop={10}
+                              onPress={() => setShowPassword((v) => !v)}
+                              style={styles.passwordToggle}
+                            >
+                              <Ionicons
+                                name={showPassword ? "eye-off-outline" : "eye-outline"}
+                                size={20}
+                                color={GLASS_INK_MUTED}
+                              />
+                            </Pressable>
+                          }
+                        />
+                      </Reveal>
+                      <Reveal reduceMotion={reduceMotion} delay={160} offsetY={12}>
+                        <GlassButton
+                          variant="primary"
+                          loading={loading}
+                          disabled={loading || !email.trim() || !password}
+                          onPress={handleEmailSignIn}
+                          height={54}
+                          radius={999}
+                          accessibilityLabel="Sign in with email and password"
+                        >
+                          {loading ? "Signing in..." : "Sign in"}
+                        </GlassButton>
+                      </Reveal>
+                      <Reveal reduceMotion={reduceMotion} delay={190} offsetY={8}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Back to Google sign-in"
+                          disabled={loading}
+                          onPress={() => {
+                            Keyboard.dismiss();
+                            setError("");
+                            setShowPassword(false);
+                            setEmailMode(false);
+                          }}
+                          style={({ pressed }) => [
+                            styles.switchAuthBtn,
+                            pressed && styles.switchAuthBtnPressed,
+                          ]}
+                        >
+                          <Ionicons
+                            name="arrow-back-outline"
+                            size={15}
+                            color={GLASS_PURPLE}
+                          />
+                          <Text style={styles.switchAuthText}>
+                            Back to Google sign-in
+                          </Text>
+                        </Pressable>
+                      </Reveal>
+                    </>
+                  ) : (
+                    <>
+                      <Reveal reduceMotion={reduceMotion} delay={20}>
+                        <Text style={styles.headline}>Welcome to SafeCordon</Text>
+                      </Reveal>
+                      <Reveal
+                        reduceMotion={reduceMotion}
+                        delay={70}
+                        offsetY={10}
+                        style={styles.subtitleWrap}
+                      >
+                        <Text style={styles.subtitle}>
+                          See your family on the map , live, private, only for your circle.
+                        </Text>
+                      </Reveal>
+                      <Reveal reduceMotion={reduceMotion} delay={120} offsetY={12}>
+                        <GlassButton
+                          variant="secondary"
+                          icon="logo-google"
+                          loading={loading}
+                          disabled={loading}
+                          onPress={handleGoogleSignIn}
+                          height={54}
+                          radius={999}
+                          accessibilityLabel="Continue with Google"
+                        >
+                          Continue with Google
+                        </GlassButton>
+                      </Reveal>
+                      <Reveal reduceMotion={reduceMotion} delay={170} offsetY={8}>
+                        <Text style={styles.loginHelper}>
+                          New here? Signing in creates your account automatically.
+                        </Text>
+                      </Reveal>
+                      <Reveal reduceMotion={reduceMotion} delay={200} offsetY={8}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Sign in with email and password"
+                          disabled={loading}
+                          onPress={() => {
+                            setError("");
+                            setEmailMode(true);
+                          }}
+                          style={({ pressed }) => [
+                            styles.switchAuthBtn,
+                            pressed && styles.switchAuthBtnPressed,
+                          ]}
+                        >
+                          <Ionicons
+                            name="mail-outline"
+                            size={15}
+                            color={GLASS_PURPLE}
+                          />
+                          <Text style={styles.switchAuthText}>
+                            Sign in with email &amp; password
+                          </Text>
+                        </Pressable>
+                      </Reveal>
+                    </>
+                  )
                 ) : step === "name" ? (
                   <>
                     <Reveal reduceMotion={reduceMotion} delay={20}>
@@ -638,6 +802,30 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
     color: GLASS_INK_MUTED,
+  },
+  switchAuthBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    alignSelf: "center",
+  },
+  switchAuthBtnPressed: {
+    opacity: 0.65,
+  },
+  switchAuthText: {
+    fontSize: 13.5,
+    fontWeight: "600",
+    color: GLASS_PURPLE,
+  },
+  passwordToggle: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    alignItems: "center",
+    justifyContent: "center",
   },
   errorBannerWrap: {
     width: "100%",

@@ -1,10 +1,6 @@
 DELETE YOUR SAFECORDON ACCOUNT
 App: SafeCordon (com.safecordon.app)
-Developer: [Your Company / Developer Name]
-
-Placeholders to replace before publishing:
-- [Your Company / Developer Name]
-- support@safecordon.app
+Developer: Designing Solutions (DesigningSolutions06)
 
 ----------------------------------------------------------------
 
@@ -17,7 +13,7 @@ Option 1: Delete Immediately Inside the App (Recommended)
 Warning: Account deletion is permanent and cannot be undone. All local app data on your phone is cleared immediately after confirmation.
 
 Option 2: Request Deletion Without the App
-If you have uninstalled SafeCordon or lost access to your device, email support@safecordon.app from the exact Google email address connected to your SafeCordon account with the subject:
+If you have uninstalled SafeCordon or lost access to your device, email sunil.negi@designingsolutions.co.in from the exact Google email address connected to your SafeCordon account with the subject:
 "Delete my SafeCordon account"
 
 We verify ownership and complete email deletion requests within 30 days.
@@ -32,6 +28,7 @@ What Happens to Your Data
 - Residual delivery/retention logs: Automatically purged within 30 days maximum.
 
 Stop Sharing Without Deleting Your Account
-- Pause location sharing: Settings -> turn off "Share my location".
+- Pause location sharing: Settings -> turn off "Share my location", or open "Share with" to hide specific circles.
+- Mute SOS siren temporarily: Settings -> Alerts & quiet hours (once per day, max 2 hours; alerts still arrive silently).
 - Remove one device: Settings -> Signed-in Devices -> tap "Sign out".
 - Edit or remove profile photo / emergency contacts anytime inside the app.

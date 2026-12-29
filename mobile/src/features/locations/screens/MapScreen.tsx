@@ -140,15 +140,24 @@ import {
 } from "@/features/locations/utils/notificationEventFocus";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
 import {
+  cancelLocationBlockedNotification,
   cancelPermissionReminderNotification,
   openLocationSettings,
+  openPermissionSettings,
+  postLocationBlockedNotification,
   postPermissionReminderNotification,
   promptForLocationSettings,
+  requestBackgroundLocationOrSettings,
+  requestForegroundLocationOrSettings,
   type PermissionState,
 } from "@/features/permissions/services/permissions";
+import { setLocationAlertsEnabled } from "@/features/permissions/services/locationAlert";
 import { PermissionSetup } from "@/features/permissions/components/PermissionSetup";
 import { PermissionChecklistSheet } from "@/features/permissions/components/PermissionChecklistSheet";
-import { LocationSettingsModal } from "@/features/permissions/components/LocationSettingsModal";
+import {
+  LocationSettingsModal,
+  type LocationBlockReason,
+} from "@/features/permissions/components/LocationSettingsModal";
 import { stopSosAlarm } from "@/features/notifications/services/sosAlarm";
 import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
 import { getNotificationPreferences } from "@/features/settings/services/notifications";
@@ -170,6 +179,34 @@ function hasLocationSettings(
     );
   }
   return status.gpsAvailable ?? status.locationServicesEnabled;
+}
+
+/**
+ * Why the blocking location modal should show, in fix-order precedence:
+ * foreground permission revoked first, then device services off, then
+ * background location revoked. "undetermined" never blocks: the first-run
+ * setup flow owns asking until the user has been through it. Returns null
+ * when location can be used.
+ */
+function locationBlockReasonFor(input: {
+  foregroundStatus: string;
+  backgroundStatus: string | null;
+  providerStatus: Location.LocationProviderStatus | null;
+}): LocationBlockReason | null {
+  if (input.foregroundStatus === "denied") return "permission";
+  if (
+    Platform.OS === "android" &&
+    !hasLocationSettings(input.providerStatus)
+  ) {
+    return "services";
+  }
+  if (
+    input.foregroundStatus === "granted" &&
+    input.backgroundStatus === "denied"
+  ) {
+    return "background";
+  }
+  return null;
 }
 
 function missingPermissionKeys(state: PermissionState): string[] {
@@ -251,6 +288,8 @@ export default function MapScreen() {
   const [permissionDenied, setPermissionDenied] = useState(false);
   const [permissionChecked, setPermissionChecked] = useState(false);
   const [locationSettingsRequired, setLocationSettingsRequired] = useState(false);
+  const [locationBlockReason, setLocationBlockReason] =
+    useState<LocationBlockReason | null>(null);
   const [locatingStage, setLocatingStage] = useState<"initial" | "stalled" | "gpsOff" | null>(null);
   const [providerStatus, setProviderStatus] = useState<Location.LocationProviderStatus | null>(null);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
@@ -278,6 +317,7 @@ export default function MapScreen() {
   const hasLocationRef = useRef(!!location);
   const permissionDeniedRef = useRef(false);
   const locationSettingsRequiredRef = useRef(false);
+  const locationBlockReasonRef = useRef<LocationBlockReason | null>(null);
   const isRetryingRef = useRef(false);
   const [mapStyleId, setMapStyleId] = useState<MapStyleId>("streets");
   const [stylePickerOpen, setStylePickerOpen] = useState(false);
@@ -941,17 +981,47 @@ export default function MapScreen() {
   }, []);
 
   const clearLocationSettingsBlock = useCallback(() => {
+    const previousReason = locationBlockReasonRef.current;
     locationSettingsRequiredRef.current = false;
     setLocationSettingsRequired(false);
+    locationBlockReasonRef.current = null;
+    setLocationBlockReason(null);
+    if (previousReason) {
+      void cancelLocationBlockedNotification(previousReason);
+    }
   }, []);
 
-  const blockForLocationSettings = useCallback(() => {
-    locationSettingsRequiredRef.current = true;
-    setLocationSettingsRequired(true);
-    setLocation(null);
-    hasLocationRef.current = false;
-    centeredOnce.current = false;
-  }, []);
+  const blockForLocationSettings = useCallback(
+    (reason: LocationBlockReason = "services") => {
+      const previousReason = locationBlockReasonRef.current;
+      locationBlockReasonRef.current = reason;
+      setLocationBlockReason(reason);
+      // One sticky shade notification per reason, synced on transitions only
+      // (the poll/refresh paths call this repeatedly with the same reason).
+      if (previousReason !== reason) {
+        if (previousReason) {
+          void cancelLocationBlockedNotification(previousReason);
+        }
+        void postLocationBlockedNotification(reason);
+      }
+      // Never stack the blocking modal over the permissions checklist.
+      setShowChecklistSheet(false);
+      if (reason === "background") {
+        // Foreground location still works: release any foreground block from
+        // a previous reason so the watcher keeps running underneath the
+        // modal; only background sharing is blocked.
+        locationSettingsRequiredRef.current = false;
+        setLocationSettingsRequired(false);
+        return;
+      }
+      locationSettingsRequiredRef.current = true;
+      setLocationSettingsRequired(true);
+      setLocation(null);
+      hasLocationRef.current = false;
+      centeredOnce.current = false;
+    },
+    []
+  );
 
   // Single source of truth for foreground permission, the reminder banner,
   // and the foreground watcher. Every caller awaits this instead of reading
@@ -969,6 +1039,9 @@ export default function MapScreen() {
     setPermissionDenied(foregroundDenied);
     setPermissionChecked(true);
     setPermissionState(state);
+    // The blocking modal only takes over after first-run setup; before that
+    // PermissionSetup owns asking.
+    const setupDone = usePermissionStore.getState().setupDone;
 
     if (foregroundDenied) {
       // Drop a stale fix and stop treating the map as actively locating.
@@ -976,19 +1049,30 @@ export default function MapScreen() {
       hasLocationRef.current = false;
       centeredOnce.current = false;
       setLocatingStage(null);
-      clearLocationSettingsBlock();
+      if (setupDone && state.locationForeground === "denied") {
+        // Permission revoked for this app in system Settings: re-ask via the
+        // blocking modal instead of silently leaving the map unlocated.
+        blockForLocationSettings("permission");
+      } else {
+        clearLocationSettingsBlock();
+      }
     } else {
       try {
         const status = await Location.getProviderStatusAsync();
         if (mountedRef.current) {
           setProviderStatus(status);
-          // Returning from system Settings with Device location / Location
-          // Accuracy enabled clears the blocked state and restarts tracking.
-          if (
-            Platform.OS === "android" &&
-            locationSettingsRequiredRef.current &&
-            status.networkAvailable === true
-          ) {
+          const reason = locationBlockReasonFor({
+            foregroundStatus: state.locationForeground,
+            backgroundStatus: state.locationBackground,
+            providerStatus: status,
+          });
+          if (setupDone && reason) {
+            // Device services turned off, or background location revoked
+            // while away: block until fixed (reason chains on re-check).
+            blockForLocationSettings(reason);
+          } else if (!reason) {
+            // Returning from system Settings with everything enabled clears
+            // the blocked state and restarts tracking.
             clearLocationSettingsBlock();
           }
         }
@@ -1004,14 +1088,17 @@ export default function MapScreen() {
     setMissingKeys(missing);
 
     if (Platform.OS === "android") {
-      if (missing.length > 0) {
+      if (locationBlockReasonRef.current) {
+        // The reason-specific sticky notification replaces the generic one.
+        await cancelPermissionReminderNotification();
+      } else if (missing.length > 0) {
         await postPermissionReminderNotification(missing.length);
       } else {
         await cancelPermissionReminderNotification();
       }
     }
     return state;
-  }, [clearLocationSettingsBlock]);
+  }, [blockForLocationSettings, clearLocationSettingsBlock]);
 
   const handlePermissionsChanged = useCallback(async (): Promise<boolean> => {
     const state = await refreshPermissionState();
@@ -1029,6 +1116,94 @@ export default function MapScreen() {
     });
     return () => subscription.remove();
   }, [refreshPermissionState]);
+
+  // Re-check block reasons while the map is foregrounded. Turning device
+  // Location off/on from the quick-settings shade does not background the
+  // app, so neither AppState nor the watcher notices; this lightweight poll
+  // (permission + provider status only) catches both directions and applies
+  // the block only on transitions.
+  useEffect(() => {
+    if (
+      !bootComplete ||
+      !permissionSetupDone ||
+      !permissionChecked ||
+      appState !== "active"
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    let lastProviderSignature = "";
+
+    const check = async () => {
+      try {
+        const [fg, bg, provider] = await Promise.all([
+          Location.getForegroundPermissionsAsync(),
+          Location.getBackgroundPermissionsAsync().catch(() => null),
+          Platform.OS === "android"
+            ? Location.getProviderStatusAsync().catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (cancelled || !mountedRef.current) return;
+
+        if (provider) {
+          const signature = `${provider.locationServicesEnabled}|${provider.networkAvailable}|${provider.gpsAvailable}`;
+          if (signature !== lastProviderSignature) {
+            lastProviderSignature = signature;
+            setProviderStatus(provider);
+          }
+        }
+
+        const reason = locationBlockReasonFor({
+          foregroundStatus: fg.status,
+          backgroundStatus: bg?.status ?? null,
+          providerStatus: provider,
+        });
+        if (reason !== locationBlockReasonRef.current) {
+          if (reason) {
+            blockForLocationSettings(reason);
+          } else {
+            clearLocationSettingsBlock();
+          }
+        }
+      } catch {
+        // Non-fatal; the next tick (and the AppState refresh) re-check.
+      }
+    };
+
+    void check();
+    const timer = setInterval(() => {
+      void check();
+    }, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [
+    appState,
+    blockForLocationSettings,
+    bootComplete,
+    clearLocationSettingsBlock,
+    permissionChecked,
+    permissionSetupDone,
+  ]);
+
+  // Keep the native provider-changed receiver armed only while alerts are
+  // wanted (setup done, sharing not intentionally paused). MapScreen mounts
+  // only when signed in, so unmount (sign-out) disarms it via the cleanup.
+  useEffect(() => {
+    const alertsWanted = permissionSetupDone && !sharingPaused;
+    setLocationAlertsEnabled(alertsWanted);
+    if (!alertsWanted) {
+      void cancelLocationBlockedNotification();
+    }
+  }, [permissionSetupDone, sharingPaused]);
+  useEffect(
+    () => () => {
+      setLocationAlertsEnabled(false);
+      void cancelLocationBlockedNotification();
+    },
+    []
+  );
 
   const recenter = useCallback(() => {
     if (!location) return;
@@ -1053,6 +1228,18 @@ export default function MapScreen() {
   }, []);
 
   const handleTurnOnLocationSettings = useCallback(async () => {
+    const reason = locationBlockReasonRef.current;
+    if (reason === "permission") {
+      await requestForegroundLocationOrSettings();
+      await refreshPermissionState();
+      return;
+    }
+    if (reason === "background") {
+      await requestBackgroundLocationOrSettings();
+      await refreshPermissionState();
+      return;
+    }
+
     const accepted = await promptForLocationSettings();
     if (!accepted) return;
 
@@ -1063,11 +1250,18 @@ export default function MapScreen() {
       // Trust the accepted system dialog when status cannot be read.
     }
     if (status) setProviderStatus(status);
-    if (status && status.networkAvailable === false) return;
+    if (status && !hasLocationSettings(status)) return;
     clearLocationSettingsBlock();
-  }, [clearLocationSettingsBlock]);
+    // Chain: services may now be on while background is still revoked.
+    await refreshPermissionState();
+  }, [clearLocationSettingsBlock, refreshPermissionState]);
 
   const handleOpenLocationSettings = useCallback(async () => {
+    const reason = locationBlockReasonRef.current;
+    if (reason === "permission" || reason === "background") {
+      await openPermissionSettings();
+      return;
+    }
     await openLocationSettings();
   }, []);
 
@@ -1156,7 +1350,7 @@ export default function MapScreen() {
   const handleLocatingPress = useCallback(() => {
     if (locatingStage === "gpsOff" || locationSettingsRequired) {
       if (Platform.OS === "android") {
-        blockForLocationSettings();
+        blockForLocationSettings("services");
       } else {
         Linking.openSettings();
       }
@@ -1199,11 +1393,11 @@ export default function MapScreen() {
         // Android's "Location Accuracy" prompt is shown explicitly so that
         // "No, thanks" rejects and opens our own modal instead of failing
         // silently inside watchPositionAsync.
-        if (status && status.networkAvailable === false) {
+        if (status && !hasLocationSettings(status)) {
           const accepted = await promptForLocationSettings();
           if (cancelled) return;
           if (!accepted) {
-            blockForLocationSettings();
+            blockForLocationSettings("services");
             return;
           }
 
@@ -1211,8 +1405,8 @@ export default function MapScreen() {
             const updated = await Location.getProviderStatusAsync();
             if (cancelled) return;
             if (updated) setProviderStatus(updated);
-            if (updated && updated.networkAvailable === false) {
-              blockForLocationSettings();
+            if (updated && !hasLocationSettings(updated)) {
+              blockForLocationSettings("services");
               return;
             }
           } catch {
@@ -3296,7 +3490,7 @@ export default function MapScreen() {
           />
         )}
 
-        {!eventFocus && (
+        {!eventFocus && !activePanel && (
           <MapVisibilityMenu
             value={mapFilter}
             onChange={handleMapFilterChange}
@@ -3379,6 +3573,20 @@ export default function MapScreen() {
               setSelectedPlaceId(null);
             }}
             onFocusSos={handleActivitySosFocus}
+            placesList={places.map((place) => ({ id: place.id, name: place.name }))}
+            memberCount={membersArray.length}
+            membersHereNow={membersArray
+              .filter((member: any) => Boolean(member?.placeName))
+              .map((member: any) => {
+                const resolved = resolveMemberProfile(member);
+                return {
+                  userId: member.userId,
+                  displayName: resolved.displayName ?? "Member",
+                  avatarUrl: resolved.avatarUrl ?? null,
+                  placeId: member.placeId ?? null,
+                  placeName: member.placeName as string,
+                };
+              })}
           />
         </GlassSheet>
         <GlassSheet
@@ -3447,9 +3655,11 @@ export default function MapScreen() {
           onAllGranted={handleAllPermissionsGranted}
         />
 
-        {/* Android Location Accuracy declined: blocks the map until enabled. */}
+        {/* Blocking location modal: services off, app permission revoked, or
+            background location revoked. Blocks the map until fixed. */}
         <LocationSettingsModal
-          visible={bootComplete && locationSettingsRequired}
+          visible={bootComplete && locationBlockReason !== null}
+          reason={locationBlockReason ?? "services"}
           onTurnOn={handleTurnOnLocationSettings}
           onOpenSettings={handleOpenLocationSettings}
         />

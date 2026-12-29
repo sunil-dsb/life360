@@ -18,6 +18,7 @@ import {
   getBatteryPrompted,
   getNotificationsPrompted,
   getPermissionSetupDone,
+  getSharingPaused,
   setBatteryPrompted,
   setNotificationsPrompted,
   setPermissionSetupDone,
@@ -469,6 +470,26 @@ async function ensureNotificationChannel(): Promise<void> {
 }
 
 /**
+ * Dedicated channel for location-blocked sticky alerts at DEFAULT importance
+ * so they sit in the regular shade section (like Life360's) instead of
+ * Silent. A new channel id is required: Android channels are immutable once
+ * created, so raising the existing LOW "permission-reminders" channel would
+ * be ignored on devices that already have it. Silent (no sound) by design.
+ */
+async function ensureLocationBlockedChannel(): Promise<void> {
+  if (Platform.OS !== "android") return;
+  try {
+    await Notifications.setNotificationChannelAsync("location-alerts", {
+      name: "Location alerts",
+      importance: (Notifications as any).AndroidImportance?.DEFAULT ?? 3,
+      sound: null,
+    } as any);
+  } catch {
+    // Channel may already exist
+  }
+}
+
+/**
  * Post a sticky local notification when critical permissions are missing.
  * Cancel it when all are granted or the user signs out.
  */
@@ -505,6 +526,82 @@ export async function cancelPermissionReminderNotification(): Promise<void> {
   } catch {
     // Non-fatal
   }
+}
+
+export type LocationBlockedReason = "services" | "permission" | "background";
+
+/**
+ * One sticky shade notification per blocking reason, modelled on Life360's
+ * "location services are off" alert. The identifier doubles as the Android
+ * notification tag Expo posts with (id=0), so the native location-alert
+ * receiver can post/cancel the "services" entry with the same identity.
+ */
+const LOCATION_BLOCKED_NOTIFICATIONS: Record<
+  LocationBlockedReason,
+  { identifier: string; body: string }
+> = {
+  services: {
+    identifier: "location-blocked-services",
+    body: "You've turned off location services, which has disabled SafeCordon. Turn location services on to reconnect.",
+  },
+  permission: {
+    identifier: "location-blocked-permission",
+    body: "You've turned off location permission for SafeCordon. Turn it on in Settings so SafeCordon can show you on the map.",
+  },
+  background: {
+    identifier: "location-blocked-background",
+    body: "Background location is off for SafeCordon. Turn on “Allow all the time” so your circle stays updated while the app is closed.",
+  },
+};
+
+export async function postLocationBlockedNotification(
+  reason: LocationBlockedReason
+): Promise<void> {
+  if (Platform.OS !== "android") return;
+  // An intentional in-app pause must not nag with a "turn location on" alert.
+  const paused = await getSharingPaused().catch(() => false);
+  if (paused) {
+    await cancelLocationBlockedNotification(reason);
+    return;
+  }
+  await ensureLocationBlockedChannel();
+  const { identifier, body } = LOCATION_BLOCKED_NOTIFICATIONS[reason];
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: "SafeCordon",
+        body,
+        sound: false,
+        sticky: true,
+        data: { reason },
+      },
+      trigger: { channelId: "location-alerts" },
+      identifier,
+    });
+  } catch {
+    // Non-fatal: the blocking modal remains the in-app source of truth.
+  }
+}
+
+export async function cancelLocationBlockedNotification(
+  reason?: LocationBlockedReason
+): Promise<void> {
+  const reasons = reason
+    ? [reason]
+    : (Object.keys(LOCATION_BLOCKED_NOTIFICATIONS) as LocationBlockedReason[]);
+  await Promise.allSettled(
+    reasons.map(async (entry) => {
+      const { identifier } = LOCATION_BLOCKED_NOTIFICATIONS[entry];
+      // Scheduled-cancel alone does not remove an already-posted shade
+      // entry, so dismiss it as well.
+      await Notifications.cancelScheduledNotificationAsync(identifier).catch(
+        () => undefined
+      );
+      await Notifications.dismissNotificationAsync(identifier).catch(
+        () => undefined
+      );
+    })
+  );
 }
 
 /**

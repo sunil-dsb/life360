@@ -10,24 +10,78 @@ import {
   SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
 
+export type LocationBlockReason = "services" | "permission" | "background";
+
 type LocationSettingsModalProps = {
   visible: boolean;
-  /** Re-open Android's Location Accuracy dialog. */
+  /**
+   * Why location is blocked:
+   * - "services": device Location / Location Accuracy is off.
+   * - "permission": this app's foreground location permission was revoked.
+   * - "background": background ("Allow all the time") location was revoked.
+   */
+  reason?: LocationBlockReason;
+  /** Primary action for the current reason (system dialog or re-request). */
   onTurnOn: () => Promise<void> | void;
-  /** Open the device's system Location settings page. */
+  /** Secondary action: the settings page that can fix the current reason. */
   onOpenSettings: () => Promise<void> | void;
 };
 
+const REASON_CONTENT: Record<
+  LocationBlockReason,
+  {
+    title: string;
+    body: string;
+    rows: { icon: keyof typeof Ionicons.glyphMap; text: string }[];
+    primaryLabel: string;
+    primaryAccessibilityLabel: string;
+  }
+> = {
+  services: {
+    title: "Location access needed",
+    body: "SafeCordon needs device location with Location Accuracy turned on to show you on the map and share your live location with your circle.",
+    rows: [
+      { icon: "location-outline", text: "Device location must be on" },
+      { icon: "locate-outline", text: "Location Accuracy must be enabled" },
+    ],
+    primaryLabel: "Turn on",
+    primaryAccessibilityLabel: "Turn on location",
+  },
+  permission: {
+    title: "Location access needed",
+    body: "SafeCordon needs location permission for this app to show you on the map and share your live location with your circle.",
+    rows: [
+      { icon: "location-outline", text: "Location access for SafeCordon must be allowed" },
+    ],
+    primaryLabel: "Allow location",
+    primaryAccessibilityLabel: "Allow location permission",
+  },
+  background: {
+    title: "Background location needed",
+    body: "SafeCordon needs background location to keep sharing your live location with your circle while the app is closed.",
+    rows: [
+      {
+        icon: "navigate-outline",
+        text: "Background location must be set to “Allow all the time”",
+      },
+    ],
+    primaryLabel: "Allow background location",
+    primaryAccessibilityLabel: "Allow background location permission",
+  },
+};
+
 /**
- * Shown automatically when the user selects "No, thanks" in Android's
- * Location Accuracy dialog. Explains that Device location and Location
- * Accuracy must be enabled before the map can locate the user.
+ * Blocking modal shown when location cannot be used: device Location /
+ * Location Accuracy is off, this app's foreground permission was revoked,
+ * or background ("Allow all the time") location was revoked.
  */
 export function LocationSettingsModal({
   visible,
+  reason = "services",
   onTurnOn,
   onOpenSettings,
 }: LocationSettingsModalProps) {
+  const content = REASON_CONTENT[reason];
   const [busy, setBusy] = useState<"turnOn" | "settings" | null>(null);
 
   const handleTurnOn = useCallback(async () => {
@@ -62,7 +116,10 @@ export function LocationSettingsModal({
     >
       <View style={styles.backdrop} accessibilityViewIsModal>
         <View style={[styles.sheet, { backgroundColor: SCREEN_BACKGROUND }]}>
-          <ScrollView showsVerticalScrollIndicator={false}>
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.scrollContent}
+          >
             <View style={styles.header}>
               <View style={styles.iconChip}>
                 <Ionicons
@@ -71,32 +128,16 @@ export function LocationSettingsModal({
                   color={GLASS_PURPLE}
                 />
               </View>
-              <Text style={styles.title}>Location access needed</Text>
+              <Text style={styles.title}>{content.title}</Text>
             </View>
-            <Text style={styles.body}>
-              SafeCordon needs device location with Location Accuracy turned on
-              to show you on the map and share your live location with your
-              circle.
-            </Text>
+            <Text style={styles.body}>{content.body}</Text>
             <View style={styles.rows}>
-              <View style={styles.row}>
-                <Ionicons
-                  name="location-outline"
-                  size={18}
-                  color={GLASS_PURPLE}
-                />
-                <Text style={styles.rowText}>Device location must be on</Text>
-              </View>
-              <View style={styles.row}>
-                <Ionicons
-                  name="locate-outline"
-                  size={18}
-                  color={GLASS_PURPLE}
-                />
-                <Text style={styles.rowText}>
-                  Location Accuracy must be enabled
-                </Text>
-              </View>
+              {content.rows.map((row) => (
+                <View key={row.text} style={styles.row}>
+                  <Ionicons name={row.icon} size={18} color={GLASS_PURPLE} />
+                  <Text style={styles.rowText}>{row.text}</Text>
+                </View>
+              ))}
             </View>
             <View style={styles.buttons}>
               <GlassButton
@@ -104,9 +145,9 @@ export function LocationSettingsModal({
                 onPress={() => void handleTurnOn()}
                 loading={busy === "turnOn"}
                 disabled={busy !== null && busy !== "turnOn"}
-                accessibilityLabel="Turn on location"
+                accessibilityLabel={content.primaryAccessibilityLabel}
               >
-                Turn on
+                {content.primaryLabel}
               </GlassButton>
               <GlassButton
                 variant="secondary"
@@ -138,6 +179,11 @@ const styles = StyleSheet.create({
     maxWidth: 360,
     maxHeight: "88%",
     borderRadius: 24,
+  },
+  // Padding lives on the scroll content (inside the ScrollView viewport), not
+  // on the sheet outside it, so the buttons' halo shadow has room to fade
+  // instead of being clipped flush at the viewport edges.
+  scrollContent: {
     padding: 24,
   },
   header: {

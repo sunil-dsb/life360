@@ -1,0 +1,7 @@
+{
+  "name": "location-alert",
+  "version": "1.0.0",
+  "description": "Native Android notification when device location services are turned off",
+  "main": "index.ts",
+  "private": true
+}

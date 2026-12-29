@@ -1,5 +1,6 @@
 import * as TaskManager from "expo-task-manager";
 import * as Battery from "expo-battery";
+import * as Location from "expo-location";
 import { AppState } from "react-native";
 
 import {
@@ -20,6 +21,7 @@ import { evaluateSampling } from "./sampling";
 import { reportDeviceHealth } from "./health";
 import { processLocationFixForGeofence } from "../services/localGeofence";
 import { flushPlaceEvents } from "../services/placeEventQueue";
+import { postLocationBlockedNotification } from "@/features/permissions/services/permissions";
 import type { LocationPoint } from "../types";
 
 let isTaskRunning = false;
@@ -27,6 +29,20 @@ let isTaskRunning = false;
 TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
   if (error) {
     console.error("Background location task error:", error);
+    // Device location switched off while backgrounded can surface only as a
+    // task error (or silence). If services are actually off, raise the same
+    // sticky shade notification the foreground modal uses.
+    try {
+      const status = await Location.getProviderStatusAsync();
+      if (
+        status.locationServicesEnabled === false ||
+        status.networkAvailable === false
+      ) {
+        await postLocationBlockedNotification("services");
+      }
+    } catch {
+      // Non-fatal; the native provider receiver is the other path.
+    }
     return;
   }
   if (!data) return;

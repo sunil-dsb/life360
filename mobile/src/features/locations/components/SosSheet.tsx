@@ -430,7 +430,6 @@ export function SosSheet({
   const mountedRef = useRef(true);
 
   const haloPulse = useSharedValue(1);
-  const pressScale = useSharedValue(1);
   const holdProgress = useSharedValue(0);
   const tickScale = useSharedValue(1);
 
@@ -490,12 +489,21 @@ export function SosSheet({
     onDismissLockChange?.(dismissLocked);
   }, [dismissLocked, onDismissLockChange]);
 
-  // Subtle breathing red halo on the trigger button.
+  // Subtle breathing red halo on the trigger button. While holding, it
+  // settles to its base size so the expanding disc meets it exactly.
   useEffect(() => {
     if (stage !== "confirm" || showActiveCard || reduceMotion) {
       cancelAnimation(haloPulse);
       haloPulse.set(1);
       return;
+    }
+    if (isHolding) {
+      haloPulse.set(
+        withTiming(1, { duration: 180, easing: Easing.out(Easing.quad) })
+      );
+      return () => {
+        cancelAnimation(haloPulse);
+      };
     }
     haloPulse.set(
       withRepeat(
@@ -510,7 +518,7 @@ export function SosSheet({
     return () => {
       cancelAnimation(haloPulse);
     };
-  }, [haloPulse, reduceMotion, showActiveCard, stage]);
+  }, [haloPulse, isHolding, reduceMotion, showActiveCard, stage]);
 
   // Best-effort load saved emergency contacts for both pre-SOS quick call and active SOS.
   useEffect(() => {
@@ -675,12 +683,6 @@ export function SosSheet({
     holdCompletedRef.current = false;
     clearHoldTimers();
 
-    pressScale.set(
-      reduceMotion
-        ? 0.96
-        : withTiming(0.95, { duration: 120, easing: Easing.out(Easing.quad) })
-    );
-    holdProgress.set(0);
     holdProgress.set(
       withTiming(1, {
         duration: HOLD_MS,
@@ -699,11 +701,10 @@ export function SosSheet({
       clearHoldTimers();
       cancelAnimation(holdProgress);
       holdProgress.set(0);
-      pressScale.set(1);
       Vibration.vibrate([0, 45, 40, 45]);
       void handleSend();
     }, HOLD_MS);
-  }, [clearHoldTimers, handleSend, holdProgress, pressScale, reduceMotion, showActiveCard, stage]);
+  }, [clearHoldTimers, handleSend, holdProgress, showActiveCard, stage]);
 
   const handlePressOut = useCallback(() => {
     if (holdCompletedRef.current) return;
@@ -715,16 +716,10 @@ export function SosSheet({
         ? 0
         : withTiming(0, { duration: 180, easing: Easing.out(Easing.quad) })
     );
-    pressScale.set(
-      reduceMotion
-        ? 1
-        : withSpring(1, { damping: 16, stiffness: 260 })
-    );
-
     if (stage === "confirm" && !showActiveCard && elapsed > 0 && elapsed < TAP_THRESHOLD_MS) {
       startCountdown();
     }
-  }, [clearHoldTimers, holdProgress, pressScale, reduceMotion, showActiveCard, stage, startCountdown]);
+  }, [clearHoldTimers, holdProgress, reduceMotion, showActiveCard, stage, startCountdown]);
 
   const handleCloseButton = useCallback(() => {
     if (stage === "countdown") {
@@ -771,13 +766,18 @@ export function SosSheet({
     transform: [{ scale: haloPulse.value }],
   }));
 
-  const triggerScaleStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: pressScale.value }],
-  }));
-
-  const holdFillStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: holdProgress.value }],
-    opacity: interpolate(holdProgress.value, [0, 0.05, 1], [0, 0.25, 0.4], Extrapolation.CLAMP),
+  // The inner red face itself grows 154→194px to meet the halo as holdProgress goes 0→1.
+  const innerExpandStyle = useAnimatedStyle(() => ({
+    transform: [
+      {
+        scale: interpolate(
+          holdProgress.value,
+          [0, 1],
+          [1, 194 / 154],
+          Extrapolation.CLAMP
+        ),
+      },
+    ],
   }));
 
   const countdownDigitStyle = useAnimatedStyle(() => ({
@@ -833,26 +833,30 @@ export function SosSheet({
         <View style={styles.body}>
           <View style={styles.triggerArea}>
             <Animated.View style={[styles.triggerHalo, haloStyle]} pointerEvents="none" />
-            <Animated.View style={triggerScaleStyle}>
-              <Pressable
-                style={styles.triggerCircle}
-                onPressIn={handlePressIn}
-                onPressOut={handlePressOut}
-                accessibilityRole="button"
-                accessibilityLabel="Tap for 5-second countdown, or press and hold to send SOS immediately"
-              >
-                <Animated.View
-                  style={[styles.triggerHoldFill, holdFillStyle]}
-                  pointerEvents="none"
-                />
-                <Text style={styles.triggerTitle} allowFontScaling={false}>
-                  Tap to{"\n"}send SOS
-                </Text>
-                <Text style={styles.triggerSub} allowFontScaling={false}>
-                  {isHolding ? "Keep holding to send..." : "(or press and hold)"}
-                </Text>
-              </Pressable>
-            </Animated.View>
+            <Animated.View
+              style={[styles.triggerInner, innerExpandStyle]}
+              pointerEvents="none"
+            />
+            <Pressable
+              style={styles.triggerCircle}
+              onPressIn={handlePressIn}
+              onPressOut={handlePressOut}
+              accessibilityRole="button"
+              accessibilityLabel="Tap for 5-second countdown, or press and hold to send SOS immediately"
+            />
+            <View
+              style={styles.triggerLabel}
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              <Text style={styles.triggerTitle} allowFontScaling={false}>
+                Tap to{"\n"}send SOS
+              </Text>
+              <Text style={styles.triggerSub} allowFontScaling={false}>
+                {isHolding ? "Keep holding to send..." : "(or press and hold)"}
+              </Text>
+            </View>
           </View>
 
           {cancelNotice && (
@@ -1173,29 +1177,39 @@ const styles = StyleSheet.create({
   },
   triggerHalo: {
     position: "absolute",
+    top: 8,
+    left: 8,
     width: 194,
     height: 194,
     borderRadius: 97,
     backgroundColor: SOS_HALO,
   },
+  // Transparent touch target over the expanding inner face.
   triggerCircle: {
     width: 154,
     height: 154,
     borderRadius: 77,
+  },
+  // The inner red circle: scales 154→194px on hold to meet the halo.
+  triggerInner: {
+    position: "absolute",
+    top: 28,
+    left: 28,
+    width: 154,
+    height: 154,
+    borderRadius: 77,
     backgroundColor: SOS_RED,
+  },
+  // Label layer above the inner face so text stays put while it grows.
+  triggerLabel: {
+    position: "absolute",
+    top: 28,
+    left: 28,
+    width: 154,
+    height: 154,
     alignItems: "center",
     justifyContent: "center",
-    overflow: "hidden",
     paddingHorizontal: 14,
-  },
-  triggerHoldFill: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    borderRadius: 77,
-    backgroundColor: "#FFFFFF",
   },
   triggerTitle: {
     color: "#FFFFFF",

@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- System broadcast when the set of enabled location providers changes.
+         Manifest-declared so it also fires when the app process is dead
+         (but not force-stopped, where Android blocks all receivers). -->
+    <receiver
+      android:name="com.safecordon.locationalert.LocationProviderReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="android.location.PROVIDERS_CHANGED" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

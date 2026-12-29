@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { scheduleOnRN } from "react-native-worklets";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import { glassSheet } from "@/shared/theme/glass";
 import { useMotionPreference } from "@/shared/motion/MotionProvider";
@@ -16,8 +16,6 @@ type GlassSheetProps = ViewProps & {
   visible: boolean;
   onClose: () => void;
   children: React.ReactNode;
-  /** Snap points as fractions of window height. Defaults to content height clamped to 88%. */
-  snapPoints?: number[];
   /**
    * "glass" keeps the existing frosted surface. "solid" renders an opaque
    * white card for content-heavy sheets that need crisp contrast over the map.
@@ -32,7 +30,7 @@ type GlassSheetProps = ViewProps & {
 const CLOSE_DURATION = 220;
 const OPEN_DURATION = 260;
 
-export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: propsSnapPoints, surface = "glass", dismissDisabled = false, ...props }: GlassSheetProps) {
+export function GlassSheet({ visible, onClose, onClosed, children, surface = "glass", dismissDisabled = false, ...props }: GlassSheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const reduceMotion = useMotionPreference();
@@ -89,12 +87,6 @@ export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: p
   useEffect(() => {
     reduceMotionSV.value = reduceMotion;
   }, [reduceMotion, reduceMotionSV]);
-
-  const snapPoints = useMemo(() => {
-    const points = propsSnapPoints ?? [];
-    if (points.length > 0) return points.map((p) => windowHeight * (1 - p));
-    return [windowHeight * 0.12]; // expanded point = bottom 12% exposed
-  }, [windowHeight, propsSnapPoints]);
 
   const handleCloseFinished = useCallback(() => {
     renderedRef.current = false;
@@ -194,19 +186,14 @@ export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: p
     })
     .onUpdate((e) => {
       const next = startY.value + e.translationY;
-      const bottomLimit = -contentHeight.value;
-      let target = next;
-      if (next > 0) {
-        target = next * 0.45; // downward rubber band
-      } else if (next < bottomLimit) {
-        target = bottomLimit + (next - bottomLimit) * 0.25; // upward rubber band
-      }
-      translateY.value = target;
+      // The sheet stays pinned to the bottom edge. Upward drags hold at 0
+      // instead of lifting the card off the bottom. Downward drags rubber
+      // band so the swipe down to dismiss still reads.
+      translateY.value = next > 0 ? next * 0.45 : 0;
     })
     .onEnd((e) => {
-      // Absolute offset from the fully open position, used for both thresholds.
+      // Absolute offset from the fully open position.
       const next = startY.value + e.translationY;
-      const expandedY = snapPoints[0];
       const dismissThreshold = Math.max(contentHeight.value * 0.3, windowHeight * 0.18);
 
       if (next > dismissThreshold || e.velocityY > 800) {
@@ -216,13 +203,10 @@ export function GlassSheet({ visible, onClose, onClosed, children, snapPoints: p
         return;
       }
       if (reduceMotionSV.value) {
-        translateY.value = next > expandedY * 0.5 ? expandedY : 0;
+        translateY.value = 0;
         return;
       }
-      const anim = next > expandedY * 0.5
-        ? withSpring(expandedY, { damping: 22, stiffness: 180 })
-        : withSpring(0, { damping: 22, stiffness: 180 });
-      translateY.value = anim;
+      translateY.value = withSpring(0, { damping: 22, stiffness: 180 });
     });
 
   if (!shouldRender) {
@@ -284,11 +268,15 @@ const styles = StyleSheet.create({
   backdrop: {
     ...StyleSheet.absoluteFill,
     backgroundColor: "rgba(0, 0, 0, 0.32)",
+    zIndex: 20,
   },
   wrapper: {
     ...StyleSheet.absoluteFill,
     justifyContent: "flex-end",
     pointerEvents: "box-none",
+    // Above map chrome that carries its own z-index (for example the map
+    // filter button at z-index 5), below popover dismiss layers (40 and up).
+    zIndex: 21,
   },
   safeArea: {
     flex: 1,

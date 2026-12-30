@@ -1,0 +1,42 @@
+diff --git a/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/android/ReactCommon/JavaTurboModule.cpp b/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/android/ReactCommon/JavaTurboModule.cpp
+index 0db4927..224090f 100644
+--- a/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/android/ReactCommon/JavaTurboModule.cpp
++++ b/node_modules/react-native/ReactCommon/react/nativemodule/core/platform/android/ReactCommon/JavaTurboModule.cpp
+@@ -1082,15 +1082,19 @@ jsi::Value JavaTurboModule::invokeJavaMethod(
+ 
+ void JavaTurboModule::configureEventEmitterCallback() {
+   JNIEnv* env = jni::Environment::current();
+-  static jmethodID cachedMethodId = nullptr;
+-  if (cachedMethodId == nullptr) {
+-    jclass cls = env->GetObjectClass(instance_.get());
+-    cachedMethodId = env->GetMethodID(
+-        cls,
+-        "setEventEmitterCallback",
+-        "(Lcom/facebook/react/bridge/CxxCallbackImpl;)V");
+-    FACEBOOK_JNI_THROW_PENDING_EXCEPTION();
+-  }
++  // SafeCordon patch (see patches/react-native+0.88.2.patch): the upstream
++  // static jmethodID cache is shared across ALL JavaTurboModules, so the
++  // first module created (e.g. BGeo, imported at bundle entry) poisons the
++  // cache and later modules (e.g. MapLibre MLRNLogModule) abort in CheckJNI
++  // with "can't call <first module>.setEventEmitterCallback on instance of
++  // <other module>". Resolve per instance class instead; this runs once per
++  // TurboModule creation, so the cost is negligible.
++  jclass cls = env->GetObjectClass(instance_.get());
++  jmethodID methodId = env->GetMethodID(
++      cls,
++      "setEventEmitterCallback",
++      "(Lcom/facebook/react/bridge/CxxCallbackImpl;)V");
++  FACEBOOK_JNI_THROW_PENDING_EXCEPTION();
+ 
+   // The Java module owns the callback and can outlive this object, so the
+   // lambda captures its own copy of the map rather than referencing
+@@ -1112,7 +1116,7 @@ void JavaTurboModule::configureEventEmitterCallback() {
+ 
+   // CallVoidMethod is replaced with CallVoidMethodA as it's unsafe on 32bit and
+   // causes crashes https://github.com/facebook/react-native/issues/51628
+-  env->CallVoidMethodA(instance_.get(), cachedMethodId, args);
++  env->CallVoidMethodA(instance_.get(), methodId, args);
+   FACEBOOK_JNI_THROW_PENDING_EXCEPTION();
+ }
+ 

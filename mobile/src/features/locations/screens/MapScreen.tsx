@@ -556,18 +556,38 @@ export default function MapScreen() {
           const myCircleEntry = circle.members?.find(
             (m: any) => m && myUserId && m.userId === myUserId
           );
+          // Admins/creators can see places they are not assigned to, but local
+          // geofencing must only evaluate places assigned to this member.
+          const geofencePlaces = mappedPlaces.filter(
+            (p: any) =>
+              p.assignedToAll ||
+              (!!myUserId && p.assignedMemberIds.includes(myUserId))
+          );
           if (myCircleEntry?.sharingPaused === true) {
-            // Do not emit local arrival/departure events for a paused circle.
-            void clearLocalGeofenceForCircle(circle.id).catch(() => undefined);
-            void syncPlaceCache(circle.id, []).catch(() => undefined);
+            // The server payload alone must not wipe geofence state: at
+            // relaunch it can transiently report "paused" (stale device
+            // health / another device's toggle) while this device is in fact
+            // sharing, and wiping silently re-baselines the next fix so a
+            // real arrival/departure transition is lost. Only clear when
+            // this device's own pause flag confirms the pause; an explicit
+            // local pause already wiped state at toggle time
+            // (applySharingPaused), so this covers confirmed pauses only.
+            void (async () => {
+              const locallyPaused = await getSharingPaused().catch(() => false);
+              if (!locallyPaused) {
+                await syncPlaceCache(circle.id, geofencePlaces).catch((e) =>
+                  console.warn(
+                    "Place cache sync failed:",
+                    e instanceof Error ? e.message : e
+                  )
+                );
+                return;
+              }
+              // Confirmed paused: do not emit local arrival/departure events.
+              await clearLocalGeofenceForCircle(circle.id).catch(() => undefined);
+              await syncPlaceCache(circle.id, []).catch(() => undefined);
+            })();
           } else {
-            // Admins/creators can see places they are not assigned to, but local
-            // geofencing must only evaluate places assigned to this member.
-            const geofencePlaces = mappedPlaces.filter(
-              (p: any) =>
-                p.assignedToAll ||
-                (!!myUserId && p.assignedMemberIds.includes(myUserId))
-            );
             void syncPlaceCache(circle.id, geofencePlaces).catch((e) =>
               console.warn("Place cache sync failed:", e instanceof Error ? e.message : e)
             );

@@ -83,8 +83,14 @@ export async function replacePlaceCache(
     }
 
     if (valid.length === 0) {
-      await database.runAsync("DELETE FROM place_state");
-      await database.runAsync("DELETE FROM place_event_queue");
+      // An empty sync must never wipe geofence state or queued events: it can
+      // be transient (places not yet loaded, assignment filter excluding this
+      // member, or a paused payload racing a relaunch). Deleting state here
+      // silently re-baselines the next fix and drops the pending
+      // arrival/departure transition. State for places that no longer exist
+      // is cleaned up by the NOT IN delete on the next non-empty sync, and
+      // intentional wipes (pause toggle, circle switch, sign-out) call the
+      // explicit clear* functions instead.
       return;
     }
 

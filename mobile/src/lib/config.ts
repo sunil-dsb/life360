@@ -50,6 +50,12 @@ export const APP_CONFIG = {
   maxMapZoom: 19,
   presencePollMs: 60_000,
   presenceStaleSeconds: 600,
+  // BGeo shadow mode (Stage 1A, Dev builds only): runs the BGeo engine
+  // persist-only for comparison/logging. Never on in release builds.
+  // Enable in Dev by setting EXPO_PUBLIC_BGEO_SHADOW_ENABLED=1 (mobile/.env
+  // or shell env) before starting Metro / building the Dev app.
+  bgeoShadowEnabled:
+    __DEV__ && process.env.EXPO_PUBLIC_BGEO_SHADOW_ENABLED === "1",
   healthCheckIntervalMs: 20_000,
   healthCheckOfflineIntervalMs: 5_000,
 } as const;

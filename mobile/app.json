@@ -26,6 +26,7 @@
         "FOREGROUND_SERVICE_LOCATION",
         "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
         "ACCESS_NOTIFICATION_POLICY",
+        "ACTIVITY_RECOGNITION",
         "POST_NOTIFICATIONS",
         "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "WAKE_LOCK"
@@ -59,6 +60,14 @@
       ],
       "expo-task-manager",
       "expo-system-ui",
+      [
+        "@dc-bgeo/react-native-background-geolocation",
+        {
+          "locationWhenInUsePermission": "Allow SafeCordon to use your location to show where you are.",
+          "locationAlwaysAndWhenInUsePermission": "Allow SafeCordon to use your location in the background to keep tracking while the app is closed.",
+          "motionPermission": "Allow SafeCordon to use motion activity to detect when you start and stop moving."
+        }
+      ],
       [
         "expo-location",
         {

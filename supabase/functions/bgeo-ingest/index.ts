@@ -1,0 +1,432 @@
+// SafeCordon BGeo native-upload ingest (Stage 1B; Dev flag only for now).
+//
+// Accepts Background Geolocation native batches, verifies the caller's
+// Supabase JWT, derives the user id FROM THE TOKEN ONLY (any user id in the
+// payload is ignored), dedupes by BGeo location uuid, and writes the same
+// tables the existing ingest_location_batch RPC writes:
+//   public.location_history  (one row per point, all points)
+//   public.live_locations    (newest point, only if not older than stored)
+//
+// Returns 200 with { received, inserted, duplicates, invalid } once every
+// point is accounted for (inserted, already-seen, or individually invalid),
+// so the BGeo engine clears its queue. Non-2xx is reserved for auth failure
+// (401), malformed top-level body (400), and server/DB failure before any
+// row is claimed (500, engine retries the batch).
+//
+// Deploy (from the repo root, once linked to the project):
+//   supabase functions deploy bgeo-ingest
+// (Keep JWT verification ON; the token is re-checked below via getUser.)
+//
+// Mobile config note (Stage 1B): the BGeo uploader must send
+//   Authorization: Bearer <user access token>\
+//   apikey: <anon/publishable key>
+// as custom headers, and refresh the token via BGeo's token-refresh config.
+//
+// Supabase automatically provides SUPABASE_URL and the service-role/secret
+// key to Edge Functions. The service-role key is only used AFTER the caller
+// JWT has been validated, mirroring delete-account.
+
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Mirror ingest_location_batch (migrations 0007/0018) bounds, applied
+// per-point here instead of rejecting the whole batch.
+const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+const MAX_AGE_MS = 31 * 24 * 60 * 60 * 1000;
+
+type NormalizedPoint = {
+  bgeoUuid: string;
+  clientPointId: string;
+  lat: number;
+  lng: number;
+  batteryLevel: number | null;
+  isCharging: boolean | null;
+  accuracyMeters: number | null;
+  speedMps: number | null;
+  recordedAt: string;
+  recordedAtMs: number;
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+function env(name: string): string | null {
+  const value = Deno.env.get(name);
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+function resolveServiceKey(): string {
+  const direct = env("SUPABASE_SERVICE_ROLE_KEY") ?? env("SUPABASE_SECRET_KEY");
+  if (direct) return direct;
+
+  const keysRaw = env("SUPABASE_SECRET_KEYS");
+  if (keysRaw) {
+    try {
+      const parsed = JSON.parse(keysRaw);
+      if (typeof parsed === "string" && parsed) return parsed;
+      if (parsed && typeof parsed === "object") {
+        const record = parsed as Record<string, unknown>;
+        if (typeof record.default === "string" && record.default) {
+          return record.default;
+        }
+        for (const value of Object.values(record)) {
+          if (typeof value === "string" && value) return value;
+        }
+      }
+    } catch {
+      // Fall through to the configuration error below.
+    }
+  }
+
+  throw new Error("Supabase service role/secret key is not configured");
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function num(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function boolOrNull(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
+/** BGeo sends an array, {"location":[...]} (its native HTTP shape), or a
+ * single location object. "locations" is accepted defensively. */
+function extractItems(payload: unknown): unknown[] | null {
+  if (Array.isArray(payload)) return payload;
+  const record = asRecord(payload);
+  if (!record) return null;
+  if (Array.isArray(record.location)) return record.location;
+  if (Array.isArray(record.locations)) return record.locations;
+  if (record.coords || record.uuid || record.timestamp) return [record];
+  return null;
+}
+
+function parseTimestampMs(value: unknown): number | null {
+  const numeric = num(value);
+  if (numeric !== null && numeric > 0) {
+    // Epoch seconds (~1.7e9) vs milliseconds (~1.7e12).
+    return numeric < 1e11 ? Math.round(numeric * 1000) : Math.round(numeric);
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function normalizePoint(raw: unknown, nowMs: number): NormalizedPoint | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const coords = asRecord(rec.coords) ?? {};
+
+  const lat = num(coords.latitude) ?? num(rec.latitude) ?? num(rec.lat);
+  const lng = num(coords.longitude) ?? num(rec.longitude) ?? num(rec.lng);
+  if (
+    lat === null ||
+    lng === null ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    return null;
+  }
+
+  // BGeo always sends uuid; synthesize one if absent so the point is kept
+  // (a retry after a lost response could then duplicate it -- accepted-risk
+  // fallback for a case the real engine does not produce).
+  const uuidRaw =
+    typeof rec.uuid === "string" && rec.uuid.trim()
+      ? rec.uuid.trim()
+      : crypto.randomUUID();
+  // client_point_id is a uuid column: reuse the BGeo uuid when parseable so
+  // location_history dedupes on (user_id, client_point_id) independently of
+  // the bgeo_ingest_seen ledger.
+  const clientPointId = UUID_RE.test(uuidRaw)
+    ? uuidRaw.toLowerCase()
+    : crypto.randomUUID();
+
+  const recordedAtMs = parseTimestampMs(rec.timestamp) ?? nowMs;
+  if (
+    recordedAtMs > nowMs + MAX_FUTURE_SKEW_MS ||
+    recordedAtMs < nowMs - MAX_AGE_MS
+  ) {
+    return null;
+  }
+
+  // BGeo battery.level is a 0..1 fraction; tolerate 0..100 defensively.
+  const battery = asRecord(rec.battery) ?? {};
+  const level = num(battery.level);
+  let batteryLevel: number | null = null;
+  if (level !== null) {
+    if (level >= 0 && level <= 1) batteryLevel = Math.round(level * 100);
+    else if (level > 1 && level <= 100) batteryLevel = Math.round(level);
+  }
+  const isCharging =
+    boolOrNull(battery.is_charging) ??
+    boolOrNull(battery.isCharging) ??
+    boolOrNull(rec.is_charging) ??
+    boolOrNull(rec.isCharging);
+
+  // Mirror the RPC: BGeo uses -1 for invalid speed and 0 accuracy is bogus,
+  // so out-of-range values become null rather than failing the point.
+  const speed = num(coords.speed);
+  const speedMps = speed !== null && speed >= 0 && speed < 200 ? speed : null;
+  const accuracy = num(coords.accuracy);
+  const accuracyMeters =
+    accuracy !== null && accuracy >= 0 && accuracy < 10000 ? accuracy : null;
+
+  // heading, altitude, is_moving, odometer and extras have no columns in
+  // location_history/live_locations today and are intentionally dropped.
+  return {
+    bgeoUuid: uuidRaw,
+    clientPointId,
+    lat,
+    lng,
+    batteryLevel,
+    isCharging,
+    accuracyMeters,
+    speedMps,
+    recordedAt: new Date(recordedAtMs).toISOString(),
+    recordedAtMs,
+  };
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+  if (req.method !== "POST") {
+    return jsonResponse({ error: "Method not allowed." }, 405);
+  }
+
+  const authHeader = req.headers.get("Authorization") ?? "";
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return jsonResponse({ error: "Please sign in again." }, 401);
+  }
+  const token = authHeader.slice("bearer ".length).trim();
+  if (!token) {
+    return jsonResponse({ error: "Please sign in again." }, 401);
+  }
+
+  let url: string;
+  let serviceKey: string;
+  try {
+    url = env("SUPABASE_URL") ?? "";
+    if (!url) throw new Error("SUPABASE_URL is not set");
+    url = url.replace(/\/+$/, "");
+    serviceKey = resolveServiceKey();
+  } catch (e) {
+    console.error("BGeo ingest configuration error:", e);
+    return jsonResponse({ error: "Ingest is not configured." }, 500);
+  }
+
+  try {
+    const admin = createClient(url, serviceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    // User identity comes from the validated JWT only -- never the payload.
+    const { data: userData, error: userError } = await admin.auth.getUser(token);
+    if (userError || !userData?.user?.id) {
+      return jsonResponse({ error: "Please sign in again." }, 401);
+    }
+    const userId = userData.user.id;
+
+    let payload: unknown;
+    try {
+      payload = await req.json();
+    } catch {
+      return jsonResponse({ error: "Invalid JSON." }, 400);
+    }
+    const items = extractItems(payload);
+    if (!items) {
+      return jsonResponse(
+        { error: "Expected a location array or a single location." },
+        400,
+      );
+    }
+
+    const nowMs = Date.now();
+    const received = items.length;
+    let invalid = 0;
+    const candidates: NormalizedPoint[] = [];
+    const seenInBatch = new Set<string>();
+    for (const item of items) {
+      const point = normalizePoint(item, nowMs);
+      if (!point) {
+        invalid += 1;
+        continue;
+      }
+      if (seenInBatch.has(point.bgeoUuid)) continue; // counted as duplicate below
+      seenInBatch.add(point.bgeoUuid);
+      candidates.push(point);
+    }
+
+    const summary = (inserted: number) => ({
+      received,
+      inserted,
+      duplicates: Math.max(0, received - inserted - invalid),
+      invalid,
+    });
+
+    if (candidates.length === 0) {
+      return jsonResponse(summary(0));
+    }
+
+    // Claim uuids first: rows that are actually inserted into the ledger are
+    // the not-yet-seen points. Anything already there (retry, or another
+    // user replaying the uuid) is a duplicate and is skipped. Nothing has
+    // been written to the location tables yet, so a failure after this point
+    // can safely roll the claims back and ask the engine to retry (500).
+    const { data: claimed, error: claimError } = await admin
+      .from("bgeo_ingest_seen")
+      .upsert(
+        candidates.map((p) => ({ uuid: p.bgeoUuid, user_id: userId })),
+        { onConflict: "uuid", ignoreDuplicates: true },
+      )
+      .select("uuid");
+    if (claimError) {
+      console.error("BGeo ingest dedupe claim failed:", claimError.message);
+      return jsonResponse({ error: "Ingest failed. Please retry." }, 500);
+    }
+    const claimedUuids = new Set(
+      ((claimed ?? []) as { uuid: string }[]).map((row) => row.uuid),
+    );
+    const fresh = candidates.filter((p) => claimedUuids.has(p.bgeoUuid));
+
+    // Insert history rows with the exact column set ingest_location_batch
+    // uses; ignore-duplicates on (user_id, client_point_id) is the second
+    // dedupe layer.
+    const { data: insertedRows, error: insertError } = await admin
+      .from("location_history")
+      .upsert(
+        fresh.map((p) => ({
+          user_id: userId,
+          client_point_id: p.clientPointId,
+          lat: p.lat,
+          lng: p.lng,
+          battery_level: p.batteryLevel,
+          speed_mps: p.speedMps,
+          accuracy_meters: p.accuracyMeters,
+          is_charging: p.isCharging,
+          recorded_at: p.recordedAt,
+        })),
+        { onConflict: "user_id,client_point_id", ignoreDuplicates: true },
+      )
+      .select("client_point_id");
+    if (insertError) {
+      console.error("BGeo ingest history insert failed:", insertError.message);
+      // Best-effort rollback of this request's claims so the engine's retry
+      // reprocesses these points instead of skipping them as seen.
+      const rollback = await admin
+        .from("bgeo_ingest_seen")
+        .delete()
+        .eq("user_id", userId)
+        .in("uuid", fresh.map((p) => p.bgeoUuid));
+      if (rollback.error) {
+        console.warn(
+          "BGeo ingest dedupe rollback failed:",
+          rollback.error.message,
+        );
+      }
+      return jsonResponse({ error: "Ingest failed. Please retry." }, 500);
+    }
+    const insertedIds = new Set(
+      ((insertedRows ?? []) as { client_point_id: string }[]).map(
+        (row) => row.client_point_id,
+      ),
+    );
+    const insertedPoints = fresh.filter((p) =>
+      insertedIds.has(p.clientPointId),
+    );
+
+    // Live pin: update only from the newest inserted point, and only when it
+    // is not older than the stored pin (same guard as the RPC). PostgREST
+    // upserts cannot express that condition, so read-then-write; a race here
+    // is cosmetic (next batch corrects it) and history stays authoritative.
+    // A live failure is logged, not failed: returning 500 now would make the
+    // engine retry a batch whose uuids are already claimed as seen.
+    if (insertedPoints.length > 0) {
+      const latest = insertedPoints.reduce((a, b) =>
+        b.recordedAtMs > a.recordedAtMs ? b : a,
+      );
+      try {
+        const { data: live } = await admin
+          .from("live_locations")
+          .select("recorded_at")
+          .eq("user_id", userId)
+          .maybeSingle();
+        const liveMs = live?.recorded_at
+          ? Date.parse(live.recorded_at as string)
+          : NaN;
+        if (!Number.isFinite(liveMs) || latest.recordedAtMs >= liveMs) {
+          const { error: liveError } = await admin
+            .from("live_locations")
+            .upsert(
+              {
+                user_id: userId,
+                lat: latest.lat,
+                lng: latest.lng,
+                battery_level: latest.batteryLevel,
+                is_charging: latest.isCharging ?? false,
+                accuracy_meters: latest.accuracyMeters,
+                speed_mps: latest.speedMps,
+                recorded_at: latest.recordedAt,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "user_id" },
+            );
+          if (liveError) {
+            console.warn("BGeo ingest live update failed:", liveError.message);
+          }
+        }
+      } catch (e) {
+        console.warn(
+          "BGeo ingest live update failed:",
+          e instanceof Error ? e.message : e,
+        );
+      }
+    }
+
+    console.log(
+      `bgeo-ingest user=${userId} received=${received} inserted=${insertedPoints.length} invalid=${invalid}`,
+    );
+    return jsonResponse(summary(insertedPoints.length));
+  } catch (e) {
+    console.error("BGeo ingest failed:", e instanceof Error ? e.message : e);
+    return jsonResponse(
+      { error: "Ingest failed. Please retry." },
+      500,
+    );
+  }
+});

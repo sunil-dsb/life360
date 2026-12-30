@@ -1,0 +1,47 @@
+diff --git a/node_modules/@dc-bgeo/react-native-background-geolocation/android/src/main/java/com/bgeo/rn/BackgroundGeolocationModule.kt b/node_modules/@dc-bgeo/react-native-background-geolocation/android/src/main/java/com/bgeo/rn/BackgroundGeolocationModule.kt
+index 50004f8..a712327 100644
+--- a/node_modules/@dc-bgeo/react-native-background-geolocation/android/src/main/java/com/bgeo/rn/BackgroundGeolocationModule.kt
++++ b/node_modules/@dc-bgeo/react-native-background-geolocation/android/src/main/java/com/bgeo/rn/BackgroundGeolocationModule.kt
+@@ -71,15 +71,22 @@ class BackgroundGeolocationModule(reactContext: ReactApplicationContext) :
+ 
+   override fun getName(): String = NAME
+ 
+-  @DoNotStrip
+-  override fun setEventEmitterCallback(eventEmitterCallback: CxxCallbackImpl) {
+-    super.setEventEmitterCallback(eventEmitterCallback)
+-    // Subscribe to the engine only once the emit* callback exists. Doing this
+-    // in init{} crashed (NPE): the engine can already be tracking (service
+-    // restart) and fire a location on the main thread in the window between
+-    // the Java constructor and the JSI wrapper's configureEventEmitterCallback.
+-    BGGeoEngine.eventEmitter = { name, body -> dispatchEvent(name, body.toWritableMap()) }
+-  }
++  // SafeCordon patch (see patches/@dc-bgeo+react-native-background-geolocation+0.7.0.patch):
++  // intentionally NO override of setEventEmitterCallback here. React Native
++  // 0.88's JavaTurboModule::configureEventEmitterCallback caches the JNI
++  // method ID of the FIRST TurboModule created in a process-wide static.
++  // Overriding it in this concrete class makes that cached ID belong to
++  // BackgroundGeolocationModule, and creating any later TurboModule (e.g.
++  // MapLibre's MLRNLogModule) aborts with a CheckJNI type mismatch. Without
++  // the override, the cached ID resolves to the shared
++  // ReactContextBaseJavaModule base method (which stores
++  // mEventEmitterCallback), and virtual dispatch still reaches the base
++  // implementation on this instance. Engine subscription moved to ready():
++  // by then the C++ wrapper has already stored the callback via the base
++  // setter. Subscribing in init{} crashed (NPE) for the reason documented
++  // upstream: the engine can already be tracking (service restart) and fire
++  // a location on the main thread in the window between the Java constructor
++  // and the JSI wrapper's configureEventEmitterCallback.
+ 
+   override fun invalidate() {
+     // JS context tearing down: drop the live emitter so the engine routes
+@@ -115,6 +122,10 @@ class BackgroundGeolocationModule(reactContext: ReactApplicationContext) :
+ 
+   override fun ready(config: ReadableMap?, promise: Promise) {
+     BGGeoEngine.applyConfig(config?.toJSONObject())
++    // SafeCordon patch: engine subscription lives here (see note above where
++    // setEventEmitterCallback used to be overridden). Idempotent assignment;
++    // dispatchEvent() itself guards on mEventEmitterCallback being set.
++    BGGeoEngine.eventEmitter = { name, body -> dispatchEvent(name, body.toWritableMap()) }
+     // Transistor semantics: ready() auto-resumes tracking when it was enabled.
+     // Without this, an install whose start() ran before permissions were granted
+     // has enabled=true persisted but nothing running — and the app never calls

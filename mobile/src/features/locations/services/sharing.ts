@@ -15,6 +15,10 @@ import {
 import { getCurrentUserId, supabase } from "@/lib/supabase";
 import { getMyCircles } from "@/features/circles/services/circles";
 import {
+  reconcileBgeoShadow,
+  stopBgeoShadow,
+} from "@/features/bgeo/services/bgeo";
+import {
   mergePendingCircleSharing,
   type CircleSharingOption,
 } from "./circleSharingPolicy";
@@ -210,6 +214,11 @@ async function startBackgroundSharingInternal(): Promise<void> {
     const bg = await Location.getBackgroundPermissionsAsync();
     if (bg.status !== "granted") return;
 
+    // BGeo shadow (Stage 1A): reconcile alongside the expo-location start.
+    // No-ops unless the Dev shadow flag is on; reconcile itself re-checks
+    // the sharing-pause flag fail-closed before starting anything.
+    void reconcileBgeoShadow().catch(() => undefined);
+
     const already = await Location.hasStartedLocationUpdatesAsync(
       BACKGROUND_LOCATION_TASK
     ).catch(() => false);
@@ -231,6 +240,9 @@ async function startBackgroundSharingInternal(): Promise<void> {
 /** Stop the background location task (GPS + foreground notification off). */
 export async function stopBackgroundSharing(): Promise<void> {
   await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK).catch(() => {});
+  // Privacy rule: paused (or signed out) stops the BGeo shadow engine in the
+  // same instant, crash detection included. No-op when the shadow flag is off.
+  await stopBgeoShadow().catch(() => undefined);
 }
 
 async function syncOnce(): Promise<boolean> {

@@ -6,7 +6,7 @@ import React, {
   useState,
   type ReactNode,
 } from "react";
-import type { StyleProp, ViewStyle } from "react-native";
+import { Platform, type StyleProp, type ViewStyle } from "react-native";
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -147,6 +147,7 @@ export function Presence({
   return (
     <Animated.View
       pointerEvents={visible ? pointerEvents ?? "auto" : "none"}
+      needsOffscreenAlphaCompositing={Platform.OS === "android"}
       style={[style, animatedStyle]}
       accessibilityElementsHidden={!visible}
       importantForAccessibility={visible ? "auto" : "no-hide-descendants"}

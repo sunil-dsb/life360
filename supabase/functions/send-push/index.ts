@@ -33,6 +33,7 @@ type ClaimedEvent = {
   kind: PushKind;
   id: string;
   circle_id: string | null;
+  circle_name?: string | null;
   user_id: string;
   actor_id?: string | null;
   actor_name?: string;
@@ -627,20 +628,26 @@ export function buildFcmMessage(
     (typeof recipient === "string" ? event.circle_id : recipient.circle_id) ??
     event.circle_id ??
     "";
+  const circleName =
+    typeof event.circle_name === "string" && event.circle_name.trim()
+      ? clip(event.circle_name, 40)
+      : null;
   if (event.kind === "sos_cancel") {
     // Data-only, high priority: wakes the Android app's native FCM handler in
     // foreground/background and stops any ringing SOS alarm without showing a
     // new notification.
+    const cancelData: Record<string, string> = {
+      type: "sos_cancelled",
+      event_id: event.id,
+      circle_id: targetCircleId,
+      user_id: event.user_id,
+      actor_id: event.actor_id ?? "",
+      url: "safecordon://map",
+    };
+    if (circleName) cancelData.circle_name = circleName;
     return {
       token,
-      data: {
-        type: "sos_cancelled",
-        event_id: event.id,
-        circle_id: targetCircleId,
-        user_id: event.user_id,
-        actor_id: event.actor_id ?? "",
-        url: "safecordon://map",
-      },
+      data: cancelData,
       android: {
         priority: "high",
         ttl: "300s",
@@ -677,16 +684,22 @@ export function buildFcmMessage(
   };
 
   if (isSosMuted) {
-    title = `SOS from ${name} (muted)`;
+    title = circleName
+      ? `SOS from ${name} · ${circleName} (muted)`
+      : `SOS from ${name} (muted)`;
     body = `${name} needs help. Your SOS alarm is muted right now.`;
     data.lat = String(event.lat ?? "");
     data.lng = String(event.lng ?? "");
     data.sos_muted = "true";
+    if (circleName) data.circle_name = circleName;
   } else if (isSos) {
-    title = `SOS from ${name}`;
+    title = circleName
+      ? `SOS from ${name} · ${circleName}`
+      : `SOS from ${name}`;
     body = `${name} needs help. Tap to see their location.`;
     data.lat = String(event.lat ?? "");
     data.lng = String(event.lng ?? "");
+    if (circleName) data.circle_name = circleName;
   } else if (isLowBattery) {
     title = "Low battery alert";
     body =
@@ -829,6 +842,25 @@ async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
     return { sent: 0, alreadySent: 0, invalidTokens: 0, transientFailures: 0 };
   }
 
+  // Fallback lookup so pushes label the circle even before migration 0033 runs.
+  let enrichedEvent = event;
+  if (
+    (event.kind === "sos" || event.kind === "sos_cancel") &&
+    event.circle_id &&
+    !event.circle_name
+  ) {
+    try {
+      const circleRows = await restJson<{ name?: string | null }[]>(
+        `circles?id=eq.${encodeURIComponent(event.circle_id)}&select=name&limit=1`,
+      );
+      const lookedUp =
+        typeof circleRows?.[0]?.name === "string" ? circleRows[0].name.trim() : "";
+      if (lookedUp) enrichedEvent = { ...event, circle_name: lookedUp };
+    } catch {
+      // Non-fatal: still deliver the SOS push without the circle suffix.
+    }
+  }
+
   const requiresPrefs =
     event.kind === "place_event" ||
     event.kind === "low_battery" ||
@@ -883,7 +915,7 @@ async function deliverEvent(event: ClaimedEvent): Promise<DeliverySummary> {
     const batch = pending.slice(offset, offset + 10);
     const results = await Promise.all(
       batch.map(async (recipient) => {
-        const message = buildFcmMessage(recipient, event, {
+        const message = buildFcmMessage(recipient, enrichedEvent, {
           sosMuted:
             event.kind === "sos" &&
             isSosAlarmMuted(prefsByUser.get(recipient.user_id), now),

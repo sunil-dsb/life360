@@ -1,8 +1,12 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { AppState, type AppStateStatus, Linking, View } from "react-native";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import {
+  SafeAreaInsetsContext,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import * as Notifications from "expo-notifications";
 
 import BootSplash from "@/features/auth/components/BootSplash";
@@ -23,6 +27,7 @@ import { useAuthStore } from "@/features/auth/store/authStore";
 import { useInviteStore } from "@/features/circles/store/inviteStore";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
 import { useAppBootStore } from "@/shared/store/appBootStore";
+import { useConnectionStore } from "@/shared/store/connectionStore";
 import {
   ensurePushNotificationChannels,
   handlePushTokenRotation,
@@ -84,6 +89,13 @@ export default function RootLayout() {
   const hasCompletedOnboarding = useAuthStore((s) => s.hasCompletedOnboarding);
   const refreshPermissions = usePermissionStore((s) => s.refresh);
   const markBootComplete = useAppBootStore((s) => s.markBootComplete);
+  const connStatus = useConnectionStore((s) => s.status);
+  const connOffline = connStatus !== "online";
+  const insets = useSafeAreaInsets();
+  const stackInsets = useMemo(
+    () => (connOffline ? { ...insets, top: 0 } : insets),
+    [connOffline, insets]
+  );
 
   useConnectionMonitor();
 
@@ -283,14 +295,16 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: "#240047" }}>
       <MotionProvider>
       <View style={{ flex: 1 }}>
-        <StatusBar style="dark" />
+        <StatusBar style={connOffline ? "light" : "dark"} />
         <ConnectionBanner />
         <GlobalDialog />
+        <SafeAreaInsetsContext.Provider value={stackInsets}>
         <Stack
           screenOptions={{
             headerStyle: { backgroundColor: TOP_SCRIM_COLOR },
             headerBackground: () => <TopScrimHeaderBackground />,
             headerShadowVisible: false,
+            ...(connOffline ? { headerStatusBarHeight: 0 } : {}),
           }}
         >
           <Stack.Screen name="index" options={{ headerShown: false }} />
@@ -369,6 +383,7 @@ export default function RootLayout() {
             options={{ headerShown: false }}
           />
         </Stack>
+        </SafeAreaInsetsContext.Provider>
         {showBoot && (
           <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}>
             <BootSplash

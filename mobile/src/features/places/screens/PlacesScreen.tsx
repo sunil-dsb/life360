@@ -69,6 +69,7 @@ import {
   showDialog,
   useKeyboardOverlap,
 } from "@/shared/components";
+import { MOTION } from "@/shared/motion/tokens";
 import {
   BUTTON_ACCENT_PURPLE,
   BUTTON_INK_DARK,
@@ -122,9 +123,9 @@ const NAME_PRESETS: { label: string; icon: keyof typeof Ionicons.glyphMap }[] = 
   { label: "Other", icon: "location-outline" },
 ];
 
-/** Deeper, nearly opaque lavender wash so the map stops bleeding through the
- *  places sheet and it reads as solid ground for flat, shadowless rows. */
-const PLACES_SHEET_WASH = "rgba(236, 233, 245, 0.97)";
+/** Crisp opaque lavender surface so the map never bleeds through the
+ *  places sheet and flat rows remain sharply legible. */
+const PLACES_SHEET_WASH = "#ECE9F5";
 
 function sizeLabel(radiusMeters: number): string {
   return `${radiusTier(radiusMeters).title} · ${radiusMeters}m`;
@@ -586,17 +587,17 @@ export default function PlacesScreen() {
   }));
 
   useEffect(() => {
-    const easing = Easing.inOut(Easing.ease);
+    const easing = MOTION.easing.sheet;
     // Shared values are mutable by design in Reanimated; the compiler's
     // immutability rule cannot see that (same pattern as GlassSheet).
     // eslint-disable-next-line react-hooks/immutability
     panelHeightAnim.value = reduceMotionPanel
       ? targetPanelHeight
-      : withTiming(targetPanelHeight, { duration: 300, easing });
+      : withTiming(targetPanelHeight, { duration: MOTION.duration.sheetIn, easing });
     // eslint-disable-next-line react-hooks/immutability
     panelBottomAnim.value = reduceMotionPanel
       ? targetPanelBottom
-      : withTiming(targetPanelBottom, { duration: 250, easing });
+      : withTiming(targetPanelBottom, { duration: MOTION.duration.layout, easing });
   }, [
     targetPanelHeight,
     targetPanelBottom,

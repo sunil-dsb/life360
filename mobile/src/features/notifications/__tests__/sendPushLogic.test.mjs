@@ -256,3 +256,39 @@ test("send-push filters low_battery actor circles by location_sharing_enabled=eq
     /circle_members\?user_id=eq\.\$\{encodeURIComponent\(event\.user_id\)\}&location_sharing_enabled=eq\.true&select=circle_id/,
   );
 });
+
+test("buildFcmMessage labels circle_name on SOS, muted SOS, and cancel payloads", () => {
+  const sosWithCircle = {
+    kind: "sos",
+    id: "44444444-4444-4444-8444-444444444444",
+    circle_id: "c-family",
+    circle_name: "Family",
+    user_id: "u-rahul",
+    display_name: "Rahul",
+    lat: 30.7,
+    lng: 76.7,
+  };
+
+  const normal = buildFcmMessage(
+    { user_id: "u-member", token: "tok-1", circle_id: "c-family" },
+    sosWithCircle,
+  );
+  assert.equal(normal.notification.title, "SOS from Rahul · Family");
+  assert.equal(normal.data.circle_name, "Family");
+
+  const muted = buildFcmMessage(
+    { user_id: "u-member", token: "tok-2", circle_id: "c-family" },
+    sosWithCircle,
+    { sosMuted: true },
+  );
+  assert.equal(muted.notification.title, "SOS from Rahul · Family (muted)");
+  assert.equal(muted.data.circle_name, "Family");
+  assert.equal(muted.data.title, undefined);
+
+  const cancel = buildFcmMessage(
+    { user_id: "u-member", token: "tok-3", circle_id: "c-family" },
+    { ...sosWithCircle, kind: "sos_cancel", actor_id: "u-rahul" },
+  );
+  assert.equal(cancel.data.type, "sos_cancelled");
+  assert.equal(cancel.data.circle_name, "Family");
+});

@@ -1,8 +1,21 @@
 /* eslint-disable react-hooks/refs, react-hooks/immutability */
-import { BackHandler, StyleSheet, TouchableWithoutFeedback, View, ViewProps, useWindowDimensions, type LayoutChangeEvent } from "react-native";
-import { StatusBar } from "expo-status-bar";
+import {
+  BackHandler,
+  Pressable,
+  StyleSheet,
+  View,
+  ViewProps,
+  useWindowDimensions,
+  type LayoutChangeEvent,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Animated, { Easing, Extrapolation, interpolate, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { scheduleOnRN } from "react-native-worklets";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -17,8 +30,8 @@ type GlassSheetProps = ViewProps & {
   onClose: () => void;
   children: React.ReactNode;
   /**
-   * "glass" keeps the existing frosted surface. "solid" renders an opaque
-   * white card for content-heavy sheets that need crisp contrast over the map.
+   * Retained for API compatibility; both variants render crisp solid cards
+   * with no native blur.
    */
   surface?: "glass" | "solid";
   /** Blocks backdrop tap, swipe-to-dismiss, and hardware back while true (e.g. during SOS countdown). */
@@ -27,28 +40,46 @@ type GlassSheetProps = ViewProps & {
   onClosed?: () => void;
 };
 
-const CLOSE_DURATION = 220;
-const OPEN_DURATION = 260;
-
-export function GlassSheet({ visible, onClose, onClosed, children, surface = "glass", dismissDisabled = false, ...props }: GlassSheetProps) {
+/**
+ * Unified smooth bottom sheet driven on the UI thread via Reanimated:
+ * - Measures the sheet's true height once (invisible for that single layout
+ *   pass) before launching ONE continuous decelerating slide (`MOTION.easing.sheet`),
+ *   so it never guesses height, stalls mid-flight, or double-jumps on open.
+ * - Keeps card opacity solid during the slide while fading the backdrop in lockstep.
+ * - Supports fluid downward swipe-to-dismiss with velocity detection.
+ */
+export function GlassSheet({
+  visible,
+  onClose,
+  onClosed,
+  children,
+  surface = "glass",
+  dismissDisabled = false,
+  ...props
+}: GlassSheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const reduceMotion = useMotionPreference();
-  const [shouldRender, setShouldRender] = useState(visible);
+
+  const [mounted, setMounted] = useState(visible);
+  const mountedRef = useRef(visible);
+  const pendingOpenRef = useRef(false);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
+  const reduceMotionRef = useRef(reduceMotion);
+  reduceMotionRef.current = reduceMotion;
 
-  const translateY = useSharedValue(windowHeight);
-  const startY = useSharedValue(0);
-  const contentHeight = useSharedValue(0);
+  const estimatedHeight = Math.max(260, Math.min(windowHeight * 0.52, 460));
+  const progress = useSharedValue(visible ? 1 : 0);
+  const readyToShow = useSharedValue(visible ? 1 : 0);
+  const dragY = useSharedValue(0);
+  const dragStartY = useSharedValue(0);
+  const sheetHeight = useSharedValue(estimatedHeight);
   const closing = useSharedValue(false);
   const reduceMotionSV = useSharedValue(reduceMotion);
-  const renderedRef = useRef(visible);
-  renderedRef.current = shouldRender;
 
-  // Content-driven height: when the body switches between loading, empty,
-  // error and ready states, the card's top edge eases to the new size instead
-  // of jumping in one frame.
+  // Content-driven height easing after the sheet is open so state transitions
+  // (e.g. SOS confirm -> countdown) glide smoothly without snapping.
   const [heightReady, setHeightReady] = useState(false);
   const cardHeight = useSharedValue(0);
   const heightReadyRef = useRef(false);
@@ -59,6 +90,30 @@ export function GlassSheet({ visible, onClose, onClosed, children, surface = "gl
     (event: LayoutChangeEvent) => {
       const measured = Math.round(event.nativeEvent.layout.height);
       const target = Math.min(measured, Math.round(maxCardHeight));
+      if (target <= 0) return;
+
+      // First layout pass while opening: lock the exact travel distance and
+      // start a single uninterrupted slide-in from off-screen.
+      if (pendingOpenRef.current) {
+        pendingOpenRef.current = false;
+        heightReadyRef.current = true;
+        lastHeightRef.current = target;
+        sheetHeight.value = target;
+        cardHeight.value = target;
+        setHeightReady(true);
+        readyToShow.value = 1;
+        cancelAnimation(progress);
+        if (reduceMotionRef.current) {
+          progress.value = 1;
+        } else {
+          progress.value = withTiming(1, {
+            duration: MOTION.duration.sheetIn,
+            easing: MOTION.easing.sheet,
+          });
+        }
+        return;
+      }
+
       if (
         heightReadyRef.current &&
         Math.abs(target - lastHeightRef.current) < 0.5
@@ -68,20 +123,28 @@ export function GlassSheet({ visible, onClose, onClosed, children, surface = "gl
       lastHeightRef.current = target;
       if (!heightReadyRef.current) {
         heightReadyRef.current = true;
+        sheetHeight.value = target;
         cardHeight.value = target;
         setHeightReady(true);
         return;
       }
+
+      // Only update the travel distance when settled so an async content
+      // change never causes a mid-flight jump.
+      if (progress.value >= 0.99 && !closing.value) {
+        sheetHeight.value = target;
+      }
+
       if (reduceMotion) {
         cardHeight.value = target;
       } else {
         cardHeight.value = withTiming(target, {
           duration: MOTION.duration.layout,
-          easing: MOTION.easing.move,
+          easing: MOTION.easing.sheet,
         });
       }
     },
-    [cardHeight, maxCardHeight, reduceMotion]
+    [cardHeight, closing, maxCardHeight, progress, readyToShow, reduceMotion, sheetHeight]
   );
 
   useEffect(() => {
@@ -89,60 +152,90 @@ export function GlassSheet({ visible, onClose, onClosed, children, surface = "gl
   }, [reduceMotion, reduceMotionSV]);
 
   const handleCloseFinished = useCallback(() => {
-    renderedRef.current = false;
+    mountedRef.current = false;
+    pendingOpenRef.current = false;
     heightReadyRef.current = false;
     lastHeightRef.current = 0;
+    readyToShow.value = 0;
     setHeightReady(false);
-    setShouldRender(false);
+    setMounted(false);
     onClosedRef.current?.();
-  }, []);
+  }, [readyToShow]);
 
-  // Open: mount first, then animate in. Close: animate out, then unmount.
+  // Notice: intentionally does NOT depend on `mounted`, so mounting the node
+  // never restarts or double-triggers the open animation.
   useEffect(() => {
     if (visible) {
       closing.value = false;
-      if (renderedRef.current) return undefined;
-      const renderId = setTimeout(() => setShouldRender(true), 0);
-      return () => clearTimeout(renderId);
+      if (!mountedRef.current) {
+        mountedRef.current = true;
+        pendingOpenRef.current = true;
+        heightReadyRef.current = false;
+        lastHeightRef.current = 0;
+        dragY.value = 0;
+        progress.value = 0;
+        readyToShow.value = 0;
+        setHeightReady(false);
+        setMounted(true);
+        return;
+      }
+      // Reopened mid-exit: smoothly reverse straight back to open.
+      pendingOpenRef.current = false;
+      readyToShow.value = 1;
+      cancelAnimation(progress);
+      cancelAnimation(dragY);
+      if (reduceMotionRef.current) {
+        dragY.value = 0;
+        progress.value = 1;
+        return;
+      }
+      dragY.value = withTiming(0, {
+        duration: MOTION.duration.sheetIn,
+        easing: MOTION.easing.sheet,
+      });
+      progress.value = withTiming(1, {
+        duration: MOTION.duration.sheetIn,
+        easing: MOTION.easing.sheet,
+      });
+      return;
     }
 
-    if (!renderedRef.current) return undefined;
+    if (!mountedRef.current) return;
     closing.value = true;
-    const duration = reduceMotion ? 0 : CLOSE_DURATION;
-    translateY.value = withTiming(
-      windowHeight,
-      { duration, easing: Easing.in(Easing.cubic) },
+    pendingOpenRef.current = false;
+    cancelAnimation(progress);
+    cancelAnimation(dragY);
+
+    if (reduceMotionRef.current) {
+      progress.value = 0;
+      dragY.value = 0;
+      handleCloseFinished();
+      return;
+    }
+
+    const startOffset = dragY.value;
+    dragY.value = withTiming(0, {
+      duration: MOTION.duration.sheetOut,
+      easing: MOTION.easing.sheetExit,
+    });
+    progress.value = withTiming(
+      0,
+      {
+        duration:
+          startOffset > 20
+            ? Math.round(MOTION.duration.sheetOut * 0.85)
+            : MOTION.duration.sheetOut,
+        easing: MOTION.easing.sheetExit,
+      },
       (finished) => {
-        // Worklet callback: hop back to JS only after the exit truly finishes.
         if (finished && closing.value) {
           scheduleOnRN(handleCloseFinished);
         }
       }
     );
-    return undefined;
-  }, [
-    visible,
-    windowHeight,
-    reduceMotion,
-    closing,
-    translateY,
-    handleCloseFinished,
-  ]);
+  }, [visible, closing, progress, dragY, readyToShow, handleCloseFinished]);
 
-  // Enter animation: slide in from off-screen once the node exists, and
-  // retarget if the sheet is reopened while its exit is still running.
-  useEffect(() => {
-    if (!visible || !shouldRender) return;
-    closing.value = false;
-    const duration = reduceMotion ? 0 : OPEN_DURATION;
-    translateY.value = withTiming(0, {
-      duration,
-      easing: Easing.out(Easing.cubic),
-    });
-  }, [visible, shouldRender, reduceMotion, closing, translateY]);
-
-  // Back button dismisses the sheet without leaving the route. The `visible`
-  // effect above owns the exit animation, so this only asks the parent to close.
+  // Hardware back dismisses the sheet without leaving the route.
   useEffect(() => {
     if (!visible) return undefined;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -158,17 +251,19 @@ export function GlassSheet({ visible, onClose, onClosed, children, surface = "gl
   }, [dismissDisabled, onClose]);
 
   const sheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: translateY.value }],
-    opacity: interpolate(translateY.value, [0, windowHeight], [1, 0], Extrapolation.CLAMP),
+    opacity: readyToShow.value,
+    transform: [
+      {
+        translateY: Math.max(
+          0,
+          (1 - progress.value) * sheetHeight.value + dragY.value
+        ),
+      },
+    ],
   }));
 
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(
-      translateY.value,
-      [0, Math.max(1, windowHeight * 0.6)],
-      [1, 0],
-      Extrapolation.CLAMP
-    ),
+    opacity: Math.max(0, Math.min(1, progress.value)),
   }));
 
   const cardHeightStyle = useAnimatedStyle(() =>
@@ -180,49 +275,55 @@ export function GlassSheet({ visible, onClose, onClosed, children, surface = "gl
     .activeOffsetY([-8, 8])
     .failOffsetX([-14, 14])
     .onStart(() => {
-      // Remember the resting offset so the gesture is relative to it instead of
-      // always starting from the fully open position.
-      startY.value = translateY.value;
+      cancelAnimation(dragY);
+      dragStartY.value = dragY.value;
     })
     .onUpdate((e) => {
-      const next = startY.value + e.translationY;
-      // The sheet stays pinned to the bottom edge. Upward drags hold at 0
-      // instead of lifting the card off the bottom. Downward drags rubber
-      // band so the swipe down to dismiss still reads.
-      translateY.value = next > 0 ? next * 0.45 : 0;
+      const next = dragStartY.value + e.translationY;
+      dragY.value = next > 0 ? next : 0;
     })
     .onEnd((e) => {
-      // Absolute offset from the fully open position.
-      const next = startY.value + e.translationY;
-      const dismissThreshold = Math.max(contentHeight.value * 0.3, windowHeight * 0.18);
+      const next = dragStartY.value + e.translationY;
+      const dismissThreshold = Math.min(
+        180,
+        Math.max(80, sheetHeight.value * 0.28)
+      );
 
-      if (next > dismissThreshold || e.velocityY > 800) {
-        // Dismiss. The gesture callback is a worklet, so `onClose` (a parent
-        // prop defined on the RN runtime) must be scheduled, not called.
+      if (next > dismissThreshold || e.velocityY > 650) {
         scheduleOnRN(onClose);
         return;
       }
       if (reduceMotionSV.value) {
-        translateY.value = 0;
+        dragY.value = 0;
         return;
       }
-      translateY.value = withSpring(0, { damping: 22, stiffness: 180 });
+      dragY.value = withSpring(0, MOTION.sheetSpring);
     });
 
-  if (!shouldRender) {
+  if (!mounted && !visible) {
     return null;
   }
 
   return (
     <>
-      <TouchableWithoutFeedback onPress={visible ? handleBackdrop : undefined}>
-        <Animated.View style={[styles.backdrop, backdropStyle]} />
-      </TouchableWithoutFeedback>
+      <Animated.View
+        pointerEvents={visible ? "auto" : "none"}
+        style={[styles.backdrop, backdropStyle]}
+      >
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={visible ? handleBackdrop : undefined}
+          disabled={!visible}
+          accessible={false}
+        />
+      </Animated.View>
 
-      {/* True overlay: absolute-fill, pinned to the bottom edge. */}
-      <View style={[styles.wrapper, ...(props.style ? [props.style] : [])]}>
-        <StatusBar style="dark" />
-        <View style={styles.safeArea}>
+      {/* True overlay: absolute-fill, pinned to the bottom edge above map controls. */}
+      <View
+        style={[styles.wrapper, ...(props.style ? [props.style] : [])]}
+        pointerEvents="box-none"
+      >
+        <View style={styles.safeArea} pointerEvents="box-none">
           <GestureDetector gesture={pan}>
             <Animated.View
               style={[
@@ -233,10 +334,6 @@ export function GlassSheet({ visible, onClose, onClosed, children, surface = "gl
                 cardHeightStyle,
                 ...(props.style ? [props.style] : []),
               ]}
-              onLayout={(e) => {
-                // Shared value so the gesture worklets read the live height.
-                contentHeight.value = e.nativeEvent.layout.height;
-              }}
             >
               {surface === "solid" ? (
                 <View
@@ -267,15 +364,17 @@ export function GlassSheet({ visible, onClose, onClosed, children, surface = "gl
 const styles = StyleSheet.create({
   backdrop: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: "rgba(0, 0, 0, 0.32)",
+    backgroundColor: "rgba(15, 9, 30, 0.34)",
     zIndex: 20,
+    // Do NOT set Android `elevation` on a translucent full-screen backdrop:
+    // it casts a visible rectangular shadow inset inside the screen edges
+    // and can interfere with touch hit-testing against the sheet card.
   },
   wrapper: {
     ...StyleSheet.absoluteFill,
     justifyContent: "flex-end",
     pointerEvents: "box-none",
-    // Above map chrome that carries its own z-index (for example the map
-    // filter button at z-index 5), below popover dismiss layers (40 and up).
+    // Above map chrome via zIndex only; only the opaque card casts elevation.
     zIndex: 21,
   },
   safeArea: {
@@ -295,9 +394,9 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.16,
-    shadowRadius: 18,
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.14,
+    shadowRadius: 16,
     elevation: 18,
   },
   solidCardContent: {

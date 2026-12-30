@@ -31,6 +31,7 @@ import {
   GlassSheet,
   GlassSurface,
   Presence,
+  showDialog,
 } from "@/shared/components";
 import { TopScrim } from "@/shared/components/TopScrim";
 import {
@@ -43,13 +44,22 @@ import {
   GLASS_INK,
   GLASS_INK_ON_PURPLE,
   GLASS_INK_MUTED,
-  glassSurface,
+  GLASS_RADIUS_LG,
 } from "@/shared/theme/glass";
 import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { MAP_STYLES, MAP_STYLE_GROUPS, type MapStyleId } from "@/lib/mapStyles";
 import { APP_CONFIG } from "@/lib/config";
 import { verifyActiveDeviceSession } from "@/features/auth/services/remoteSignOut";
-import { getCircle as apiGetCircle, getMyCircles } from "@/features/circles/services/circles";
+import {
+  getCircle as apiGetCircle,
+  getMyCircles,
+  type CircleSummaryDto,
+} from "@/features/circles/services/circles";
+import {
+  clearCircleClientCaches,
+  isCircleAccessLostError,
+} from "@/features/circles/services/circleCleanup";
+import { usePlacesStore } from "@/features/places/store/placesStore";
 import {
   DEFAULT_CIRCLE_ICON,
   normalizeCircleIcon,
@@ -115,6 +125,8 @@ import {
   NotificationEventCard,
 } from "@/features/locations/components";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
+import { formatUserFacingError } from "@/shared/utils/errorMessage";
+import { getEmergencyContacts } from "@/features/settings/services/emergencyContacts";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { useAppBootStore } from "@/shared/store/appBootStore";
 import { useConnectionStore } from "@/shared/store/connectionStore";
@@ -389,6 +401,7 @@ export default function MapScreen() {
     eventId: string | null;
     userId: string;
     displayName: string | null;
+    circleName?: string | null;
     lat: number;
     lng: number;
     receivedAt: number;
@@ -405,7 +418,13 @@ export default function MapScreen() {
   const [myActiveSos, setMyActiveSos] = useState<{
     id: string;
     createdAt: number;
+    relatedIds?: string[];
   } | null>(null);
+  const [myCircles, setMyCircles] = useState<CircleSummaryDto[]>([]);
+  const circleNameRef = useRef<string | null>(circleName);
+  useEffect(() => {
+    circleNameRef.current = circleName;
+  }, [circleName]);
   const lastSosRef = useRef<{
     eventId: string | null;
     userId: string;
@@ -491,6 +510,8 @@ export default function MapScreen() {
   const [roles, setRoles] = useState<Record<string, string>>({});
   const [circleError, setCircleError] = useState<string | null>(null);
   const connStatus = useConnectionStore((s) => s.status);
+  const reconnectSeq = useConnectionStore((s) => s.reconnectSeq);
+  const lastReconnectSeqRef = useRef(reconnectSeq);
 
   // Retry a failed sharing-state sync and queued place events as soon as
   // connectivity returns.
@@ -499,6 +520,19 @@ export default function MapScreen() {
     void syncPendingSharingState().catch(() => false);
     if (myUserId) void flushPlaceEvents(myUserId).catch(() => undefined);
   }, [connStatus, myUserId]);
+
+  // Preload emergency contacts and circle list once signed in so SosSheet
+  // knows its exact final height on frame 1 (no jump) and shows the multi-circle
+  // toggle immediately for users in 2+ circles.
+  useEffect(() => {
+    if (!myUserId) return;
+    void getEmergencyContacts().catch(() => undefined);
+    void getMyCircles()
+      .then((rows) => {
+        if (mountedRef.current) setMyCircles(rows);
+      })
+      .catch(() => undefined);
+  }, [myUserId, circleId]);
 
   const applyCircle = useCallback(
     (circle: any) => {
@@ -824,18 +858,21 @@ export default function MapScreen() {
     }
   }, []);
 
-  // Outside taps are captured by a transparent layer while either map popover
+  // Outside taps are captured by a transparent layer while any map popover
   // is open. Only close the circle menu when it is the active panel so open
   // sheets are never dismissed by this helper.
   const dismissPopovers = useCallback(() => {
     setFilterMenuOpen(false);
+    setStylePickerOpen(false);
     setActivePanel((prev) => (prev === "circle-menu" ? null : prev));
   }, []);
 
   const circleMenuOpen = activePanel === "circle-menu";
   const filterMenuVisible =
     filterMenuOpen && activePanel === null && !eventFocus;
-  const hasOpenPopover = circleMenuOpen || filterMenuVisible;
+  const styleMenuVisible =
+    stylePickerOpen && activePanel === null && !eventFocus;
+  const hasOpenPopover = circleMenuOpen || filterMenuVisible || styleMenuVisible;
 
   const resolveMemberProfile = useCallback(
     (member: any) => {
@@ -1523,9 +1560,45 @@ export default function MapScreen() {
             applyCircle(circle);
           }
         } catch (err) {
-          setCircleError(
-            err instanceof Error ? err.message : "Failed to load circle."
-          );
+          if (isCircleAccessLostError(err)) {
+            try {
+              const mine = await getMyCircles();
+              const stillMember = mine.some((c) => c.id === savedCircleId);
+              if (!stillMember && mounted) {
+                await clearCircleClientCaches(savedCircleId, {
+                  clearActiveStores: true,
+                });
+                const next = mine[0] ?? null;
+                await setCircleId(next?.id ?? null).catch(() => undefined);
+                useAuthStore.getState().setActiveCircleId(next?.id ?? null);
+                setCircleIdState(next?.id ?? null);
+                setCircleNameState(next?.name ?? null);
+                setCircleIcon(next?.icon ?? DEFAULT_CIRCLE_ICON);
+                setPlaces([]);
+                setRoles({});
+                setMyRole(null);
+                setCircleError(null);
+                if (next) {
+                  const fallbackCircle = await apiGetCircle(next.id).catch(() => null);
+                  if (fallbackCircle && mounted) applyCircle(fallbackCircle);
+                }
+              } else if (mounted) {
+                setCircleError(
+                  formatUserFacingError(err, "Couldn't load your circle. Please try again.")
+                );
+              }
+            } catch {
+              if (mounted) {
+                setCircleError(
+                  formatUserFacingError(err, "Couldn't load your circle. Please try again.")
+                );
+              }
+            }
+          } else if (mounted) {
+            setCircleError(
+              formatUserFacingError(err, "Couldn't load your circle. Please try again.")
+            );
+          }
         }
       }
 
@@ -1647,6 +1720,62 @@ export default function MapScreen() {
     providerStatus,
   ]);
 
+  const clearActiveCircleUi = useCallback(() => {
+    setCircleIdState(null);
+    setCircleNameState(null);
+    setCircleIcon(DEFAULT_CIRCLE_ICON);
+    setMyRole(null);
+    setRoles({});
+    setPlaces([]);
+    setSelectedPlaceId(null);
+    setSelectedMember(null);
+    setActivePanel(null);
+    setCircleError(null);
+    setPlaceEventBanner(null);
+    circleMemberIdsRef.current = new Set();
+    stopSosAlarm();
+    setSosAlert(null);
+    setMyActiveSos(null);
+    setSosMutedBanner(null);
+    clearEventFocus();
+    useLocationStore.getState().clear();
+    usePlacesStore.getState().setPlaces([]);
+  }, [clearEventFocus]);
+
+  const recoverFromLostCircleAccess = useCallback(
+    async (lostCircleId: string): Promise<boolean> => {
+      let mine: Awaited<ReturnType<typeof getMyCircles>>;
+      try {
+        mine = await getMyCircles();
+      } catch {
+        // Offline or transient failure: never wipe cached circle data.
+        return false;
+      }
+      if (mine.some((c) => c.id === lostCircleId)) {
+        return false;
+      }
+
+      await clearCircleClientCaches(lostCircleId, { clearActiveStores: true });
+      const next = mine[0] ?? null;
+      await setCircleId(next?.id ?? null).catch(() => undefined);
+      useAuthStore.getState().setActiveCircleId(next?.id ?? null);
+      if (!mountedRef.current) return true;
+
+      clearActiveCircleUi();
+      if (next) {
+        setCircleIdState(next.id);
+        setCircleNameState(next.name);
+        setCircleIcon(next.icon);
+        const fallbackCircle = await apiGetCircle(next.id).catch(() => null);
+        if (fallbackCircle && mountedRef.current) {
+          applyCircle(fallbackCircle);
+        }
+      }
+      return true;
+    },
+    [applyCircle, clearActiveCircleUi]
+  );
+
   const reloadCircle = useCallback(async () => {
     if (!circleId || !myUserId) return;
     setCircleError(null);
@@ -1656,11 +1785,24 @@ export default function MapScreen() {
         applyCircle(circle);
       }
     } catch (err) {
+      if (isCircleAccessLostError(err)) {
+        const recovered = await recoverFromLostCircleAccess(circleId);
+        if (recovered) return;
+      }
       setCircleError(
-        err instanceof Error ? err.message : "Failed to reload circle."
+        formatUserFacingError(err, "Couldn't load your circle. Please try again.")
       );
     }
-  }, [circleId, myUserId, applyCircle]);
+  }, [circleId, myUserId, applyCircle, recoverFromLostCircleAccess]);
+
+  // Auto-reload the circle when connectivity flips from offline back to online.
+  useEffect(() => {
+    if (reconnectSeq === lastReconnectSeqRef.current) return;
+    lastReconnectSeqRef.current = reconnectSeq;
+    if (circleId && myUserId) {
+      setTimeout(() => void reloadCircle(), 0);
+    }
+  }, [reconnectSeq, circleId, myUserId, reloadCircle]);
 
   // --- Resync circle snapshot when app comes to foreground ---
   // Realtime only delivers events after it connects. On foreground we
@@ -1903,32 +2045,88 @@ export default function MapScreen() {
       focusTarget: PendingMapFocus | null,
       isCancelled: () => boolean
     ) => {
+      const isCrossCircleNotification =
+        Boolean(focusTarget?.circleId) &&
+        focusTarget?.circleId !== currentActiveCircleId;
+
       if (isNotificationEventFocus(focusTarget)) {
-        // Show the event pin, banner, and card immediately with the notification's
-        // own metadata so tapping "View on map" feels instant and never waits on
-        // or gets dropped by the circle refresh.
-        applyMapFocus(focusTarget, null, currentActiveCircleId);
-        const seqAfterApply = eventFocusSeqRef.current;
-        if (focusTarget?.circleId && focusTarget.circleId !== currentActiveCircleId) {
-          void setCircleId(targetCircleId).catch(() => undefined);
-        }
-        const latest = await apiGetCircle(targetCircleId).catch(() => null);
-        if (isCancelled() || !latest || eventFocusSeqRef.current !== seqAfterApply) {
+        if (isCrossCircleNotification) {
+          // Verify membership BEFORE rendering payload coordinates or saving
+          // targetCircleId so stale notifications from a left circle never
+          // expose old data or corrupt the saved active circle.
+          let latest: any = null;
+          let fetchError: unknown = null;
+          try {
+            latest = await apiGetCircle(targetCircleId);
+          } catch (err) {
+            fetchError = err;
+          }
+          if (isCancelled()) return;
+          if (!latest) {
+            if (isCircleAccessLostError(fetchError)) {
+              await clearCircleClientCaches(targetCircleId, {
+                clearActiveStores: false,
+              });
+              showDialog({
+                tone: "default",
+                icon: "people-outline",
+                title: "Circle unavailable",
+                message: "You are no longer a member of this circle.",
+                confirmLabel: "OK",
+              });
+            }
+            return;
+          }
+          await setCircleId(latest.id).catch(() => undefined);
+          applyMapFocus(focusTarget, latest, currentActiveCircleId);
           return;
         }
-        setCircleIdState(latest.id);
-        applyCircle(latest);
+
+        // Same active circle: show event pin/banner immediately for instant feel.
+        applyMapFocus(focusTarget, null, currentActiveCircleId);
+        const seqAfterApply = eventFocusSeqRef.current;
+        try {
+          const latest = await apiGetCircle(targetCircleId);
+          if (isCancelled() || !latest || eventFocusSeqRef.current !== seqAfterApply) {
+            return;
+          }
+          setCircleIdState(latest.id);
+          applyCircle(latest);
+        } catch (err) {
+          if (!isCancelled() && isCircleAccessLostError(err)) {
+            await recoverFromLostCircleAccess(targetCircleId);
+          }
+        }
         return;
       }
 
       const seqBeforeFetch = eventFocusSeqRef.current;
-      const latest = await apiGetCircle(targetCircleId).catch(() => null);
-      if (isCancelled() || !latest || eventFocusSeqRef.current !== seqBeforeFetch) {
-        return;
+      try {
+        const latest = await apiGetCircle(targetCircleId);
+        if (isCancelled() || !latest || eventFocusSeqRef.current !== seqBeforeFetch) {
+          return;
+        }
+        applyMapFocus(focusTarget, latest, currentActiveCircleId);
+      } catch (err) {
+        if (!isCancelled() && isCircleAccessLostError(err)) {
+          await clearCircleClientCaches(targetCircleId, {
+            clearActiveStores: currentActiveCircleId === targetCircleId,
+          });
+          if (currentActiveCircleId === targetCircleId) {
+            await recoverFromLostCircleAccess(targetCircleId);
+          } else {
+            showDialog({
+              tone: "default",
+              icon: "people-outline",
+              title: "Circle unavailable",
+              message: "You are no longer a member of this circle.",
+              confirmLabel: "OK",
+            });
+          }
+        }
       }
-      applyMapFocus(focusTarget, latest, currentActiveCircleId);
     },
-    [applyCircle, applyMapFocus]
+    [applyCircle, applyMapFocus, recoverFromLostCircleAccess]
   );
 
   // Derived visuals & actions for active notification Event Focus mode
@@ -2525,6 +2723,10 @@ export default function MapScreen() {
               eventId,
               userId: payload.userId,
               displayName: payload.displayName ?? null,
+              circleName:
+                (typeof payload?.circleName === "string" && payload.circleName.trim()) ||
+                circleNameRef.current ||
+                null,
               lat: typeof payload.lat === "number" ? payload.lat : 0,
               lng: typeof payload.lng === "number" ? payload.lng : 0,
               receivedAt: now,
@@ -2586,7 +2788,12 @@ export default function MapScreen() {
   const handleCircleChange = useCallback(
     async (id: string, name: string) => {
       clearEventFocus();
+      stopSosAlarm();
+      setSosAlert(null);
+      setMyActiveSos(null);
       setSosMutedBanner(null);
+      setPlaceEventBanner(null);
+      setSelectedMember(null);
       setActivePanel(null);
       setSelectedPlaceId(null);
       setCircleIdState(id);
@@ -2601,13 +2808,17 @@ export default function MapScreen() {
           applyCircle(circle);
         }
       } catch (err) {
-        // Keep the previous members visible on failure , never blank the map.
+        if (isCircleAccessLostError(err)) {
+          const recovered = await recoverFromLostCircleAccess(id);
+          if (recovered) return;
+        }
+        // Keep the previous members visible on transient failure, never blank the map.
         setCircleError(
-          err instanceof Error ? err.message : "Failed to switch circle."
+          formatUserFacingError(err, "Couldn't switch circles. Please try again.")
         );
       }
     },
-    [applyCircle, clearEventFocus]
+    [applyCircle, clearEventFocus, recoverFromLostCircleAccess]
   );
 
   const uploadForegroundPoint = useCallback(
@@ -2748,19 +2959,37 @@ export default function MapScreen() {
     if (!circleId || (!location && !myActiveSos)) return;
     clearEventFocus();
     setFilterMenuOpen(false);
+    setStylePickerOpen(false);
     setActivePanel("sos");
   }, [circleId, clearEventFocus, location, myActiveSos]);
 
-  const handleSosSent = useCallback((eventId: string) => {
-    setMyActiveSos({ id: eventId, createdAt: Date.now() });
-  }, []);
+  const handleSosSent = useCallback(
+    (eventId: string, allEventIds?: string[]) => {
+      setMyActiveSos({
+        id: eventId,
+        createdAt: Date.now(),
+        relatedIds:
+          allEventIds && allEventIds.length > 0 ? allEventIds : [eventId],
+      });
+    },
+    []
+  );
 
   const handleCancelMySos = useCallback(async (eventId: string) => {
     await cancelSOS(eventId);
     stopSosAlarm();
-    setMyActiveSos((current) =>
-      current && current.id === eventId ? null : current
-    );
+    setMyActiveSos((current) => {
+      if (!current) return null;
+      const remaining = (current.relatedIds ?? [current.id]).filter(
+        (id) => id !== eventId
+      );
+      if (remaining.length === 0) return null;
+      return {
+        ...current,
+        id: remaining[0],
+        relatedIds: remaining,
+      };
+    });
     setSosAlert((current) =>
       current && current.eventId === eventId ? null : current
     );
@@ -2845,7 +3074,7 @@ export default function MapScreen() {
   if (!permissionSetupDone) {
     return (
       <View style={{ flex: 1, backgroundColor: "#240047" }}>
-        <StatusBar style="dark" />
+        <StatusBar style={connStatus !== "online" ? "light" : "dark"} />
         <PermissionSetup
           visible={bootComplete}
           onFinish={() => {
@@ -2860,9 +3089,9 @@ export default function MapScreen() {
 
   return (
     <View style={styles.container}>
-      <StatusBar style="dark" />
+      <StatusBar style={connStatus !== "online" ? "light" : "dark"} />
 
-      {/* Map wrapped in blur target so GlassSurface overlays can blur the map on Android 12+ */}
+      {/* Map host wrapping the map and floating solid controls (no native blur). */}
       <GlassBlurTarget style={styles.mapFill} background={
         <Map
           ref={mapRef}
@@ -3014,6 +3243,7 @@ export default function MapScreen() {
             open={circleMenuOpen}
             onOpenChange={(open) => {
               setFilterMenuOpen(false);
+              setStylePickerOpen(false);
               setActivePanel(open ? "circle-menu" : null);
             }}
             circleId={circleId}
@@ -3168,7 +3398,13 @@ export default function MapScreen() {
         </Presence>
 
         {/* Right stack: locate / layers / plus */}
-        <View style={[styles.rightStack, { top: insets.top + 64 }]}>
+        <View
+          style={[
+            styles.rightStack,
+            styleMenuVisible && styles.rightStackRaised,
+            { top: insets.top + 64 },
+          ]}
+        >
           <GlassIconButton
             icon="locate-outline"
             accessibilityLabel={
@@ -3183,7 +3419,7 @@ export default function MapScreen() {
           <GlassIconButton
             icon="layers-outline"
             accessibilityLabel="Map style"
-            accessibilityState={{ expanded: stylePickerOpen }}
+            accessibilityState={{ expanded: styleMenuVisible }}
             onPress={() => {
               setFilterMenuOpen(false);
               setStylePickerOpen((open) => !open);
@@ -3191,17 +3427,14 @@ export default function MapScreen() {
             tint={GLASS_INK}
           />
           <Presence
-            visible={stylePickerOpen}
-            from="top"
-            distance={8}
-            duration={200}
-            exitDuration={150}
+            visible={styleMenuVisible}
+            from="scaleTop"
+            distance={6}
+            duration={180}
+            exitDuration={130}
             style={styles.styleMenu}
           >
-            <GlassSurface
-              style={[glassSurface(), { width: "100%" }]}
-              tint="default"
-            >
+            <View style={styles.styleMenuCard}>
               <ScrollView
                 style={{ maxHeight: Math.min(460, windowHeight * 0.6) }}
                 showsVerticalScrollIndicator={false}
@@ -3288,7 +3521,7 @@ export default function MapScreen() {
                   )}
                 </Pressable>
               </ScrollView>
-            </GlassSurface>
+            </View>
           </Presence>
           <GlassIconButton
             icon="add-outline"
@@ -3427,7 +3660,7 @@ export default function MapScreen() {
               onClose={() => clearEventFocus()}
             />
           </View>
-        ) : (
+        ) : activePanel && activePanel !== "circle-menu" ? null : (
           <View style={[styles.bottomBar, { bottom: insets.bottom + 20 }]}>
             <GlassPill
               compact
@@ -3449,6 +3682,7 @@ export default function MapScreen() {
               compact
               onPress={() => {
                 setFilterMenuOpen(false);
+                setStylePickerOpen(false);
                 setActivePanel("members");
               }}
               accessibilityLabel="Circle members"
@@ -3460,6 +3694,7 @@ export default function MapScreen() {
               compact
               onPress={() => {
                 setFilterMenuOpen(false);
+                setStylePickerOpen(false);
                 setSelectedPlaceId(null);
                 setPlaceEventsReloadKey((k) => k + 1);
                 setActivePanel("place-events");
@@ -3604,6 +3839,13 @@ export default function MapScreen() {
             }}
             lat={location?.coords.latitude ?? 0}
             lng={location?.coords.longitude ?? 0}
+            circleId={circleId}
+            circleName={circleName}
+            availableCircles={myCircles.map((c) => ({
+              id: c.id,
+              name: c.name,
+              memberCount: c.memberCount,
+            }))}
             recipients={membersArray
               .filter((m) => m.userId !== myUserId)
               .map((m) => {
@@ -3616,6 +3858,7 @@ export default function MapScreen() {
               })}
             memberCount={membersArray.filter((m) => m.userId !== myUserId).length}
             activeSosId={myActiveSos?.id ?? null}
+            activeSosEventIds={myActiveSos?.relatedIds ?? []}
             onSent={handleSosSent}
             onCancelSos={handleCancelMySos}
             onDismissLockChange={setSosLockDismiss}
@@ -3637,9 +3880,10 @@ export default function MapScreen() {
           onCancelSos={handleCancelReceivedSos}
         />
 
-        {/* Circle load failure , honest error with a Retry that re-seeds members. */}
-        {circleError && (
+        {/* Circle load failure: solid card overlay only when no cached members exist. */}
+        {circleError && membersArray.length === 0 && (
           <ErrorNotice
+            variant="overlay"
             title="Couldn't load your circle"
             message={circleError}
             onRetry={reloadCircle}
@@ -3760,15 +4004,30 @@ const styles = StyleSheet.create({
     right: 16,
     gap: 10,
   },
+  rightStackRaised: {
+    // Keep the style picker above the popover dismiss layer (zIndex 40) only
+    // while it is actively shown over the map.
+    zIndex: 50,
+  },
   styleMenu: {
     position: "absolute",
     right: 54,
     top: 54,
     width: 190,
+    borderRadius: GLASS_RADIUS_LG,
+    zIndex: 15,
+    // Use boxShadow instead of Android `elevation`: elevation casts a dark
+    // rectangular shadow through translucent/fading Views during open/close.
+    boxShadow: "0 8px 24px rgba(36, 0, 71, 0.14)",
+  },
+  styleMenuCard: {
+    width: "100%",
+    backgroundColor: "#FFFFFF",
+    borderRadius: GLASS_RADIUS_LG,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(36, 0, 71, 0.08)",
     paddingVertical: 4,
     overflow: "hidden",
-    zIndex: 30,
-    elevation: 8,
   },
   styleGroupTitle: {
     fontSize: 10,

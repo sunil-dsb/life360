@@ -34,17 +34,17 @@ export type ButtonSurfaceVariant =
 
 export type ButtonHaloSize = "default" | "compact";
 
-export const GLASS_BACKGROUND = "rgba(255, 255, 255, 0.48)";
-export const GLASS_BACKGROUND_DARK = "rgba(10, 8, 24, 0.48)";
+export const GLASS_BACKGROUND = "#FFFFFF";
+export const GLASS_BACKGROUND_DARK = "#1E182B";
 export const SCREEN_BACKGROUND = "#EFEEF4";
 /** Soft top-of-screen wash used behind status bars and floating headers. */
 export const TOP_SCRIM_COLOR = "#F8F6FB";
 export const TOP_SCRIM_HEIGHT = 146;
-export const GLASS_BUTTON_WASH = "rgba(255, 255, 255, 0.88)";
-export const GLASS_BUTTON_WASH_PURPLE = "rgba(124, 58, 237, 0.88)";
-export const GLASS_CARD_WASH = "rgba(255, 255, 255, 0.80)";
-export const GLASS_SHEET_WASH = "rgba(255, 255, 255, 0.82)";
-export const GLASS_DIVIDER = "rgba(255, 255, 255, 0.20)";
+export const GLASS_BUTTON_WASH = "#FFFFFF";
+export const GLASS_BUTTON_WASH_PURPLE = "#7C3AED";
+export const GLASS_CARD_WASH = "#FFFFFF";
+export const GLASS_SHEET_WASH = "#FFFFFF";
+export const GLASS_DIVIDER = "rgba(36, 0, 71, 0.08)";
 export const GLASS_SHADOW_BLACK = "#000000";
 
 export const GLASS_RADIUS_LG = 20;
@@ -71,8 +71,8 @@ export const glassShadow = (elevation = 8): ViewStyle => ({
 });
 
 /**
- * Frosted surface: blurred background, no border, white wash.
- * Wrap in a GlassBlurTarget so Android 12+ gets real blur via BlurTargetView.
+ * Solid elevated surface: crisp white/porcelain (or dark) background, no blur,
+ * no border, soft drop shadow for clear contrast over the map.
  */
 export const glassSurface = (tint = "default"): ViewStyle => {
   const base: ViewStyle = {
@@ -222,28 +222,31 @@ export const elevatedButtonStyle = (
   };
 };
 
-/** Translucent gradient + bevel for frosted map buttons inside GlassSurface. */
+/** Opaque satin/porcelain gradient + bevel for floating map buttons. */
 export const buttonGlassOverlay = (
   wash: "light" | "purple" | "rose"
 ): ViewStyle => {
   if (wash === "purple") {
     return {
+      backgroundColor: GLASS_PURPLE,
       backgroundImage:
-        "linear-gradient(155deg, rgba(138, 82, 247, 0.92) 0%, rgba(115, 51, 235, 0.92) 52%, rgba(89, 32, 201, 0.94) 100%)",
+        "linear-gradient(155deg, #8A52F7 0%, #7333EB 52%, #5920C9 100%)",
       boxShadow:
         "inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -1px 1px rgba(36, 0, 71, 0.22)",
     };
   }
   if (wash === "rose") {
     return {
+      backgroundColor: "#FFF7F8",
       backgroundImage:
-        "linear-gradient(165deg, rgba(255, 255, 255, 0.94) 0%, rgba(255, 247, 248, 0.92) 65%, rgba(254, 236, 238, 0.92) 100%)",
-      boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.95)",
+        "linear-gradient(165deg, #FFFFFF 0%, #FFF7F8 65%, #FEECEE 100%)",
+      boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.96)",
     };
   }
   return {
+    backgroundColor: "#FFFFFF",
     backgroundImage:
-      "linear-gradient(165deg, rgba(255, 255, 255, 0.94) 0%, rgba(250, 248, 255, 0.90) 62%, rgba(241, 236, 249, 0.90) 100%)",
+      "linear-gradient(165deg, #FFFFFF 0%, #FAF8FF 62%, #F1ECF9 100%)",
     boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.96)",
   };
 };

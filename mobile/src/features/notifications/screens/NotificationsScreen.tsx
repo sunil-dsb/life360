@@ -16,6 +16,10 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAuthStore } from "@/features/auth/store/authStore";
+import {
+  getMyCircles,
+  type CircleSummaryDto,
+} from "@/features/circles/services/circles";
 import { setSosAlarmMute } from "@/features/settings/services/notifications";
 import {
   formatMuteUntilTime,
@@ -174,6 +178,8 @@ export default function NotificationsScreen() {
   }, [resumingSos, setSosMutedUntil]);
 
   const [filter, setFilter] = useState<NotificationFilter>("all");
+  const [circleFilter, setCircleFilter] = useState<string | null>(null);
+  const [circles, setCircles] = useState<CircleSummaryDto[]>([]);
   const [items, setItems] = useState<UserNotificationDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -183,25 +189,49 @@ export default function NotificationsScreen() {
   const [error, setError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
   const filterRef = useRef<NotificationFilter>(filter);
+  const circleFilterRef = useRef<string | null>(circleFilter);
   const hasItemsRef = useRef(false);
+
+  const circleNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const c of circles) map[c.id] = c.name;
+    return map;
+  }, [circles]);
 
   useEffect(() => {
     filterRef.current = filter;
+    circleFilterRef.current = circleFilter;
     hasItemsRef.current = items.length > 0;
-  }, [filter, items.length]);
+  }, [circleFilter, filter, items.length]);
+
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    void getMyCircles()
+      .then((rows) => {
+        if (!cancelled) setCircles(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   const loadInitial = useCallback(
     async (
       targetFilter: NotificationFilter,
-      options?: { silent?: boolean }
+      options?: { silent?: boolean; circleId?: string | null }
     ) => {
       const seq = ++requestSeqRef.current;
+      const targetCircleId =
+        options?.circleId !== undefined ? options.circleId : circleFilterRef.current;
       if (!options?.silent) setLoading(true);
       try {
         const [rows] = await Promise.all([
           getMyNotifications({
             limit: NOTIFICATIONS_PAGE_SIZE,
             filter: targetFilter,
+            circleId: targetCircleId,
           }),
           refreshUnreadCount(),
         ]);
@@ -273,15 +303,27 @@ export default function NotificationsScreen() {
       // Clear the old rows so the filtered list never swaps in place at the
       // previous scroll offset; loading shows a stable centered state first.
       setItems([]);
-      void loadInitial(nextFilter);
+      void loadInitial(nextFilter, { circleId: circleFilter });
     },
-    [filter, loadInitial]
+    [circleFilter, filter, loadInitial]
+  );
+
+  const handleCircleFilterChange = useCallback(
+    (nextCircleId: string | null) => {
+      if (nextCircleId === circleFilter) return;
+      setCircleFilter(nextCircleId);
+      setHasMore(false);
+      setError(null);
+      setItems([]);
+      void loadInitial(filter, { circleId: nextCircleId });
+    },
+    [circleFilter, filter, loadInitial]
   );
 
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
-    void loadInitial(filter, { silent: true });
-  }, [filter, loadInitial]);
+    void loadInitial(filter, { silent: true, circleId: circleFilter });
+  }, [circleFilter, filter, loadInitial]);
 
   const handleLoadMore = useCallback(async () => {
     if (loadingMore || !hasMore || items.length === 0) return;
@@ -293,6 +335,7 @@ export default function NotificationsScreen() {
         beforeCreatedAt: tail.createdAt,
         beforeId: tail.id,
         filter,
+        circleId: circleFilter,
       });
       setItems((prev) => {
         const seen = new Set(prev.map((x) => x.id));
@@ -305,7 +348,7 @@ export default function NotificationsScreen() {
     } finally {
       setLoadingMore(false);
     }
-  }, [filter, hasMore, items, loadingMore]);
+  }, [circleFilter, filter, hasMore, items, loadingMore]);
 
   const handleMarkAllRead = useCallback(async () => {
     if (markingAll || unreadCount === 0) return;
@@ -459,6 +502,60 @@ export default function NotificationsScreen() {
             );
           })}
         </ScrollView>
+
+        {circles.length >= 2 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.circleFilterBar}
+          >
+            <TouchableOpacity
+              style={[
+                styles.circleFilterChip,
+                circleFilter === null && styles.circleFilterChipActive,
+              ]}
+              activeOpacity={0.75}
+              onPress={() => handleCircleFilterChange(null)}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: circleFilter === null }}
+            >
+              <Text
+                style={[
+                  styles.circleFilterLabel,
+                  circleFilter === null && styles.circleFilterLabelActive,
+                ]}
+              >
+                All circles
+              </Text>
+            </TouchableOpacity>
+            {circles.map((c) => {
+              const active = circleFilter === c.id;
+              return (
+                <TouchableOpacity
+                  key={c.id}
+                  style={[
+                    styles.circleFilterChip,
+                    active && styles.circleFilterChipActive,
+                  ]}
+                  activeOpacity={0.75}
+                  onPress={() => handleCircleFilterChange(c.id)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                >
+                  <Text
+                    style={[
+                      styles.circleFilterLabel,
+                      active && styles.circleFilterLabelActive,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {c.name}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        ) : null}
       </View>
 
       <Presence
@@ -534,6 +631,14 @@ export default function NotificationsScreen() {
               const visual = resolveNotificationVisual(item);
               const isUnread = !item.readAt;
               const isMappable = resolveNotificationMapFocus(item) !== null;
+              const payloadCircleName =
+                typeof item.payload?.circle_name === "string" &&
+                item.payload.circle_name.trim()
+                  ? item.payload.circle_name.trim()
+                  : null;
+              const circleLabel =
+                payloadCircleName ??
+                (item.circleId ? circleNameById[item.circleId] ?? null : null);
 
               return (
                 <SolidSurface
@@ -603,6 +708,21 @@ export default function NotificationsScreen() {
                             {visual.badgeLabel}
                           </Text>
                         </View>
+                        {circleLabel ? (
+                          <View style={styles.circleBadge}>
+                            <Ionicons
+                              name="people-outline"
+                              size={11}
+                              color={GLASS_INK_MUTED}
+                            />
+                            <Text
+                              style={styles.circleBadgeText}
+                              numberOfLines={1}
+                            >
+                              {circleLabel}
+                            </Text>
+                          </View>
+                        ) : null}
                         {isMappable && (
                           <Text style={styles.tapHint}>View on map</Text>
                         )}
@@ -730,6 +850,30 @@ const styles = StyleSheet.create({
   filterLabelActive: {
     color: "#FFFFFF",
   },
+  circleFilterBar: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    gap: 6,
+  },
+  circleFilterChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: "rgba(124, 58, 237, 0.06)",
+    maxWidth: 160,
+  },
+  circleFilterChipActive: {
+    backgroundColor: "rgba(124, 58, 237, 0.16)",
+  },
+  circleFilterLabel: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+  },
+  circleFilterLabelActive: {
+    color: GLASS_PURPLE,
+    fontWeight: "700",
+  },
   sosMuteBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -851,8 +995,9 @@ const styles = StyleSheet.create({
   },
   itemMetaRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
-    gap: 10,
+    gap: 6,
     marginTop: 4,
   },
   kindBadge: {
@@ -863,6 +1008,21 @@ const styles = StyleSheet.create({
   kindBadgeText: {
     fontSize: 11,
     fontWeight: "700",
+  },
+  circleBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: "#F3F1F8",
+    maxWidth: 150,
+  },
+  circleBadgeText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
   },
   tapHint: {
     fontSize: 11.5,

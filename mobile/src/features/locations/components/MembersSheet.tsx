@@ -1,5 +1,6 @@
-import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from "react-native";
 import { ScrollView } from "react-native-gesture-handler";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import React, { useCallback, useState } from "react";
 
 import {
@@ -23,9 +24,11 @@ import { useLocationStore } from "@/features/locations/store/locationStore";
 import { isDevDummyUserId } from "@/features/locations/dev/devSimulatorStore";
 import { useAuthStore } from "@/features/auth/store/authStore";
 import { leaveCircle, removeMember } from "@/features/circles/services/circles";
+import { cleanupAfterCircleExit } from "@/features/circles/services/circleCleanup";
 import { formatDuration, sinceLabel } from "@/features/locations/utils/geo";
 import { isSharingPaused } from "@/features/locations/utils/sharing";
 import { describeTrackingStatus } from "@/features/locations/utils/trackingStatus";
+import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { useCirclePresence } from "@/features/locations/hooks/useCirclePresence";
 
 type MembersSheetProps = {
@@ -107,6 +110,14 @@ export function MembersSheet({
   selectedUserId,
 }: MembersSheetProps) {
   const { members, removeMember: removeMemberStore } = useLocationStore();
+  const { height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  // Keep ScrollView strictly within GlassSheet's 88% cap minus SheetHeader and
+  // bottom safe area so long member lists scroll completely without clipping.
+  const maxListHeight = Math.max(
+    220,
+    Math.round(windowHeight * 0.88 - insets.bottom - 96)
+  );
   const authUserId = useAuthStore((s) => s.userId);
   const myUserId = propMyUserId ?? authUserId;
   const [confirmTarget, setConfirmTarget] = useState<{
@@ -120,6 +131,7 @@ export function MembersSheet({
   const membersArray = Object.values(members).filter(Boolean) as {
     userId: string;
     displayName: string;
+    avatarUrl?: string | null;
     lat: number;
     lng: number;
     batteryLevel: number | null;
@@ -178,13 +190,13 @@ export function MembersSheet({
     try {
       if (dialogIsSelf) {
         await leaveCircle(circleId);
+        await cleanupAfterCircleExit(circleId);
+        setConfirmTarget(null);
+        onClose();
       } else {
         await removeMember(circleId, dialogTarget.userId);
-      }
-      removeMemberStore(dialogTarget.userId);
-      setConfirmTarget(null);
-      if (dialogIsSelf) {
-        onClose();
+        removeMemberStore(dialogTarget.userId);
+        setConfirmTarget(null);
       }
     } catch (e) {
       setRemoveError(e instanceof Error ? e.message : String(e));
@@ -224,7 +236,11 @@ export function MembersSheet({
             <Text style={styles.emptyText}>No members in circle</Text>
           </View>
         ) : (
-          <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
+          <ScrollView
+            style={[styles.list, { maxHeight: maxListHeight }]}
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+          >
             <Collapsible open={!!presenceError}>
               {presenceError ? (
                 <View style={styles.inlineError}>
@@ -260,46 +276,12 @@ export function MembersSheet({
             const role = roles[m.userId];
             const isSelf = m.userId === myUserId;
 
-            // Status line text.
-            let statusText: string;
-            let statusSub: string;
-            if (paused) {
-              statusText = "Sharing paused";
-              statusSub = lastSeen
-                ? `Location sharing is off · Last seen ${sinceLabel(lastSeen)}`
-                : "Location sharing is off";
-            } else if (!p && checkingPresence) {
-              statusText = "Checking location…";
-              statusSub = battery != null ? `${Math.round(battery)}%` : "\u00A0";
-            } else if (trackingCopy) {
-              dotColor = trackingCopy.stopped ? "#9CA3AF" : dotColor;
-              statusText = trackingCopy.title;
-              statusSub = lastSeen
-                ? `Last seen ${sinceLabel(lastSeen)}`
-                : trackingCopy.detail;
-            } else if (isStale || status === "offline") {
-              dotColor = "#9CA3AF";
-              statusText = "Offline or app closed";
-              statusSub = lastSeen ? `Last seen ${sinceLabel(lastSeen)}` : "\u00A0";
-            } else if (status === "at_place" && place) {
-              statusText = `At ${place.name}`;
-              statusSub = `Here for ${formatDuration(duration)}`;
-            } else if (status === "moving") {
-              statusText = "On the move";
-              statusSub = since ? `Since ${sinceLabel(since)}` : "\u00A0";
-            } else {
-              statusText = "Idle";
-              statusSub = since ? `Since ${sinceLabel(since)}` : "\u00A0";
-            }
-
-            // Battery subtext.
-            let batteryText: string;
+            // Battery subtext (omitted when unknown so there is no blank gap).
+            let batteryText: string | null = null;
             if (battery != null) {
               batteryText = `${Math.round(battery)}%`;
-              if (isCharging) batteryText += " · charging";
-              else if (battery < 20) batteryText += " · low";
-            } else {
-              batteryText = "\u00A0";
+              if (isCharging) batteryText += " charging";
+              else if (battery < 20) batteryText += " low";
             }
 
             // Distance from you.
@@ -309,6 +291,62 @@ export function MembersSheet({
               distanceText = d < 1000 ? `${Math.round(d)} m away` : `${(d / 1000).toFixed(1)} km away`;
             }
 
+            // Status headline, optional secondary detail line, and clean dot-joined metadata.
+            let statusText: string;
+            let statusDetail: string | null = null;
+            const metaParts: string[] = [];
+            if (paused) {
+              statusText = "Sharing paused";
+              statusDetail = "Location sharing is off";
+              if (batteryText) metaParts.push(batteryText);
+              if (distanceText) metaParts.push(distanceText);
+              if (lastSeen) metaParts.push(`Last seen ${sinceLabel(lastSeen)}`);
+            } else if (!p && checkingPresence) {
+              statusText = "Checking location…";
+              if (batteryText) metaParts.push(batteryText);
+              if (distanceText) metaParts.push(distanceText);
+            } else if (trackingCopy) {
+              dotColor = trackingCopy.stopped ? "#9CA3AF" : dotColor;
+              statusText = trackingCopy.title;
+              if (!lastSeen && trackingCopy.detail) {
+                statusDetail = trackingCopy.detail;
+              }
+              if (batteryText) metaParts.push(batteryText);
+              if (distanceText) metaParts.push(distanceText);
+              if (lastSeen) metaParts.push(`Last seen ${sinceLabel(lastSeen)}`);
+            } else if (isStale || status === "offline") {
+              dotColor = "#9CA3AF";
+              statusText = "Offline or app closed";
+              if (batteryText) metaParts.push(batteryText);
+              if (distanceText) metaParts.push(distanceText);
+              if (lastSeen) metaParts.push(`Last seen ${sinceLabel(lastSeen)}`);
+            } else if (status === "at_place" && place) {
+              statusText = `At ${place.name}`;
+              metaParts.push(`Here for ${formatDuration(duration)}`);
+              if (batteryText) metaParts.push(batteryText);
+              if (distanceText) metaParts.push(distanceText);
+            } else if (status === "moving") {
+              statusText = "On the move";
+              if (since) metaParts.push(`Since ${sinceLabel(since)}`);
+              if (batteryText) metaParts.push(batteryText);
+              if (distanceText) metaParts.push(distanceText);
+            } else {
+              statusText = "Idle";
+              if (since) metaParts.push(`Since ${sinceLabel(since)}`);
+              if (batteryText) metaParts.push(batteryText);
+              if (distanceText) metaParts.push(distanceText);
+            }
+
+            const metaLine = metaParts.join(" · ");
+            const accessibilitySummary = [
+              m.displayName,
+              statusText,
+              statusDetail,
+              metaLine,
+            ]
+              .filter(Boolean)
+              .join(". ");
+
             return (
               <TouchableOpacity
                 key={m.userId}
@@ -316,25 +354,25 @@ export function MembersSheet({
                   styles.row,
                   m.userId === selectedUserId && styles.rowSelected,
                 ]}
-                activeOpacity={0.7}
+                activeOpacity={0.75}
                 accessibilityRole="button"
-                accessibilityLabel={`${m.displayName}, ${statusText}. ${statusSub}`}
+                accessibilityLabel={accessibilitySummary}
                 onPress={() => handleRowPress(m.userId)}
               >
                 <View style={styles.avatarWrap}>
-                  <View style={styles.avatarRing}>
-                    <View style={[styles.avatar, { borderColor: dotColor }]}>
-                      <Text style={styles.avatarText}>
-                        {(m.displayName ?? m.userId ?? "?").charAt(0).toUpperCase()}
-                      </Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.statusDot,
-                        { backgroundColor: dotColor },
-                      ]}
+                  <View style={[styles.avatarRing, { borderColor: dotColor }]}>
+                    <ProfileAvatar
+                      uri={m.avatarUrl}
+                      name={m.displayName ?? m.userId}
+                      size={38}
                     />
                   </View>
+                  <View
+                    style={[
+                      styles.statusDot,
+                      { backgroundColor: dotColor },
+                    ]}
+                  />
                 </View>
                 <View style={styles.info}>
                   <View style={styles.nameRow}>
@@ -347,20 +385,23 @@ export function MembersSheet({
                     )}
                   </View>
                   <Text style={styles.statusText} numberOfLines={1}>{statusText}</Text>
-                  <View style={styles.metaRow}>
-                    <Text style={styles.meta} numberOfLines={1}>{batteryText}</Text>
-                    {distanceText && (
-                      <Text style={styles.meta} numberOfLines={1}>· {distanceText}</Text>
-                    )}
-                    <Text style={styles.meta} numberOfLines={1}>{statusSub}</Text>
-                  </View>
+                  {statusDetail ? (
+                    <Text style={styles.statusDetail} numberOfLines={1}>
+                      {statusDetail}
+                    </Text>
+                  ) : null}
+                  {metaLine ? (
+                    <Text style={styles.meta} numberOfLines={2}>
+                      {metaLine}
+                    </Text>
+                  ) : null}
                 </View>
                 <View style={styles.actions}>
                   <GlassIconButton
                     icon="locate-outline"
                     size={18}
                     tint={GLASS_INK_MUTED}
-                    buttonSize={40}
+                    buttonSize={36}
                     wash="none"
                     accessibilityLabel={`Center map on ${m.displayName}`}
                     onPress={() => handleRowPress(m.userId)}
@@ -368,6 +409,7 @@ export function MembersSheet({
                   {isAdmin && !isSelf && (
                     <TouchableOpacity
                       style={styles.removeButton}
+                      hitSlop={6}
                       accessibilityLabel={`Remove ${m.displayName}`}
                       onPress={() => handleRemove(m)}
                     >
@@ -404,65 +446,57 @@ export function MembersSheet({
 }
 
 const styles = StyleSheet.create({
-  container: {},
+  container: {
+    flexShrink: 1,
+  },
   list: {
-    paddingVertical: 8,
+    flexShrink: 1,
+    flexGrow: 0,
   },
   listContent: {
-    paddingVertical: 8,
-    alignItems: "center",
-    gap: 8,
+    paddingTop: 4,
+    paddingBottom: 24,
+    alignItems: "stretch",
+    gap: 10,
   },
   row: {
     flexDirection: "row",
     alignItems: "center",
     alignSelf: "stretch",
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 12,
-    backgroundColor: "rgba(255,255,255,0.5)",
-    borderRadius: 12,
+    backgroundColor: "#F6F4FA",
+    borderRadius: 14,
     marginHorizontal: 16,
-    marginBottom: 8,
   },
   rowSelected: {
-    backgroundColor: "rgba(124, 58, 237, 0.10)",
+    backgroundColor: "#EFE9FD",
+    borderWidth: 1,
+    borderColor: "rgba(124, 58, 237, 0.25)",
   },
   avatarWrap: {
+    position: "relative",
+    width: 46,
+    height: 46,
     alignItems: "center",
     justifyContent: "center",
   },
   avatarRing: {
-    position: "relative",
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    borderWidth: 2.5,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    borderWidth: 2,
+    backgroundColor: "#FFFFFF",
     justifyContent: "center",
     alignItems: "center",
-    overflow: "hidden",
-  },
-  avatar: {
-    width: 39,
-    height: 39,
-    borderRadius: 19.5,
-    borderWidth: 1.5,
-    borderColor: "#FFFFFF",
-    justifyContent: "center",
-    alignItems: "center",
-    backgroundColor: GLASS_PURPLE,
-  },
-  avatarText: {
-    color: "#FFFFFF",
-    fontWeight: "700",
-    fontSize: 15,
   },
   statusDot: {
     position: "absolute",
-    right: 2,
-    bottom: 2,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
+    right: -1,
+    bottom: -1,
+    width: 13,
+    height: 13,
+    borderRadius: 6.5,
     borderWidth: 2,
     borderColor: "#FFFFFF",
   },
@@ -501,32 +535,36 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   statusText: {
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: "600",
     color: GLASS_INK,
     marginTop: 2,
   },
-  metaRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    marginTop: 2,
-  },
-  meta: {
-    flexShrink: 1,
+  statusDetail: {
     fontSize: 12,
     color: GLASS_INK_MUTED,
+    marginTop: 1,
+  },
+  meta: {
+    fontSize: 12,
+    lineHeight: 16,
+    color: GLASS_INK_MUTED,
+    marginTop: 2,
   },
   actions: {
-    alignItems: "flex-end",
-    gap: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    marginLeft: 8,
+    minWidth: 52,
   },
   removeButton: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 6,
   },
   removeText: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: "700",
     color: GLASS_RED,
   },

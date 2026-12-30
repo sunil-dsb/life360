@@ -8,7 +8,6 @@ import {
   View,
   Vibration,
 } from "react-native";
-import { BlurView } from "expo-blur";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import Animated, {
   cancelAnimation,
@@ -19,7 +18,6 @@ import Animated, {
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useMotionPreference } from "@/shared/motion/MotionProvider";
 
-import { useGlassBlurTarget } from "@/shared/components/GlassBlurTarget";
 import {
   BUTTON_INK_ROSE,
   BUTTON_RADIUS,
@@ -38,6 +36,7 @@ type SosAlert = {
   eventId?: string | null;
   userId: string;
   displayName: string | null;
+  circleName?: string | null;
   lat: number;
   lng: number;
   receivedAt: number;
@@ -166,22 +165,27 @@ export function SosAlertDialog({
     }
   }, [alert, alertKey, onCancelSos, cancelBusy]);
 
-  const blurTarget = useGlassBlurTarget();
-
   const renderCard = () => {
     const cardChildren = (
       <>
-        <View style={styles.cardWash} />
-
         {/* Pulsing SOS badge */}
         <Animated.View style={[styles.iconChip, { transform: [{ scale: pulse }] }]}>
           <Ionicons name="alert-circle-outline" size={30} color={GLASS_RED} />
         </Animated.View>
 
         <View style={styles.headerRow}>
-          <Text style={styles.brow} accessibilityRole="none">
-            🚨 SOS
-          </Text>
+          <View style={styles.browGroup}>
+            <Text style={styles.brow} accessibilityRole="none">
+              🚨 SOS
+            </Text>
+            {alert?.circleName?.trim() ? (
+              <View style={styles.circleBadge}>
+                <Text style={styles.circleBadgeText} numberOfLines={1}>
+                  {alert.circleName.trim()}
+                </Text>
+              </View>
+            ) : null}
+          </View>
           <Text style={styles.closeHint} accessibilityLabel="Dismiss alert">
             Dismiss
           </Text>
@@ -251,25 +255,17 @@ export function SosAlertDialog({
       </>
     );
 
-    if (blurTarget.current) {
-      return (
-        <BlurView
-          intensity={60}
-          tint="default"
-          blurMethod="dimezisBlurViewSdk31Plus"
-          blurTarget={blurTarget}
-          style={[styles.card, styles.redHairline]}
-          accessibilityRole="alert"
-          accessible
-          accessibilityLabel={`SOS from ${senderName}`}
-        >
-          {cardChildren}
-        </BlurView>
-      );
-    }
-
     return (
-      <View style={[styles.card, styles.redHairline, { backgroundColor: GLASS_CARD_WASH }]}>
+      <View
+        style={[
+          styles.card,
+          styles.redHairline,
+          { backgroundColor: GLASS_CARD_WASH },
+        ]}
+        accessibilityRole="alert"
+        accessible
+        accessibilityLabel={`SOS from ${senderName}`}
+      >
         {cardChildren}
       </View>
     );
@@ -321,10 +317,6 @@ const styles = StyleSheet.create({
     borderTopWidth: 2,
     borderTopColor: GLASS_RED,
   },
-  cardWash: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: "rgba(255, 255, 255, 0.80)",
-  },
   iconChip: {
     width: 64,
     height: 64,
@@ -344,12 +336,30 @@ const styles = StyleSheet.create({
     width: "100%",
     marginBottom: 4,
   },
+  browGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    flexShrink: 1,
+  },
   brow: {
     fontSize: 12,
     fontWeight: "800",
     color: GLASS_RED,
     letterSpacing: 1,
     textTransform: "uppercase",
+  },
+  circleBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: "rgba(239, 68, 68, 0.10)",
+    maxWidth: 140,
+  },
+  circleBadgeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: GLASS_RED,
   },
   closeHint: {
     fontSize: 14,

@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Share,
   StyleSheet,
@@ -45,12 +45,12 @@ import {
 import {
   deleteCircle,
   getCircle,
-  getFallbackCircleId,
   leaveCircle,
   removeMember,
   renameCircle,
   updateCircleIcon,
 } from "@/features/circles/services/circles";
+import { cleanupAfterCircleExit } from "@/features/circles/services/circleCleanup";
 import {
   normalizeCircleIcon,
   type CircleIcon,
@@ -66,8 +66,7 @@ import {
   type CircleInvite,
 } from "@/features/circles/services/invites";
 import { ErrorNotice } from "@/shared/components/ErrorNotice";
-import { getCircleId, setCircleId } from "@/lib/db";
-import { useAuthStore } from "@/features/auth/store/authStore";
+import { getCircleId } from "@/lib/db";
 import { getCurrentUserId } from "@/lib/supabase";
 
 type Member = {
@@ -280,7 +279,6 @@ export default function CircleSettingsScreen() {
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [savingCircle, setSavingCircle] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
-  const setActiveCircleId = useAuthStore((s) => s.setActiveCircleId);
   const [myRole, setMyRole] = useState<"admin" | "member" | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
@@ -426,6 +424,20 @@ export default function CircleSettingsScreen() {
     }
   };
 
+  const leaveCircleMessage = useMemo(() => {
+    if (!circle) return "You won't see this circle's members, places, or past alerts anymore.";
+    if (circle.members.length <= 1) {
+      return "Since you're the only member, leaving will delete this circle and all of its places.";
+    }
+    const otherAdmins = circle.members.filter(
+      (m) => m.userId !== userId && m.role === "admin"
+    );
+    if (isAdmin && otherAdmins.length === 0) {
+      return "You won't see this circle's members, places, or past alerts anymore. As the last admin, the longest-standing member will automatically become admin.";
+    }
+    return "You won't see this circle's members, places, or past alerts anymore.";
+  }, [circle, isAdmin, userId]);
+
   const handleDeleteCircle = () => {
     if (!circle?.id || !userId || !isAdmin) return;
     const targetId = circle.id;
@@ -440,11 +452,9 @@ export default function CircleSettingsScreen() {
       cancelLabel: "Cancel",
       onConfirm: async () => {
         await deleteCircle(targetId);
-        const nextId = await getFallbackCircleId(targetId).catch(() => null);
-        await setCircleId(nextId);
-        setActiveCircleId(nextId);
+        await cleanupAfterCircleExit(targetId);
         hideDialog();
-        router.replace(nextId ? "/map" : "/");
+        router.replace("/map");
       },
     });
   };
@@ -461,17 +471,16 @@ export default function CircleSettingsScreen() {
         icon: isSelf ? "log-out-outline" : "person-remove-outline",
         title: isSelf ? "Leave Circle?" : `Remove ${member.displayName ?? member.userId}?`,
         message: isSelf
-          ? "You will no longer see this circle's members on the map."
-          : "This member will be removed from the circle.",
+          ? leaveCircleMessage
+          : "This member will be removed from the circle and lose access to its locations and alerts.",
         confirmLabel: isSelf ? "Leave" : "Remove",
         cancelLabel: "Cancel",
         onConfirm: async () => {
           if (isSelf) {
             await leaveCircle(circle!.id);
-            await setCircleId(null);
-            setActiveCircleId(null);
+            await cleanupAfterCircleExit(circle!.id);
             hideDialog();
-            router.replace("/");
+            router.replace("/map");
           } else {
             await removeMember(circle!.id, member.userId);
             setCircle((c) =>
@@ -486,7 +495,7 @@ export default function CircleSettingsScreen() {
         },
       });
     },
-    [circle, router, setActiveCircleId, userId, isAdmin]
+    [circle, leaveCircleMessage, router, userId, isAdmin]
   );
 
   const screenState = circle
@@ -919,15 +928,14 @@ export default function CircleSettingsScreen() {
               tone: "danger",
               icon: "log-out-outline",
               title: "Leave Circle?",
-              message: "You won't see this circle's members on the map anymore.",
+              message: leaveCircleMessage,
               confirmLabel: "Leave Circle",
               cancelLabel: "Cancel",
               onConfirm: async () => {
                 await leaveCircle(circle.id);
-                await setCircleId(null);
-                setActiveCircleId(null);
+                await cleanupAfterCircleExit(circle.id);
                 hideDialog();
-                router.replace("/");
+                router.replace("/map");
               },
             });
           }}

@@ -39,8 +39,7 @@ export function PlacesHeader({
     <View style={[styles.wrap, { top }]} pointerEvents="box-none">
       <GlassSurface
         style={styles.bar}
-        washColor="rgba(247, 245, 255, 0.93)"
-        intensity={45}
+        washColor="#F7F5FF"
       >
         {showBack ? (
           <TouchableOpacity
@@ -94,7 +93,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 12,
-    backgroundColor: "rgba(247, 245, 255, 0.93)",
+    backgroundColor: "#F7F5FF",
     shadowOpacity: 0.10,
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 3 },

@@ -11,6 +11,18 @@ export const CONTACT_RELATIONSHIP_MAX_LENGTH = 30;
 
 const PHONE_RE = /^[+]?[0-9 ()-]{6,20}$/;
 
+let cachedContacts: EmergencyContactDto[] | null = null;
+
+/** Returns the last fetched emergency contacts synchronously for instant UI layout. */
+export function getCachedEmergencyContacts(): EmergencyContactDto[] {
+  return cachedContacts ?? [];
+}
+
+/** Clears cached emergency contacts (e.g. on sign-out or account switch). */
+export function clearEmergencyContactsCache(): void {
+  cachedContacts = null;
+}
+
 export function validateContactName(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -80,7 +92,9 @@ function mapContact(row: any): EmergencyContactDto {
 export async function getEmergencyContacts(): Promise<EmergencyContactDto[]> {
   const { data, error } = await supabase.rpc("get_emergency_contacts");
   if (error) throw contactError(error);
-  return (Array.isArray(data) ? data : []).map(mapContact);
+  const list = (Array.isArray(data) ? data : []).map(mapContact);
+  cachedContacts = list;
+  return list;
 }
 
 export async function upsertEmergencyContact(
@@ -102,7 +116,17 @@ export async function upsertEmergencyContact(
   if (!row?.id) {
     throw new Error("Could not save emergency contact.");
   }
-  return mapContact(row);
+  const saved = mapContact(row);
+  if (cachedContacts) {
+    const idx = cachedContacts.findIndex((c) => c.id === saved.id);
+    cachedContacts =
+      idx >= 0
+        ? cachedContacts.map((c) => (c.id === saved.id ? saved : c))
+        : [...cachedContacts, saved];
+  } else {
+    cachedContacts = [saved];
+  }
+  return saved;
 }
 
 export async function deleteEmergencyContact(id: string): Promise<boolean> {
@@ -111,5 +135,9 @@ export async function deleteEmergencyContact(id: string): Promise<boolean> {
     p_id: id,
   });
   if (error) throw contactError(error);
-  return Boolean(data);
+  const deleted = Boolean(data);
+  if (deleted && cachedContacts) {
+    cachedContacts = cachedContacts.filter((c) => c.id !== id);
+  }
+  return deleted;
 }

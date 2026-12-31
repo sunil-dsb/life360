@@ -1,12 +1,14 @@
 import { Platform } from "react-native";
 import type {
   CrashEvent,
+  GeofenceEvent,
   HeadlessEvent,
   MotionChangeEvent,
 } from "@dc-bgeo/react-native-background-geolocation";
 
 import { getSharingPaused } from "@/lib/db";
-import { BGEO_SHADOW_ENABLED } from "../config";
+import { handleBgeoGeofenceEvent } from "@/features/locations/services/bgeoPlaces";
+import { BGEO_SERVING_ENABLED, BGEO_SHADOW_ENABLED } from "../config";
 import { registerBgeoShadowLifecycle } from "../services/bgeo";
 import { getBgeoNative } from "../services/bgeoNative";
 import {
@@ -19,10 +21,12 @@ import {
  * mobile/index.ts BEFORE expo-router/entry, following the Stage 0 harness)
  * so Android headless wakeups find it even when the app was killed.
  *
- * Stage 1A shadow only: headless events are logged and persisted locally.
- * No user-facing alert, no SOS, nothing uploaded. High-frequency location
- * fixes are never dispatched headlessly by the engine (see HeadlessEvent),
- * and heartbeat/http/etc. events are deliberately ignored here.
+ * Stage 1A shadow only for crash/motion: logged and persisted locally, no
+ * user-facing alert, no SOS. Geofence events (serving gate only) are the
+ * exception: they enqueue arrival/left events into the existing place
+ * queue exactly like the JS engine did. High-frequency location fixes are
+ * never dispatched headlessly by the engine (see HeadlessEvent), and
+ * heartbeat/http/etc. events are deliberately ignored here.
  *
  * Registration is skipped entirely when the shadow flag is off (all release
  * builds), so production behavior is unchanged.
@@ -62,6 +66,21 @@ async function handleHeadlessEvent(event: HeadlessEvent): Promise<void> {
         `preSpeedMps=${crash.preImpactSpeedMps} ts=${crash.timestamp}`
     );
     await recordBgeoCrashCandidate(crash, "headless");
+    return;
+  }
+
+  if (event.name === "geofence") {
+    // Places (serving gate): native ENTER/EXIT enqueues into the same
+    // place_event_queue the foreground path flushes; the handler itself
+    // re-checks the pause flag fail-closed and no-ops when serving is off.
+    if (!BGEO_SERVING_ENABLED) return;
+    const geofenceEvent: GeofenceEvent = {
+      identifier: String(event.identifier ?? ""),
+      action: event.action,
+      location: event.location,
+      extras: event.extras,
+    };
+    await handleBgeoGeofenceEvent(geofenceEvent);
     return;
   }
 

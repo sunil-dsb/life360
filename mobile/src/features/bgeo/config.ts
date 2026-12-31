@@ -31,13 +31,24 @@ export const BGEO_CRASH_IMPACT_THRESHOLD_G = 2.5;
 export const BGEO_SHADOW_LOCATION_SAMPLE_MIN_INTERVAL_MS = 30_000;
 
 /**
+ * Native geofence EXIT confirmation delay. Mirrors the JS geofence engine's
+ * departure rule (confirmed outside continuously for 2 minutes before a
+ * "left" event) so migrating places to BGeo geofences keeps alert timing
+ * familiar. Applied per-geofence at registration, not in the engine config.
+ */
+export const BGEO_GEOFENCE_LOITERING_DELAY_MS = 120_000;
+
+/**
  * Persist-only BGeo config (mirrors the proven Stage 0 harness config).
  *
  * Deliberately absent:
  * - `url` — no upload endpoint exists yet, so the engine queues locally and
  *   sends nothing (Stage 1B adds the native uploader). A cap on queued
  *   records keeps that never-drained queue bounded during long shadow runs.
- * - geofences — server-side Places checks stay first (Stage 4 moves them).
+ * - geofences in ready() config — place circles are registered separately
+ *   with addGeofences() by locations/services/bgeoPlaces.ts once the places
+ *   cache syncs (Stage 1B serving gate; the JS engine still owns places
+ *   whenever BGeo serving is off, e.g. release builds).
  */
 /** Stage 1B serving: native uploader → bgeo-ingest (Dev only, needs shadow). */
 export const BGEO_SERVING_ENABLED: boolean =

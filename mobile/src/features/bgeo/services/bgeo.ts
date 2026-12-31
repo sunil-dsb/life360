@@ -3,6 +3,7 @@ import * as ExpoLocation from "expo-location";
 import { AppState, Platform } from "react-native";
 import type {
   CrashEvent,
+  GeofenceEvent,
   Location as BgeoLocation,
   MotionChangeEvent,
   Subscription,
@@ -47,8 +48,11 @@ import {
  * Everything here is log + local-persist only (aside from the best-effort
  * crash-candidate flush in shadowLog.ts). Stage 1B serving (separate Dev
  * flag) additionally points the native uploader at bgeo-ingest — see
- * applyServingConfig below. No geofences are added, and no event is ever
- * surfaced to the user.
+ * applyServingConfig below. Place geofences are owned by
+ * locations/services/bgeoPlaces.ts (registered there, forwarded here via
+ * the handler registry below) and are active only under the same serving
+ * gate; crash events remain log-only shadow and are never surfaced to the
+ * user.
  */
 
 let subscriptions: Subscription[] = [];
@@ -58,6 +62,39 @@ let reconcilePromise: Promise<boolean> | null = null;
 let lifecycleRegistered = false;
 let lastServingAuthorization: string | null = null;
 let servingAuthRegistered = false;
+
+// Places bridge (locations/services/bgeoPlaces.ts): this module subscribes
+// to native geofence events and forwards them to the registered handler;
+// after every successful start it runs the registered sync hook so place
+// circles are (re)registered with the engine from the local places cache.
+// The registry keeps bgeo from importing locations services (which import
+// this module at the sharing choke point), avoiding an import cycle.
+let geofenceEventHandler:
+  | ((event: GeofenceEvent) => Promise<void>)
+  | null = null;
+let geofenceSyncHook: (() => Promise<void>) | null = null;
+
+export function registerBgeoGeofenceHandler(
+  handler: (event: GeofenceEvent) => Promise<void>
+): void {
+  geofenceEventHandler = handler;
+}
+
+export function registerBgeoGeofenceSyncHook(
+  hook: () => Promise<void>
+): void {
+  geofenceSyncHook = hook;
+}
+
+function runGeofenceSyncHook(): void {
+  if (!geofenceSyncHook) return;
+  void geofenceSyncHook().catch((e) =>
+    console.warn(
+      "[BGEO-PLACES] geofence sync hook failed:",
+      e instanceof Error ? e.message : e
+    )
+  );
+}
 
 const INGEST_TOKEN_STORAGE_KEY = "bgeo_ingest_token_v1";
 // Re-mint when the cached ingest token has less than this much life left.
@@ -275,6 +312,15 @@ function ensureSubscriptions(): void {
         console.warn("[BGEO-SHADOW] onMotionChange handler failed:", e);
       });
     }),
+    getBgeoNative().onGeofence((event) => {
+      if (!geofenceEventHandler) return;
+      void geofenceEventHandler(event).catch((e) => {
+        console.warn(
+          "[BGEO-PLACES] onGeofence handler failed:",
+          e instanceof Error ? e.message : e
+        );
+      });
+    }),
     // No onAuthorization subscription: the engine is never given a refresh
     // token (see ../config.ts), so there are no native refresh outcomes.
   ];
@@ -374,6 +420,7 @@ async function reconcileOnce(): Promise<boolean> {
 
     const state = await getBgeoNative().getState().catch(() => null);
     if (state?.enabled) {
+      runGeofenceSyncHook();
       void flushBgeoShadowCrashCandidates().catch(() => undefined);
       return true;
     }
@@ -381,6 +428,7 @@ async function reconcileOnce(): Promise<boolean> {
     const started = await getBgeoNative().start();
     console.log(`[BGEO-SHADOW] start() ok enabled=${started.enabled}`);
     if (started.enabled) {
+      runGeofenceSyncHook();
       void flushBgeoShadowCrashCandidates().catch(() => undefined);
     }
     return started.enabled;

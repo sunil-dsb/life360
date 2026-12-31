@@ -5,10 +5,11 @@
 // fallback), derives the user id FROM THE TOKEN ONLY (any user id in the
 // payload is ignored), dedupes by BGeo location uuid, and writes the same
 // tables the existing ingest_location_batch RPC writes:
-//   public.location_history  (one row per point, all points)
-//   public.live_locations    (newest point, only if not older than stored)
+//   public.location_history  (throttled: at most one row per 30s per user,
+//                             matching the old 30s moving upload cadence)
+//   public.live_locations    (newest stored point, only if not older than stored)
 //
-// Returns 200 with { received, inserted, duplicates, invalid } once every
+// Returns 200 with { received, inserted, duplicates, invalid, throttled } once every
 // point is accounted for (inserted, already-seen, or individually invalid),
 // so the BGeo engine clears its queue. Non-2xx is reserved for auth failure
 // (401), malformed top-level body (400), and server/DB failure before any
@@ -48,6 +49,13 @@ const UUID_RE =
 // per-point here instead of rejecting the whole batch.
 const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 const MAX_AGE_MS = 31 * 24 * 60 * 60 * 1000;
+
+// Storage throttle (agreed cadence, same as the old pipeline's moving write
+// interval): BGeo collects a fix per 10 m on-device, but the server stores
+// at most one point per user per 30s window (by recorded_at). Points inside
+// the window are claimed as seen and dropped, so retries stay cheap and the
+// stored trail cadence matches the pre-BGeo history shape.
+const HISTORY_THROTTLE_MS = 30_000;
 
 type NormalizedPoint = {
   bgeoUuid: string;
@@ -402,16 +410,38 @@ Deno.serve(async (req: Request) => {
       candidates.push(point);
     }
 
-    const summary = (inserted: number) => ({
+    const summary = (inserted: number, throttled = 0) => ({
       received,
       inserted,
-      duplicates: Math.max(0, received - inserted - invalid),
+      duplicates: Math.max(0, received - inserted - invalid - throttled),
       invalid,
+      throttled,
     });
 
     if (candidates.length === 0) {
       return jsonResponse(summary(0));
     }
+
+    // Last stored point for the throttle window, read before claiming so a
+    // lookup failure can still fail cleanly (500, engine retries the batch
+    // with nothing claimed yet).
+    const { data: lastStored, error: lastStoredError } = await admin
+      .from("location_history")
+      .select("recorded_at")
+      .eq("user_id", userId)
+      .order("recorded_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (lastStoredError) {
+      console.error(
+        "BGeo ingest throttle lookup failed:",
+        lastStoredError.message,
+      );
+      return jsonResponse({ error: "Ingest failed. Please retry." }, 500);
+    }
+    const lastStoredMs = lastStored?.recorded_at
+      ? Date.parse(lastStored.recorded_at as string)
+      : NaN;
 
     // Claim uuids first: rows that are actually inserted into the ledger are
     // the not-yet-seen points. Anything already there (retry, or another
@@ -434,13 +464,37 @@ Deno.serve(async (req: Request) => {
     );
     const fresh = candidates.filter((p) => claimedUuids.has(p.bgeoUuid));
 
+    // Storage throttle: keep a point only when it is at least
+    // HISTORY_THROTTLE_MS after the previously kept point, in recorded_at
+    // order (so an offline backlog replays throttled by recording time, not
+    // arrival time). Throttled points stay claimed as seen — they are
+    // intentionally dropped, and a retry must not reprocess them.
+    const freshSorted = [...fresh].sort(
+      (a, b) => a.recordedAtMs - b.recordedAtMs,
+    );
+    let lastKeptMs: number | null = Number.isFinite(lastStoredMs)
+      ? lastStoredMs
+      : null;
+    const kept: NormalizedPoint[] = [];
+    for (const point of freshSorted) {
+      if (
+        lastKeptMs !== null &&
+        point.recordedAtMs - lastKeptMs < HISTORY_THROTTLE_MS
+      ) {
+        continue;
+      }
+      kept.push(point);
+      lastKeptMs = point.recordedAtMs;
+    }
+    const throttledCount = fresh.length - kept.length;
+
     // Insert history rows with the exact column set ingest_location_batch
     // uses; ignore-duplicates on (user_id, client_point_id) is the second
     // dedupe layer.
     const { data: insertedRows, error: insertError } = await admin
       .from("location_history")
       .upsert(
-        fresh.map((p) => ({
+        kept.map((p) => ({
           user_id: userId,
           client_point_id: p.clientPointId,
           lat: p.lat,
@@ -456,13 +510,15 @@ Deno.serve(async (req: Request) => {
       .select("client_point_id");
     if (insertError) {
       console.error("BGeo ingest history insert failed:", insertError.message);
-      // Best-effort rollback of this request's claims so the engine's retry
-      // reprocesses these points instead of skipping them as seen.
+      // Best-effort rollback of this request's claims for the points we
+      // tried to store (throttled points stay claimed — intentionally
+      // dropped) so the engine's retry reprocesses the kept set instead of
+      // skipping them as seen.
       const rollback = await admin
         .from("bgeo_ingest_seen")
         .delete()
         .eq("user_id", userId)
-        .in("uuid", fresh.map((p) => p.bgeoUuid));
+        .in("uuid", kept.map((p) => p.bgeoUuid));
       if (rollback.error) {
         console.warn(
           "BGeo ingest dedupe rollback failed:",
@@ -476,7 +532,7 @@ Deno.serve(async (req: Request) => {
         (row) => row.client_point_id,
       ),
     );
-    const insertedPoints = fresh.filter((p) =>
+    const insertedPoints = kept.filter((p) =>
       insertedIds.has(p.clientPointId),
     );
 
@@ -529,9 +585,9 @@ Deno.serve(async (req: Request) => {
     }
 
     console.log(
-      `bgeo-ingest user=${userId} received=${received} inserted=${insertedPoints.length} invalid=${invalid}`,
+      `bgeo-ingest user=${userId} received=${received} inserted=${insertedPoints.length} throttled=${throttledCount} invalid=${invalid}`,
     );
-    return jsonResponse(summary(insertedPoints.length));
+    return jsonResponse(summary(insertedPoints.length, throttledCount));
   } catch (e) {
     console.error("BGeo ingest failed:", e instanceof Error ? e.message : e);
     return jsonResponse(

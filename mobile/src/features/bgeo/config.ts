@@ -76,6 +76,13 @@ export interface BgeoServingAuth {
  * finished bearer credential (90-day backend-minted ingest token in normal
  * operation, live access token as fallback). Batched (25 fixes/request) to
  * keep request count sane while moving at 1 s cadence.
+ *
+ * The empty `authorization` / `refreshToken` fields below are sent on purpose:
+ * pre-0660aa7 builds persisted a native-refresh block in the engine prefs,
+ * and `applyConfig` merges into that stored config instead of replacing it —
+ * omitting the keys left the stale block alive (observed on device: engine
+ * refreshed the user session itself after an HTTP 401, overwriting the
+ * ingest-token header). Present-but-empty values replace the persisted block.
  */
 export function buildBgeoServingFields(auth: BgeoServingAuth): Config {
   const origin = supabaseOrigin();
@@ -89,6 +96,8 @@ export function buildBgeoServingFields(auth: BgeoServingAuth): Config {
     batchSync: true,
     maxBatchSize: 25,
     autoSync: true,
+    authorization: {},
+    refreshToken: "",
   };
 }
 

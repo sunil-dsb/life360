@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as ExpoLocation from "expo-location";
 import { AppState, Platform } from "react-native";
 import type {
@@ -7,6 +8,7 @@ import type {
   Subscription,
 } from "@dc-bgeo/react-native-background-geolocation";
 
+import { APP_CONFIG } from "@/lib/config";
 import { getSharingPaused } from "@/lib/db";
 import { getCurrentUserId, supabase } from "@/lib/supabase";
 import {
@@ -14,7 +16,7 @@ import {
   BGEO_SHADOW_CONFIG,
   BGEO_SHADOW_ENABLED,
   buildBgeoServingFields,
-  type BgeoServingTokens,
+  type BgeoServingAuth,
 } from "../config";
 import { getBgeoNative } from "./bgeoNative";
 import {
@@ -54,36 +56,147 @@ let initialized = false;
 let initPromise: Promise<boolean> | null = null;
 let reconcilePromise: Promise<boolean> | null = null;
 let lifecycleRegistered = false;
-let lastServingAccessToken: string | null = null;
+let lastServingAuthorization: string | null = null;
 let servingAuthRegistered = false;
 
-async function getServingTokens(): Promise<BgeoServingTokens | null> {
-  const { data } = await supabase.auth.getSession();
-  const session = data.session;
-  if (!session?.access_token) return null;
-  return {
-    accessToken: session.access_token,
-    refreshToken: session.refresh_token ?? null,
-  };
+const INGEST_TOKEN_STORAGE_KEY = "bgeo_ingest_token_v1";
+// Re-mint when the cached ingest token has less than this much life left.
+const INGEST_TOKEN_RENEW_BEFORE_MS = 7 * 24 * 60 * 60 * 1000;
+const INGEST_MINT_TIMEOUT_MS = 10_000;
+
+interface CachedIngestToken {
+  token: string;
+  expiresAtMs: number;
+}
+
+async function readCachedIngestToken(): Promise<CachedIngestToken | null> {
+  try {
+    const raw = await AsyncStorage.getItem(INGEST_TOKEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedIngestToken>;
+    if (typeof parsed.token !== "string" || !parsed.token) return null;
+    if (typeof parsed.expiresAtMs !== "number") return null;
+    return { token: parsed.token, expiresAtMs: parsed.expiresAtMs };
+  } catch {
+    return null;
+  }
+}
+
+async function cacheIngestToken(cached: CachedIngestToken): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      INGEST_TOKEN_STORAGE_KEY,
+      JSON.stringify(cached)
+    );
+  } catch {
+    // Cache is best-effort; the engine config still holds the credential.
+  }
+}
+
+async function clearCachedIngestToken(): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(INGEST_TOKEN_STORAGE_KEY);
+  } catch {
+    // Best-effort only.
+  }
 }
 
 /**
- * Stage 1B: push uploader URL/headers/tokens into the running engine.
- * Called at ready() time and again whenever the Supabase access token
- * rotates, so uploads never keep using a stale JWT while JS is alive.
- * (Killed-app expiry is covered by the engine's native refresh block.)
+ * Mint a 90-day ingest token from the bgeo-token Edge Function using the
+ * live session. Returns null on any failure (offline, function not deployed
+ * yet, signed out) so callers fall back gracefully. Never logs token values.
+ */
+async function mintIngestToken(
+  accessToken: string
+): Promise<CachedIngestToken | null> {
+  const origin = APP_CONFIG.supabaseUrl.replace(/\/+$/, "");
+  if (!origin) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), INGEST_MINT_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${origin}/functions/v1/bgeo-token`, {
+      method: "POST",
+      headers: {
+        apikey: APP_CONFIG.supabasePublishableKey,
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as {
+      token?: unknown;
+      expires_at?: unknown;
+    } | null;
+    if (!data || typeof data.token !== "string" || !data.token) return null;
+    const expMs =
+      typeof data.expires_at === "string" ? Date.parse(data.expires_at) : NaN;
+    return {
+      token: data.token,
+      // Backend always sends expires_at; default generously if it is absent.
+      expiresAtMs: Number.isFinite(expMs)
+        ? expMs
+        : Date.now() + 80 * 24 * 60 * 60 * 1000,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolve the bearer credential for the native uploader, in order:
+ * 1) cached backend-minted ingest token with >7 days left (normal case:
+ *    session-independent, survives killed-app periods),
+ * 2) freshly minted ingest token,
+ * 3) any cached ingest token that has not expired yet,
+ * 4) the live Supabase access token (fallback until bgeo-token is deployed;
+ *    JS then remains the ONLY session refresher — see ../config.ts).
  * Never logs token values.
  */
+async function resolveServingAuth(): Promise<BgeoServingAuth | null> {
+  const { data } = await supabase.auth.getSession();
+  const session = data.session;
+  if (!session?.access_token) return null;
+  const now = Date.now();
+  const cached = await readCachedIngestToken();
+  if (cached && cached.expiresAtMs > now + INGEST_TOKEN_RENEW_BEFORE_MS) {
+    return { authorization: cached.token, mode: "ingest" };
+  }
+  const minted = await mintIngestToken(session.access_token).catch(
+    () => null
+  );
+  if (minted) {
+    await cacheIngestToken(minted);
+    return { authorization: minted.token, mode: "ingest" };
+  }
+  if (cached && cached.expiresAtMs > now) {
+    return { authorization: cached.token, mode: "ingest" };
+  }
+  return { authorization: session.access_token, mode: "user-jwt" };
+}
+
+/**
+ * Stage 1B: push uploader URL/headers into the running engine. Called at
+ * ready() time and again on auth-state changes. In ingest mode the
+ * credential rarely changes; in fallback user-JWT mode this pushes each
+ * rotated access token so uploads never keep using a stale JWT while JS
+ * is alive. Never logs token values.
+ */
 async function applyServingConfig(
-  tokens?: BgeoServingTokens | null
+  resolvedAuth?: BgeoServingAuth | null
 ): Promise<boolean> {
   if (!BGEO_SERVING_ENABLED || !initialized) return false;
-  const resolved = tokens ?? (await getServingTokens().catch(() => null));
-  if (!resolved?.accessToken) return false;
-  if (resolved.accessToken === lastServingAccessToken) return true;
-  await getBgeoNative().setConfig(buildBgeoServingFields(resolved));
-  lastServingAccessToken = resolved.accessToken;
-  console.log("[BGEO-SERVING] uploader configured (bgeo-ingest)");
+  const auth = resolvedAuth ?? (await resolveServingAuth().catch(() => null));
+  if (!auth?.authorization) return false;
+  if (auth.authorization === lastServingAuthorization) return true;
+  await getBgeoNative().setConfig(buildBgeoServingFields(auth));
+  lastServingAuthorization = auth.authorization;
+  console.log(
+    `[BGEO-SERVING] uploader configured (bgeo-ingest, auth=${auth.mode})`
+  );
   return true;
 }
 
@@ -162,20 +275,8 @@ function ensureSubscriptions(): void {
         console.warn("[BGEO-SHADOW] onMotionChange handler failed:", e);
       });
     }),
-    // Native token-refresh outcomes (serving only). Log field names only —
-    // never token values — and never overwrite a native refresh from JS:
-    // the JS session may be staler than the engine's refreshed tokens.
-    ...(BGEO_SERVING_ENABLED
-      ? [
-          getBgeoNative().onAuthorization((event: unknown) => {
-            const keys =
-              event && typeof event === "object"
-                ? Object.keys(event as Record<string, unknown>).join(",")
-                : "none";
-            console.log(`[BGEO-SERVING] onAuthorization fields=${keys}`);
-          }),
-        ]
-      : []),
+    // No onAuthorization subscription: the engine is never given a refresh
+    // token (see ../config.ts), so there are no native refresh outcomes.
   ];
 }
 
@@ -193,17 +294,19 @@ export function initBgeoShadow(): Promise<boolean> {
   initPromise = (async () => {
     try {
       ensureSubscriptions();
-      const servingTokens = BGEO_SERVING_ENABLED
-        ? await getServingTokens().catch(() => null)
+      const servingAuth = BGEO_SERVING_ENABLED
+        ? await resolveServingAuth().catch(() => null)
         : null;
-      const config = servingTokens
-        ? { ...BGEO_SHADOW_CONFIG, ...buildBgeoServingFields(servingTokens) }
+      const config = servingAuth
+        ? { ...BGEO_SHADOW_CONFIG, ...buildBgeoServingFields(servingAuth) }
         : BGEO_SHADOW_CONFIG;
       const state = await getBgeoNative().ready(config);
       initialized = true;
-      if (servingTokens) {
-        lastServingAccessToken = servingTokens.accessToken;
-        console.log("[BGEO-SERVING] uploader configured (bgeo-ingest)");
+      if (servingAuth) {
+        lastServingAuthorization = servingAuth.authorization;
+        console.log(
+          `[BGEO-SERVING] uploader configured (bgeo-ingest, auth=${servingAuth.mode})`
+        );
       }
       console.log(
         `[BGEO-SHADOW] ready() ok enabled=${state.enabled} ` +
@@ -321,20 +424,21 @@ export function startBgeoShadow(): Promise<boolean> {
 export function registerBgeoShadowLifecycle(): void {
   if (!BGEO_SHADOW_ENABLED || lifecycleRegistered) return;
   lifecycleRegistered = true;
-  // Stage 1B: keep the native uploader's JWT current while JS is alive.
-  // Lifetime-of-app subscription, registered once (like AppState below).
+  // Stage 1B: keep the native uploader's credential current while JS is
+  // alive. In ingest mode it rarely changes; in fallback user-JWT mode this
+  // pushes each rotated access token. Sign-out clears the cached ingest
+  // token so a different account never inherits it. Lifetime-of-app
+  // subscription, registered once (like AppState below).
   if (BGEO_SERVING_ENABLED && !servingAuthRegistered) {
     servingAuthRegistered = true;
     supabase.auth.onAuthStateChange((_event, session) => {
       if (!session) {
-        lastServingAccessToken = null;
+        lastServingAuthorization = null;
+        void clearCachedIngestToken().catch(() => undefined);
         return;
       }
       if (!initialized) return;
-      void applyServingConfig({
-        accessToken: session.access_token,
-        refreshToken: session.refresh_token ?? null,
-      }).catch((e) =>
+      void applyServingConfig().catch((e) =>
         console.warn(
           "[BGEO-SERVING] token update failed:",
           e instanceof Error ? e.message : e

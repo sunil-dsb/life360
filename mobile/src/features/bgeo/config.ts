@@ -47,42 +47,37 @@ function supabaseOrigin(): string {
   return APP_CONFIG.supabaseUrl.replace(/\/+$/, "");
 }
 
-export interface BgeoServingTokens {
-  accessToken: string;
-  refreshToken?: string | null;
+export interface BgeoServingAuth {
+  /** Bearer credential for bgeo-ingest: backend-minted ingest token when
+   * available, else the live Supabase access token (fallback). */
+  authorization: string;
+  mode: "ingest" | "user-jwt";
 }
 
 /**
- * Uploader fields for Stage 1B serving. `headers.Authorization` covers the
- * live-JS case; the native `authorization` block lets the engine exchange
- * the refresh token at the Supabase token endpoint on 401/403 so killed-app
- * uploads survive access-token expiry without a live JS context. Batched
- * (25 fixes/request) to keep request count sane while moving at 1 s cadence.
+ * Uploader fields for Stage 1B serving.
+ *
+ * Deliberately NO native `authorization` refresh block: letting the BGeo
+ * engine refresh the Supabase session races the JS client's auto-refresh
+ * over the same rotating refresh token — verified on emulator to revoke
+ * the token family (uploads stuck on HTTP 401, JS session deleted). JS is
+ * the single owner of session refresh; the engine only ever receives a
+ * finished bearer credential (90-day backend-minted ingest token in normal
+ * operation, live access token as fallback). Batched (25 fixes/request) to
+ * keep request count sane while moving at 1 s cadence.
  */
-export function buildBgeoServingFields(tokens: BgeoServingTokens): Config {
+export function buildBgeoServingFields(auth: BgeoServingAuth): Config {
   const origin = supabaseOrigin();
   return {
     url: `${origin}/functions/v1/bgeo-ingest`,
     method: "POST",
     headers: {
       apikey: APP_CONFIG.supabasePublishableKey,
-      Authorization: `Bearer ${tokens.accessToken}`,
+      Authorization: `Bearer ${auth.authorization}`,
     },
     batchSync: true,
     maxBatchSize: 25,
     autoSync: true,
-    authorization: {
-      strategy: "JWT",
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken ?? undefined,
-      refreshUrl: `${origin}/auth/v1/token?grant_type=refresh_token`,
-      refreshHeaders: {
-        apikey: APP_CONFIG.supabasePublishableKey,
-      },
-      refreshPayload: {
-        refresh_token: "{refreshToken}",
-      },
-    },
   };
 }
 

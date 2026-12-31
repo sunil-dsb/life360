@@ -1,7 +1,8 @@
 // SafeCordon BGeo native-upload ingest (Stage 1B; Dev flag only for now).
 //
 // Accepts Background Geolocation native batches, verifies the caller's
-// Supabase JWT, derives the user id FROM THE TOKEN ONLY (any user id in the
+// credential (backend-minted ingest token, or Supabase user JWT as
+// fallback), derives the user id FROM THE TOKEN ONLY (any user id in the
 // payload is ignored), dedupes by BGeo location uuid, and writes the same
 // tables the existing ingest_location_batch RPC writes:
 //   public.location_history  (one row per point, all points)
@@ -13,14 +14,19 @@
 // (401), malformed top-level body (400), and server/DB failure before any
 // row is claimed (500, engine retries the batch).
 //
-// Deploy (from the repo root, once linked to the project):
+// Deploy (Dashboard or CLI):
 //   supabase functions deploy bgeo-ingest
-// (Keep JWT verification ON; the token is re-checked below via getUser.)
+// IMPORTANT: deploy with gateway JWT verification OFF for this function.
+// Caller credentials are verified inside this function (Supabase user JWT
+// via getUser, or a backend-minted ingest token — see verifyIngestToken);
+// gateway verification would reject ingest tokens, which are not Auth JWTs.
 //
-// Mobile config note (Stage 1B): the BGeo uploader must send
-//   Authorization: Bearer <user access token>\
+// Mobile config note (Stage 1B): the BGeo uploader sends
+//   Authorization: Bearer <ingest token | user access token (fallback)>
 //   apikey: <anon/publishable key>
-// as custom headers, and refresh the token via BGeo's token-refresh config.
+// The engine is deliberately given NO refresh token — JS owns session
+// refresh (a native refresher races it over the rotating refresh token
+// and revokes the session; verified on emulator).
 //
 // Supabase automatically provides SUPABASE_URL and the service-role/secret
 // key to Edge Functions. The service-role key is only used AFTER the caller
@@ -221,6 +227,73 @@ function normalizePoint(raw: unknown, nowMs: number): NormalizedPoint | null {
   };
 }
 
+function base64UrlToBytes(input: string): Uint8Array {
+  const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Routing-only payload peek (signature NOT trusted here) to pick the auth path. */
+function decodeJwtPayloadUnsafe(
+  token: string,
+): Record<string, unknown> | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const json = new TextDecoder().decode(base64UrlToBytes(parts[1]));
+    const parsed: unknown = JSON.parse(json);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const textEncoder = new TextEncoder();
+
+/**
+ * Verify a backend-minted ingest token (minted by bgeo-token, HMAC-SHA256
+ * keyed with the service-role key so the secret never leaves the server).
+ * Returns the user id (sub) when the signature verifies, the `kind` claim
+ * matches this endpoint, and the token is unexpired; otherwise null.
+ */
+async function verifyIngestToken(
+  token: string,
+  secret: string,
+): Promise<string | null> {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      textEncoder.encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      base64UrlToBytes(parts[2]),
+      textEncoder.encode(`${parts[0]}.${parts[1]}`),
+    );
+    if (!valid) return null;
+    const payload = decodeJwtPayloadUnsafe(token);
+    if (!payload || payload.kind !== "bgeo-ingest-v1") return null;
+    const sub = payload.sub;
+    const exp = payload.exp;
+    if (typeof sub !== "string" || !sub) return null;
+    if (typeof exp !== "number" || exp * 1000 <= Date.now()) return null;
+    return sub;
+  } catch {
+    return null;
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -255,12 +328,27 @@ Deno.serve(async (req: Request) => {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    // User identity comes from the validated JWT only -- never the payload.
-    const { data: userData, error: userError } = await admin.auth.getUser(token);
-    if (userError || !userData?.user?.id) {
+    // User identity comes from a validated credential only -- never the
+    // payload. Two credential types are accepted:
+    // 1) backend-minted ingest token (normal BGeo uploader path; routed by
+    //    an unverified payload peek, but only trusted after HMAC + kind +
+    //    expiry verification inside verifyIngestToken), and
+    // 2) ordinary Supabase user JWT (fallback while bgeo-token rolls out).
+    let userId: string | null = null;
+    const peeked = decodeJwtPayloadUnsafe(token);
+    if (peeked?.kind === "bgeo-ingest-v1") {
+      userId = await verifyIngestToken(token, serviceKey);
+    } else {
+      const { data: userData, error: userError } = await admin.auth.getUser(
+        token,
+      );
+      if (!userError && userData?.user?.id) {
+        userId = userData.user.id;
+      }
+    }
+    if (!userId) {
       return jsonResponse({ error: "Please sign in again." }, 401);
     }
-    const userId = userData.user.id;
 
     // Privacy gate (Stage 1B): never persist locations for an account that
     // has sharing switched off. 403 (not 200) so the post-pause state is

@@ -104,7 +104,13 @@ export function buildBgeoServingFields(auth: BgeoServingAuth): Config {
 export const BGEO_SHADOW_CONFIG: Config = {
   // -1 === DESIRED_ACCURACY_HIGH on the BGeo bridge.
   desiredAccuracy: -1,
-  distanceFilter: 10,
+  // distanceFilter pinned at 1m (no speed elasticity): crash confirmation
+  // needs post-impact GPS fixes showing the speed collapse within ~20s.
+  // With the elastic default (10m growing to 30-40m at speed) a stopped
+  // vehicle produces no displacement, so no collapse fix ever arrives and
+  // the candidate is silently discarded (verified on emulator 2026-12-31).
+  distanceFilter: 1,
+  disableElasticity: true,
   // Maps the existing 60s stationary cadence (Android fused interval).
   stationaryLocationUpdateInterval: 60_000,
   stopTimeout: 5,

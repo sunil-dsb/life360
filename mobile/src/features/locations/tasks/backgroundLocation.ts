@@ -5,8 +5,10 @@ import { AppState } from "react-native";
 
 import {
   enqueueOfflinePoints,
+  getBatterySharingPaused,
   getCircleId,
   getSharingPaused,
+  getSpeedSharingPaused,
   setLastCapturedLocation,
 } from "@/lib/db";
 import { signOutUser } from "@/features/auth/services/auth";
@@ -84,17 +86,24 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
     let dropped = 0;
     let eventLastError: string | null = null;
 
+    const [batteryPaused, speedPaused] = await Promise.all([
+      getBatterySharingPaused().catch(() => false),
+      getSpeedSharingPaused().catch(() => false),
+    ]);
+
     let batteryLevel: number | null = null;
     let isCharging = false;
-    try {
-      const level = await Battery.getBatteryLevelAsync();
-      const batteryState = await Battery.getBatteryStateAsync();
-      batteryLevel = level >= 0 ? Math.round(level * 100) : null;
-      isCharging =
-        batteryState === Battery.BatteryState.CHARGING ||
-        batteryState === Battery.BatteryState.FULL;
-    } catch {
-      // Battery is optional; keep tracking location.
+    if (!batteryPaused) {
+      try {
+        const level = await Battery.getBatteryLevelAsync();
+        const batteryState = await Battery.getBatteryStateAsync();
+        batteryLevel = level >= 0 ? Math.round(level * 100) : null;
+        isCharging =
+          batteryState === Battery.BatteryState.CHARGING ||
+          batteryState === Battery.BatteryState.FULL;
+      } catch {
+        // Battery is optional; keep tracking location.
+      }
     }
 
     const allPoints: (LocationPoint & { pointId: string })[] = [];
@@ -155,10 +164,15 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
 
     // Durable-first: write the latest point before touching the network. One
     // upload = one stored point, every 30s moving / 60s stationary.
+    // Raw speed was already used locally by evaluateSampling above; strip it
+    // from the uploaded payload when speed sharing is paused.
     if (newestPoint) {
-      const enqueueResult = await enqueueOfflinePoints(userId, [newestPoint]);
+      const uploadPoint: LocationPoint & { pointId: string } = speedPaused
+        ? { ...newestPoint, speed: null }
+        : newestPoint;
+      const enqueueResult = await enqueueOfflinePoints(userId, [uploadPoint]);
       dropped = enqueueResult.dropped;
-      await setLastCapturedLocation(newestPoint.lat, newestPoint.lng, Date.now()).catch(
+      await setLastCapturedLocation(uploadPoint.lat, uploadPoint.lng, Date.now()).catch(
         () => undefined
       );
     }

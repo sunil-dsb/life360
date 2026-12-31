@@ -37,6 +37,7 @@ type PlaceCirclesProps = {
  * changes, so selecting another place never remounts the source with a new id.
  */
 const PLACE_CIRCLE_SOURCE_ID = "selected-place-circle";
+const PLACE_CIRCLE_FILL = "#8B5CF6";
 
 export function PlaceCircles({
   places,
@@ -48,7 +49,7 @@ export function PlaceCircles({
     ? places.find((place) => place.id === selectedPlaceId)
     : null;
   if (!selectedPlace) return null;
-  const strokeColor = accentColor || GLASS_PURPLE;
+  const fillColor = accentColor || PLACE_CIRCLE_FILL;
 
   return (
     <GeoJSONSource
@@ -64,8 +65,8 @@ export function PlaceCircles({
         id={`${PLACE_CIRCLE_SOURCE_ID}-fill`}
         source={PLACE_CIRCLE_SOURCE_ID}
         paint={{
-          "fill-color": strokeColor,
-          "fill-opacity": dashed ? 0.2 : 0.18,
+          "fill-color": fillColor,
+          "fill-opacity": dashed ? 0.24 : 0.26,
         }}
       />
       {dashed ? (
@@ -75,25 +76,13 @@ export function PlaceCircles({
           id={`${PLACE_CIRCLE_SOURCE_ID}-line-dashed`}
           source={PLACE_CIRCLE_SOURCE_ID}
           paint={{
-            "line-color": strokeColor,
+            "line-color": accentColor || GLASS_PURPLE,
             "line-width": 3.2,
             "line-opacity": 0.95,
             "line-dasharray": [2.2, 1.6],
           }}
         />
-      ) : (
-        <Layer
-          key="solid"
-          type="line"
-          id={`${PLACE_CIRCLE_SOURCE_ID}-line`}
-          source={PLACE_CIRCLE_SOURCE_ID}
-          paint={{
-            "line-color": strokeColor,
-            "line-width": 2,
-            "line-opacity": 0.7,
-          }}
-        />
-      )}
+      ) : null}
     </GeoJSONSource>
   );
 }

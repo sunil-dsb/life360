@@ -28,8 +28,13 @@ export function useCirclePresence(circleId: string | null, enabled: boolean) {
       const observedAt = Date.now();
       const data = await getCirclePresence(circleId);
       const setSharingPaused = useLocationStore.getState().setMemberSharingPaused;
+      const setMetricSharing = useLocationStore.getState().setMemberMetricSharing;
       for (const p of data) {
         setSharingPaused(p.userId, p.sharingPaused === true, observedAt);
+        setMetricSharing(p.userId, {
+          batterySharingPaused: p.batterySharingPaused === true,
+          speedSharingPaused: p.speedSharingPaused === true,
+        });
       }
       if (mountedRef.current) {
         setPresenceMap(Object.fromEntries(data.map((p) => [p.userId, p])));

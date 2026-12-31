@@ -21,6 +21,20 @@
 import type { CircleActivityItem } from "../types";
 
 export const ACTIVITY_PAGE_SIZE = 100;
+/** Only uncancelled SOS events within the last 24 hours count as actively ringing/live. */
+export const SOS_ACTIVE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export function isSosEventActive(
+  occurredAtIso: string | null | undefined,
+  resolvedAtIso: string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (resolvedAtIso) return false;
+  if (!occurredAtIso) return false;
+  const ms = Date.parse(occurredAtIso);
+  if (!Number.isFinite(ms)) return false;
+  return nowMs - ms <= SOS_ACTIVE_MAX_AGE_MS;
+}
 
 export type ActivityRangePreset = "24h" | "7d" | "30d";
 export type ActivityKindFilter = "all" | "arrived" | "left" | "sos";
@@ -138,6 +152,8 @@ export interface ActivityInsights {
     coversPrior: boolean;
     priorStartMs: number;
   };
+  /** Paired arrived->left visit sessions whose arrival is in range, newest-first. */
+  visits: ActivityVisit[];
   openVisits: ActivityVisit[];
 }
 
@@ -346,22 +362,27 @@ export function buildActivityInsights(
     else if (event.eventKind === "left") departures += 1;
     else {
       sosCount += 1;
-      if (!event.resolvedAt) activeSos += 1;
+      if (isSosEventActive(event.occurredAt, event.resolvedAt, nowMs)) {
+        activeSos += 1;
+      }
     }
   }
   const openVisits = visitsInRange.filter((visit) => visit.leftAt == null);
 
-  // --- SOS summary (range set, before member/kind view filters) ---
+  // --- SOS summary (place + member scoped, ignores kindFilter so SOS card stays accurate) ---
   let sosTotal = 0;
   let sosActive = 0;
   let resolutionSum = 0;
   let resolutionCount = 0;
   let fastestResolutionMs: number | null = null;
   for (const event of rangeEvents) {
+    if (memberUserId && event.userId !== memberUserId) continue;
     if (event.eventKind !== "sos") continue;
     sosTotal += 1;
     if (!event.resolvedAt) {
-      sosActive += 1;
+      if (isSosEventActive(event.occurredAt, null, nowMs)) {
+        sosActive += 1;
+      }
       continue;
     }
     const resolvedMs = Date.parse(event.resolvedAt);
@@ -623,6 +644,9 @@ export function buildActivityInsights(
     hourDepartureHistogram,
     peakHour,
     previousPeriod,
+    visits: [...visitsInRange].sort(
+      (a, b) => Date.parse(b.arrivedAt) - Date.parse(a.arrivedAt),
+    ),
     openVisits: [...openVisits].sort(
       (a, b) => Date.parse(b.arrivedAt) - Date.parse(a.arrivedAt),
     ),

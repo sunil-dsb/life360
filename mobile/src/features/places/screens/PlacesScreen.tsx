@@ -9,6 +9,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   useWindowDimensions,
   View,
@@ -54,7 +55,6 @@ import { PlaceCircles, PlaceMarkers } from "../components/PlaceLayers";
 import { PlaceSearchBar } from "../components/PlaceSearchBar";
 import { RadiusSlider, normalizeRadius } from "../components/RadiusSlider";
 import { PlacesHeader, PLACES_HEADER_HEIGHT } from "../components/PlacesHeader";
-import { TopScrim } from "@/shared/components/TopScrim";
 import { usePlaceSearch } from "../hooks/usePlaceSearch";
 import type { PlaceSearchResult } from "../services/placeSearch";
 import { getCircleId } from "@/lib/db";
@@ -305,17 +305,7 @@ function AnimatedDraftCircle(props: { lat: number; lng: number; targetRadius: nu
         type="fill"
         id="draft-circle-fill"
         source="draft-circle"
-        paint={{ "fill-color": GLASS_PURPLE, "fill-opacity": 0.16 }}
-      />
-      <Layer
-        type="line"
-        id="draft-circle-line"
-        source="draft-circle"
-        paint={{
-          "line-color": GLASS_PURPLE,
-          "line-width": 2.5,
-          "line-opacity": 0.85,
-        }}
+        paint={{ "fill-color": "#8B5CF6", "fill-opacity": 0.26 }}
       />
     </GeoJSONSource>
   );
@@ -477,6 +467,7 @@ export default function PlacesScreen() {
 
   const [mode, setMode] = useState<Mode>("list");
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
+  const [listSearchQuery, setListSearchQuery] = useState("");
 
   // Wizard draft state
   const [wizardStep, setWizardStep] = useState<WizardStep>(1);
@@ -531,23 +522,34 @@ export default function PlacesScreen() {
   // with the custom-name field is taller; Step 2 with a preset chip is
   // shorter (no dead void under the chips).
   const basePanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.44, 330), 440));
+  const maxListSheetHeight = Math.max(360, windowHeight - insets.top - 84);
+  const listPanelHeight =
+    places.length >= 3
+      ? Math.round(Math.min(Math.max(windowHeight * 0.68, 560), Math.min(620, maxListSheetHeight)))
+      : places.length === 2
+        ? Math.round(Math.min(Math.max(windowHeight * 0.56, 470), Math.min(520, maxListSheetHeight)))
+        : places.length === 1
+          ? Math.round(Math.min(Math.max(basePanelHeight + 48, 390), maxListSheetHeight))
+          : basePanelHeight;
   const detailPanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.54, 410), 540));
   const step4PanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.48, 380), 460));
   const step3PanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.58, 460), 600));
   const step2CustomPanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.56, 440), 560));
   const step2PresetPanelHeight = Math.round(Math.min(Math.max(windowHeight * 0.4, 320), 400));
   const rawPanelHeight =
-    mode === "detail"
-      ? detailPanelHeight
-      : mode === "wizard" && wizardStep === 4
-        ? step4PanelHeight
-        : mode === "wizard" && wizardStep === 3
-          ? step3PanelHeight
-          : mode === "wizard" && wizardStep === 2
-            ? nameIsCustom
-              ? step2CustomPanelHeight
-              : step2PresetPanelHeight
-            : basePanelHeight;
+    mode === "list"
+      ? listPanelHeight
+      : mode === "detail"
+        ? detailPanelHeight
+        : mode === "wizard" && wizardStep === 4
+          ? step4PanelHeight
+          : mode === "wizard" && wizardStep === 3
+            ? step3PanelHeight
+            : mode === "wizard" && wizardStep === 2
+              ? nameIsCustom
+                ? step2CustomPanelHeight
+                : step2PresetPanelHeight
+              : basePanelHeight;
   const maxPanelHeightWithKeyboard =
     keyboardHeight > 0
       ? Math.max(240, windowHeight - keyboardHeight - insets.top - 72)
@@ -567,7 +569,7 @@ export default function PlacesScreen() {
   // value, so rapid transitions never jump.
   const reduceMotionPanel = useReduceMotionEnabled();
   const hidePanelForSearch = mode === "wizard" && wizardStep === 1 && searchOpen;
-  const panelBottom = mode === "wizard" ? keyboardHeight : 0;
+  const panelBottom = mode === "wizard" || mode === "list" ? keyboardHeight : 0;
   const targetPanelHeight = hidePanelForSearch ? 0 : panelHeight;
   const targetPanelBottom = hidePanelForSearch ? 0 : panelBottom;
   const searchListMaxHeight = Math.max(
@@ -1248,41 +1250,50 @@ export default function PlacesScreen() {
   }
 
   // Hardware back: close search first, then wizard steps back -> cancel,
-  // detail -> list, list -> exit.
-  useEffect(() => {
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (mode === "wizard" && wizardStep === 1 && searchOpen) {
-        setSearchOpen(false);
-        Keyboard.dismiss();
-        return true;
-      }
-      if (mode === "wizard") {
-        if (wizardStep > 1) {
-          wizardBack();
-        } else {
-          requestCancelWizard();
+  // detail -> list, list -> exit. Scoped to screen focus so it never swallows
+  // back gestures on routes pushed above Places.
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        if (mode === "wizard" && wizardStep === 1 && searchOpen) {
+          setSearchOpen(false);
+          Keyboard.dismiss();
+          return true;
         }
-        return true;
-      }
-      if (mode === "detail") {
-        goToList();
-        return true;
-      }
-      return false;
-    });
-    return () => sub.remove();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    mode,
-    wizardStep,
-    draftName,
-    draftCoords,
-    draftRadius,
-    draftAssignAll,
-    draftMemberIds,
-    editingPlaceId,
-    searchOpen,
-  ]);
+        if (mode === "wizard") {
+          if (wizardStep > 1) {
+            wizardBack();
+          } else {
+            requestCancelWizard();
+          }
+          return true;
+        }
+        if (mode === "detail") {
+          goToList();
+          return true;
+        }
+        if (mode === "list" && listSearchQuery.length > 0) {
+          setListSearchQuery("");
+          Keyboard.dismiss();
+          return true;
+        }
+        return false;
+      });
+      return () => sub.remove();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [
+      mode,
+      wizardStep,
+      draftName,
+      draftCoords,
+      draftRadius,
+      draftAssignAll,
+      draftMemberIds,
+      editingPlaceId,
+      searchOpen,
+      listSearchQuery,
+    ])
+  );
 
   // If the OS hides the keyboard (back gesture, keyboard dismiss button),
   // leave search mode and restore the sheet while keeping any typed text.
@@ -1407,6 +1418,17 @@ export default function PlacesScreen() {
         : places.length === 0
           ? "empty"
           : "ready";
+    const normalizedQuery = listSearchQuery.trim().toLowerCase();
+    const filteredPlaces =
+      normalizedQuery.length === 0
+        ? places
+        : places.filter((item) => {
+            const nameMatch = item.name.toLowerCase().includes(normalizedQuery);
+            const assignedMatch = assignmentShort(item)
+              .toLowerCase()
+              .includes(normalizedQuery);
+            return nameMatch || assignedMatch;
+          });
     return (
       <View style={[styles.panelInner, { paddingBottom: panelBottomPadding }]}>
         <View style={styles.handle} />
@@ -1462,12 +1484,59 @@ export default function PlacesScreen() {
             </View>
           ) : (
             <>
+            <View style={styles.listSearchBar}>
+              <Ionicons
+                name="search-outline"
+                size={18}
+                color={GLASS_INK_MUTED}
+              />
+              <TextInput
+                value={listSearchQuery}
+                onChangeText={setListSearchQuery}
+                placeholder="Search saved places..."
+                placeholderTextColor={GLASS_INK_MUTED}
+                style={styles.listSearchInput}
+                autoCorrect={false}
+                autoCapitalize="none"
+                returnKeyType="search"
+                accessibilityLabel="Search saved places"
+              />
+              {listSearchQuery.length > 0 ? (
+                <TouchableOpacity
+                  hitSlop={8}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear place search"
+                  onPress={() => setListSearchQuery("")}
+                >
+                  <Ionicons
+                    name="close-circle"
+                    size={18}
+                    color={GLASS_INK_MUTED}
+                  />
+                </TouchableOpacity>
+              ) : null}
+            </View>
             <FlatList
-              data={places}
+              data={filteredPlaces}
               keyExtractor={(item) => item.id}
               style={styles.placeList}
               showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
               ItemSeparatorComponent={() => <View style={styles.listGap} />}
+              ListEmptyComponent={
+                <View style={styles.searchEmptyWrap}>
+                  <Text style={styles.searchEmptyTitle}>
+                    No places match &ldquo;{listSearchQuery.trim()}&rdquo;
+                  </Text>
+                  <TouchableOpacity
+                    activeOpacity={0.7}
+                    onPress={() => setListSearchQuery("")}
+                  >
+                    <Text style={styles.searchEmptyClear}>Clear search</Text>
+                  </TouchableOpacity>
+                </View>
+              }
               renderItem={({ item }: { item: PlaceRow }) => (
                 <TouchableOpacity
                   style={styles.placeRow}
@@ -1475,7 +1544,9 @@ export default function PlacesScreen() {
                   accessibilityRole="button"
                   accessibilityLabel={`View ${item.name}`}
                   onPress={() => {
+                    Keyboard.dismiss();
                     setError(null);
+                    setListSearchQuery("");
                     setSelectedPlaceId(item.id);
                     setMode("detail");
                     // Event handler: map ref is only read on user press.
@@ -1496,7 +1567,17 @@ export default function PlacesScreen() {
                 </TouchableOpacity>
               )}
             />
-            <GlassButton variant="primary" icon="add" height={54} radius={999} onPress={openAddWizard}>
+            <GlassButton
+              variant="primary"
+              icon="add"
+              height={54}
+              radius={999}
+              onPress={() => {
+                Keyboard.dismiss();
+                setListSearchQuery("");
+                openAddWizard();
+              }}
+            >
               Add a place
             </GlassButton>
             </>
@@ -2110,8 +2191,6 @@ export default function PlacesScreen() {
         />
       )}
 
-      <TopScrim />
-
       {/* Compact frosted header: title + step subtitle, quiet Cancel, back
           chevron only when there is somewhere to go back to. */}
       <PlacesHeader
@@ -2309,6 +2388,40 @@ const styles = StyleSheet.create({
   placeList: {
     flex: 1,
     marginBottom: 12,
+  },
+  listSearchBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: "rgba(255, 255, 255, 0.9)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(36, 0, 71, 0.12)",
+    paddingHorizontal: 12,
+    marginBottom: 10,
+  },
+  listSearchInput: {
+    flex: 1,
+    fontSize: 14.5,
+    color: GLASS_INK,
+    paddingVertical: 0,
+  },
+  searchEmptyWrap: {
+    alignItems: "center",
+    paddingVertical: 28,
+    gap: 6,
+  },
+  searchEmptyTitle: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+    textAlign: "center",
+  },
+  searchEmptyClear: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: GLASS_PURPLE,
   },
   placeSkeletonList: {
     gap: 10,

@@ -3,14 +3,20 @@ import { AppState } from "react-native";
 
 import {
   clearOfflineQueueForUser,
+  getBatterySharingPaused,
   getLocationConfigVersion,
+  getMetricSharingSyncPending,
   getPendingCircleSharing,
   getSharingPaused,
   getSharingSyncPending,
+  getSpeedSharingPaused,
+  setBatterySharingPaused,
   setLocationConfigVersion,
+  setMetricSharingSyncPending,
   setPendingCircleSharing,
   setSharingPaused,
   setSharingSyncPending,
+  setSpeedSharingPaused,
 } from "@/lib/db";
 import { getCurrentUserId, supabase } from "@/lib/supabase";
 import { getMyCircles } from "@/features/circles/services/circles";
@@ -94,26 +100,58 @@ export async function applySamplingProfile(mode: SamplingMode): Promise<boolean>
 }
 
 let startSharingInFlight: Promise<void> | null = null;
+let lastLocationSyncError: string | null = null;
+let lastMetricSyncError: string | null = null;
+
+export function getLastLocationSyncError(): string | null {
+  return lastLocationSyncError;
+}
+
+export function getLastMetricSyncError(): string | null {
+  return lastMetricSyncError;
+}
 
 /**
- * Persists the authoritative sharing state on the user's profile. Reads the
- * row back so RLS/no-op updates are detected instead of silently succeeding.
+ * Persists the authoritative master sharing state via security-definer RPC
+ * (authenticated clients do not have direct UPDATE on public.profiles).
+ * Returns whether the RPC itself already broadcast the change to circles.
  */
-async function writeServerSharingState(enabled: boolean): Promise<void> {
+async function writeServerSharingState(
+  enabled: boolean
+): Promise<{ broadcasted: boolean }> {
   const userId = await getCurrentUserId();
   if (!userId) throw new Error("Not authenticated");
 
-  const { data, error } = await supabase
-    .from("profiles")
-    .update({ sharing_enabled: enabled, updated_at: new Date().toISOString() })
-    .eq("id", userId)
-    .select("id, sharing_enabled")
-    .single();
-
-  if (error) throw new Error(error.message);
-  if (!data || data.sharing_enabled !== enabled) {
-    throw new Error("Could not update sharing state.");
+  const rpc = await supabase.rpc("set_my_sharing_enabled", {
+    p_enabled: enabled,
+  });
+  if (!rpc.error) {
+    return { broadcasted: true };
   }
+
+  if (await isMissingRpcError(rpc.error)) {
+    const { data, error } = await supabase
+      .from("profiles")
+      .update({ sharing_enabled: enabled, updated_at: new Date().toISOString() })
+      .eq("id", userId)
+      .select("id, sharing_enabled")
+      .single();
+
+    if (error) {
+      if (/permission denied/i.test(error.message ?? "")) {
+        throw new Error(
+          "Location sharing toggle requires database migration 0034_battery_speed_sharing.sql."
+        );
+      }
+      throw new Error(error.message);
+    }
+    if (!data || data.sharing_enabled !== enabled) {
+      throw new Error("Could not update sharing state.");
+    }
+    return { broadcasted: false };
+  }
+
+  throw new Error(rpc.error.message);
 }
 
 async function sendSharingStateBroadcast(
@@ -250,9 +288,14 @@ async function syncOnce(): Promise<boolean> {
   // last chosen state always wins.
   for (;;) {
     const paused = await getSharingPaused().catch(() => false);
+    let broadcasted = false;
     try {
-      await writeServerSharingState(!paused);
-    } catch {
+      const result = await writeServerSharingState(!paused);
+      broadcasted = result.broadcasted;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      lastLocationSyncError = `Master toggle: ${msg}`;
+      console.warn("syncSharingPausedToServer failed:", msg);
       await setSharingSyncPending(true).catch(() => undefined);
       return false;
     }
@@ -260,8 +303,11 @@ async function syncOnce(): Promise<boolean> {
     const latestPaused = await getSharingPaused().catch(() => paused);
     if (latestPaused !== paused) continue;
 
+    lastLocationSyncError = null;
     await setSharingSyncPending(false).catch(() => undefined);
-    void broadcastSharingState(paused);
+    if (!broadcasted) {
+      void broadcastSharingState(paused);
+    }
     return true;
   }
 }
@@ -280,10 +326,131 @@ export function syncSharingPausedToServer(): Promise<boolean> {
 
 /** Retries a previously failed server sync (call on launch/focus/reconnect). */
 export async function syncPendingSharingState(): Promise<boolean> {
-  const pendingMaster = await getSharingSyncPending().catch(() => false);
-  const masterOk = pendingMaster ? await syncSharingPausedToServer() : true;
-  const circlesOk = await syncPendingCircleSharing();
-  return masterOk && circlesOk;
+  const [pendingMaster, pendingMetrics] = await Promise.all([
+    getSharingSyncPending().catch(() => false),
+    getMetricSharingSyncPending().catch(() => false),
+  ]);
+  const masterOk = pendingMaster
+    ? await syncSharingPausedToServer().catch(() => false)
+    : true;
+  const metricsOk = pendingMetrics
+    ? await syncMetricSharingToServer().catch(() => false)
+    : true;
+  const circlesOk = await syncPendingCircleSharing().catch(() => false);
+  return masterOk && metricsOk && circlesOk;
+}
+
+let metricSyncQueue: Promise<boolean> = Promise.resolve(true);
+
+function isMissingMetricColumnError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  return /share_battery_enabled|share_speed_enabled|set_my_metric_sharing|column .* does not exist|database migration 0034/i.test(
+    message
+  );
+}
+
+async function writeServerMetricSharingState(
+  shareBatteryEnabled: boolean,
+  shareSpeedEnabled: boolean
+): Promise<{ broadcasted: boolean }> {
+  const userId = await getCurrentUserId();
+  if (!userId) throw new Error("Not authenticated");
+
+  const rpc = await supabase.rpc("set_my_metric_sharing", {
+    p_share_battery: shareBatteryEnabled,
+    p_share_speed: shareSpeedEnabled,
+  });
+  if (!rpc.error) {
+    return { broadcasted: true };
+  }
+
+  if (await isMissingRpcError(rpc.error)) {
+    throw new Error(
+      "Battery & speed toggles require database migration 0034_battery_speed_sharing.sql."
+    );
+  }
+  if (
+    /share_battery_enabled|share_speed_enabled|column .* does not exist/i.test(
+      rpc.error.message ?? ""
+    )
+  ) {
+    throw new Error(
+      "Battery & speed toggles require database migration 0034_battery_speed_sharing.sql."
+    );
+  }
+  throw new Error(rpc.error.message);
+}
+
+async function syncMetricsOnce(): Promise<boolean> {
+  for (;;) {
+    const [batteryPaused, speedPaused, masterPaused] = await Promise.all([
+      getBatterySharingPaused().catch(() => false),
+      getSpeedSharingPaused().catch(() => false),
+      getSharingPaused().catch(() => false),
+    ]);
+    let broadcasted = false;
+    try {
+      const result = await writeServerMetricSharingState(
+        !batteryPaused,
+        !speedPaused
+      );
+      broadcasted = result.broadcasted;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      lastMetricSyncError = msg;
+      console.warn("syncMetricSharingToServer failed:", msg);
+      if (isMissingMetricColumnError(e)) {
+        // Schema mismatch until 0034 runs; clear stuck pending flag so the UI
+        // reports the real reason once instead of looping on "Waiting to sync".
+        await setMetricSharingSyncPending(false).catch(() => undefined);
+        throw e instanceof Error ? e : new Error(msg);
+      }
+      await setMetricSharingSyncPending(true).catch(() => undefined);
+      return false;
+    }
+
+    const [latestBatteryPaused, latestSpeedPaused] = await Promise.all([
+      getBatterySharingPaused().catch(() => batteryPaused),
+      getSpeedSharingPaused().catch(() => speedPaused),
+    ]);
+    if (
+      latestBatteryPaused !== batteryPaused ||
+      latestSpeedPaused !== speedPaused
+    ) {
+      continue;
+    }
+
+    lastMetricSyncError = null;
+    await setMetricSharingSyncPending(false).catch(() => undefined);
+    if (!broadcasted) {
+      void broadcastSharingState(masterPaused);
+    }
+    return true;
+  }
+}
+
+/** Serialized sync for battery & speed sharing toggles. */
+export function syncMetricSharingToServer(): Promise<boolean> {
+  const run = metricSyncQueue.catch(() => false).then(syncMetricsOnce);
+  metricSyncQueue = run;
+  return run;
+}
+
+/** Persists and syncs the global battery-sharing pause switch. */
+export async function applyBatterySharingPaused(paused: boolean): Promise<boolean> {
+  await setBatterySharingPaused(paused);
+  return syncMetricSharingToServer();
+}
+
+/** Persists and syncs the global speed-sharing pause switch. */
+export async function applySpeedSharingPaused(paused: boolean): Promise<boolean> {
+  await setSpeedSharingPaused(paused);
+  return syncMetricSharingToServer();
 }
 
 let circleSyncQueue: Promise<boolean> = Promise.resolve(true);
@@ -338,14 +505,20 @@ async function flushPendingCircleSharingOnce(): Promise<boolean> {
       delete remaining[circleId];
       continue;
     }
+    const detail = [error.code, error.message].filter(Boolean).join(": ");
+    console.warn("flushPendingCircleSharing failed:", detail);
     if (error.code === "42501" || (await isMissingRpcError(error))) {
       // Drop unrecoverable overrides (e.g. removed from circle) so queue never loops.
       delete remaining[circleId];
       continue;
     }
+    lastLocationSyncError = `Circle toggle: ${detail || "request failed"}`;
     allOk = false;
   }
 
+  if (allOk && !(await getSharingSyncPending().catch(() => false))) {
+    lastLocationSyncError = null;
+  }
   await setPendingCircleSharing(remaining).catch(() => undefined);
   return allOk;
 }
@@ -361,68 +534,95 @@ export function syncPendingCircleSharing(): Promise<boolean> {
 /**
  * Updates whether this user shares location with a specific circle.
  * Drops local cached geofence state/events for that circle immediately when
- * disabled and persists an offline retry entry if the network is unavailable.
+ * disabled and persists an offline retry entry only if a transient/network error occurs.
  */
-export async function setMyCircleSharing(
+export function setMyCircleSharing(
   circleId: string,
   enabled: boolean
 ): Promise<{ synced: boolean; masterSharingEnabled: boolean }> {
-  if (!enabled) {
-    await clearLocalGeofenceForCircle(circleId).catch(() => undefined);
-  }
+  const run = circleSyncQueue
+    .catch(() => false)
+    .then(async () => {
+      if (!enabled) {
+        await clearLocalGeofenceForCircle(circleId).catch(() => undefined);
+      }
 
-  const currentPending = await getPendingCircleSharing().catch(
-    () => ({} as Record<string, boolean>)
+      const { data, error } = await supabase.rpc("set_my_circle_sharing", {
+        p_circle_id: circleId,
+        p_enabled: enabled,
+      });
+
+      if (!error) {
+        const latestPending = await getPendingCircleSharing().catch(
+          () => ({} as Record<string, boolean>)
+        );
+        if (circleId in latestPending) {
+          delete latestPending[circleId];
+          await setPendingCircleSharing(latestPending).catch(() => undefined);
+        }
+        if (
+          Object.keys(latestPending).length === 0 &&
+          !(await getSharingSyncPending().catch(() => false))
+        ) {
+          lastLocationSyncError = null;
+        }
+        const masterEnabled =
+          typeof (data as any)?.masterSharingEnabled === "boolean"
+            ? (data as any).masterSharingEnabled
+            : !(await getSharingPaused().catch(() => false));
+        return { synced: true, masterSharingEnabled: masterEnabled };
+      }
+
+      const detail = [error.code, error.message].filter(Boolean).join(": ");
+      console.warn("set_my_circle_sharing failed:", detail);
+
+      if (await isMissingRpcError(error)) {
+        const latestPending = await getPendingCircleSharing().catch(
+          () => ({} as Record<string, boolean>)
+        );
+        if (circleId in latestPending) {
+          delete latestPending[circleId];
+          await setPendingCircleSharing(latestPending).catch(() => undefined);
+        }
+        throw new Error(
+          "Per-circle sharing requires database migration 0030_per_circle_location_sharing.sql."
+        );
+      }
+
+      if (error.code === "42501" || error.code === "22023") {
+        const latestPending = await getPendingCircleSharing().catch(
+          () => ({} as Record<string, boolean>)
+        );
+        if (circleId in latestPending) {
+          delete latestPending[circleId];
+          await setPendingCircleSharing(latestPending).catch(() => undefined);
+        }
+        throw new Error(
+          error.message || "Could not update sharing for this circle."
+        );
+      }
+
+      // Transient/network error: save override locally for automatic retry.
+      lastLocationSyncError = `Circle toggle: ${detail || "request failed"}`;
+      const currentPending = await getPendingCircleSharing().catch(
+        () => ({} as Record<string, boolean>)
+      );
+      await setPendingCircleSharing({
+        ...currentPending,
+        [circleId]: enabled,
+      }).catch(() => undefined);
+
+      return {
+        synced: false,
+        masterSharingEnabled: !(await getSharingPaused().catch(() => false)),
+      };
+    });
+
+  circleSyncQueue = run.then(
+    (res) => res.synced,
+    () => false
   );
-  await setPendingCircleSharing({ ...currentPending, [circleId]: enabled }).catch(
-    () => undefined
-  );
-
-  const { data, error } = await supabase.rpc("set_my_circle_sharing", {
-    p_circle_id: circleId,
-    p_enabled: enabled,
-  });
-
-  if (!error) {
-    const latestPending = await getPendingCircleSharing().catch(
-      () => ({} as Record<string, boolean>)
-    );
-    if (latestPending[circleId] === enabled) {
-      delete latestPending[circleId];
-      await setPendingCircleSharing(latestPending).catch(() => undefined);
-    }
-    const masterEnabled =
-      typeof (data as any)?.masterSharingEnabled === "boolean"
-        ? (data as any).masterSharingEnabled
-        : !(await getSharingPaused().catch(() => false));
-    return { synced: true, masterSharingEnabled: masterEnabled };
-  }
-
-  if (await isMissingRpcError(error)) {
-    const latestPending = await getPendingCircleSharing().catch(
-      () => ({} as Record<string, boolean>)
-    );
-    delete latestPending[circleId];
-    await setPendingCircleSharing(latestPending).catch(() => undefined);
-    throw new Error(
-      "Per-circle sharing requires database migration 0030_per_circle_location_sharing.sql."
-    );
-  }
-
-  if (error.code === "42501" || error.code === "22023") {
-    const latestPending = await getPendingCircleSharing().catch(
-      () => ({} as Record<string, boolean>)
-    );
-    delete latestPending[circleId];
-    await setPendingCircleSharing(latestPending).catch(() => undefined);
-    throw new Error(error.message || "Could not update sharing for this circle.");
-  }
-
-  // Transient/network error: keep local override queued for automatic retry.
-  return {
-    synced: false,
-    masterSharingEnabled: !(await getSharingPaused().catch(() => false)),
-  };
+  return run;
 }
 
 /**
@@ -438,22 +638,20 @@ export async function applySharingPaused(
   userId?: string | null
 ): Promise<boolean> {
   await setSharingPaused(paused);
-  await setSharingSyncPending(true).catch(() => undefined);
 
   if (paused) {
     if (userId) {
-      await clearOfflineQueueForUser(userId).catch(() => undefined);
+      void clearOfflineQueueForUser(userId).catch(() => undefined);
     }
-    await stopBackgroundSharing();
-    await resetLocalGeofenceForPause().catch(() => undefined);
-    // Best-effort: the server also sees profiles.sharing_enabled, but this
-    // makes the stopped reason explicit immediately.
-    await reportDeviceHealth({ appState: "active", lastError: null }).catch(
+    void stopBackgroundSharing().catch(() => undefined);
+    void resetLocalGeofenceForPause().catch(() => undefined);
+    // Fire-and-forget: never block the UI switch on a separate health RPC.
+    void reportDeviceHealth({ appState: "active", lastError: null }).catch(
       () => undefined
     );
   } else {
-    await startBackgroundSharing();
-    await reportDeviceHealth({ appState: "active" }).catch(() => undefined);
+    void startBackgroundSharing().catch(() => undefined);
+    void reportDeviceHealth({ appState: "active" }).catch(() => undefined);
   }
 
   return syncSharingPausedToServer();

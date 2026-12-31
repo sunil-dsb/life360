@@ -71,6 +71,8 @@ function mapProfile(
     phone: row.phone ?? null,
     avatarUrl: row.avatar_url ?? fallbackGooglePhoto,
     sharingEnabled: row.sharing_enabled !== false,
+    batterySharingEnabled: row.share_battery_enabled !== false,
+    speedSharingEnabled: row.share_speed_enabled !== false,
     email: user?.email ?? null,
     googlePhotoUrl: fallbackGooglePhoto,
     googleConnected: isGoogleLinked(user),
@@ -81,14 +83,32 @@ function mapProfile(
 /** Loads the signed-in user's profile together with linked Google account details. */
 export async function getMyProfile(): Promise<ProfileDto> {
   const userId = await requireUserId();
-  const [{ data: profile, error }, { data: authData }] = await Promise.all([
+  let [{ data: profile, error }, { data: authData }] = await Promise.all([
     supabase
       .from("profiles")
-      .select("id, display_name, phone, avatar_url, sharing_enabled, updated_at")
+      .select(
+        "id, display_name, phone, avatar_url, sharing_enabled, share_battery_enabled, share_speed_enabled, updated_at"
+      )
       .eq("id", userId)
       .maybeSingle(),
     supabase.auth.getUser(),
   ]);
+
+  // Fallback gracefully if migration 0034 has not been applied yet.
+  if (
+    error &&
+    /share_battery_enabled|share_speed_enabled|column .* does not exist/i.test(
+      error.message ?? ""
+    )
+  ) {
+    const legacy = await supabase
+      .from("profiles")
+      .select("id, display_name, phone, avatar_url, sharing_enabled, updated_at")
+      .eq("id", userId)
+      .maybeSingle();
+    profile = legacy.data as any;
+    error = legacy.error;
+  }
 
   if (error) throw new Error(error.message);
   if (!profile) throw new Error("Profile not found.");

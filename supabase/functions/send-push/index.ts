@@ -450,6 +450,18 @@ async function getRecipientTargets(event: ClaimedEvent): Promise<RecipientTarget
   }
 
   if (event.kind === "low_battery") {
+    // Defense-in-depth: skip push if the sender paused battery sharing.
+    try {
+      const senderProfiles = await restJson<{ share_battery_enabled?: boolean | null }[]>(
+        `profiles?id=eq.${encodeURIComponent(event.user_id)}&select=share_battery_enabled&limit=1`,
+      );
+      if (senderProfiles?.[0]?.share_battery_enabled === false) {
+        return [];
+      }
+    } catch {
+      // Migration 0034 may not be applied yet; continue with existing check.
+    }
+
     const actorCircles = await restJson<{ circle_id: string }[]>(
       `circle_members?user_id=eq.${encodeURIComponent(event.user_id)}&location_sharing_enabled=eq.true&select=circle_id&order=joined_at.asc`,
     );

@@ -34,9 +34,12 @@ export function useMemberPresence(userId: string | null) {
     try {
       const observedAt = Date.now();
       const data = await getUserPresence(userId);
-      useLocationStore
-        .getState()
-        .setMemberSharingPaused(userId, data.sharingPaused === true, observedAt);
+      const locStore = useLocationStore.getState();
+      locStore.setMemberSharingPaused(userId, data.sharingPaused === true, observedAt);
+      locStore.setMemberMetricSharing(userId, {
+        batterySharingPaused: data.batterySharingPaused === true,
+        speedSharingPaused: data.speedSharingPaused === true,
+      });
       if (mountedRef.current) setPresence(data);
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));

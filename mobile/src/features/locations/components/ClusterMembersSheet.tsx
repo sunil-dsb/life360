@@ -56,8 +56,13 @@ export function ClusterMembersSheet({ onClose, members, onSelect }: ClusterMembe
                 metaParts.push(`Since ${sinceLabel(m.lastSeenAt)}`);
               }
             }
-            if (m.batteryLevel != null) {
+            if (!paused && m.batterySharingPaused) {
+              metaParts.push("Battery paused");
+            } else if (m.batteryLevel != null) {
               metaParts.push(`${Math.round(m.batteryLevel)}%${m.isCharging ? " · charging" : ""}`);
+            }
+            if (!paused && m.speedSharingPaused) {
+              metaParts.push("Speed paused");
             }
             return (
               <TouchableOpacity

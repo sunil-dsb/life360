@@ -1,4 +1,5 @@
 /* eslint-disable react-hooks/refs, react-hooks/immutability */
+import { useFocusEffect } from "expo-router";
 import {
   BackHandler,
   Pressable,
@@ -235,16 +236,20 @@ export function GlassSheet({
     );
   }, [visible, closing, progress, dragY, readyToShow, handleCloseFinished]);
 
-  // Hardware back dismisses the sheet without leaving the route.
-  useEffect(() => {
-    if (!visible) return undefined;
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (dismissDisabled) return true;
-      onClose();
-      return true;
-    });
-    return () => sub.remove();
-  }, [visible, dismissDisabled, onClose]);
+  // Hardware back dismisses the sheet only while this screen is focused so a
+  // sheet left open behind a pushed route (e.g. Location history) never
+  // swallows the first back gesture on the top screen.
+  useFocusEffect(
+    useCallback(() => {
+      if (!visible) return undefined;
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        if (dismissDisabled) return true;
+        onClose();
+        return true;
+      });
+      return () => sub.remove();
+    }, [visible, dismissDisabled, onClose])
+  );
 
   const handleBackdrop = useCallback(() => {
     if (!dismissDisabled) onClose();

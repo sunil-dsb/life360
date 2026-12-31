@@ -11,7 +11,6 @@ import {
   Linking,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -33,7 +32,6 @@ import {
   Presence,
   showDialog,
 } from "@/shared/components";
-import { TopScrim } from "@/shared/components/TopScrim";
 import {
   BUTTON_INK_ROSE,
   SCREEN_BACKGROUND,
@@ -44,10 +42,10 @@ import {
   GLASS_INK,
   GLASS_INK_ON_PURPLE,
   GLASS_INK_MUTED,
-  GLASS_RADIUS_LG,
 } from "@/shared/theme/glass";
 import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
-import { MAP_STYLES, MAP_STYLE_GROUPS, type MapStyleId } from "@/lib/mapStyles";
+import { MAP_STYLES, type MapStyleId, type MapStyleOption } from "@/lib/mapStyles";
+import { MapStyleSheet } from "@/features/locations/components/MapStyleSheet";
 import { APP_CONFIG } from "@/lib/config";
 import { verifyActiveDeviceSession } from "@/features/auth/services/remoteSignOut";
 import {
@@ -96,6 +94,8 @@ import {
   getCircleId,
   setCircleId,
   getSharingPaused,
+  getBatterySharingPaused,
+  getSpeedSharingPaused,
   getLastCapturedLocation,
   setLastCapturedLocation,
 } from "@/lib/db";
@@ -150,6 +150,7 @@ import {
   resolveEventBody,
   resolveEventFocusTheme,
 } from "@/features/locations/utils/notificationEventFocus";
+import { isSosEventActive } from "@/features/locations/activity/activityInsights";
 import { usePermissionStore } from "@/features/permissions/store/permissionStore";
 import {
   cancelLocationBlockedNotification,
@@ -477,7 +478,13 @@ export default function MapScreen() {
     });
   }, []);
 
-  const { members, setMember, setMembers, setMemberSharingPaused } = useLocationStore();
+  const {
+    members,
+    setMember,
+    setMembers,
+    setMemberSharingPaused,
+    setMemberMetricSharing,
+  } = useLocationStore();
   const membersArray = Object.values(members).filter(Boolean);
   const authUserId = useAuthStore((s) => s.userId);
   const authStatus = useAuthStore((s) => s.status);
@@ -555,6 +562,8 @@ export default function MapScreen() {
             lastSeenAt: m.lastSeenAt || new Date().toISOString(),
             status: m.status,
             sharingPaused: m.sharingPaused === true,
+            batterySharingPaused: m.batterySharingPaused === true,
+            speedSharingPaused: m.speedSharingPaused === true,
           }));
         circleMemberIdsRef.current = new Set(seeded.map((m: any) => m.userId));
         setMembers(seeded);
@@ -872,7 +881,7 @@ export default function MapScreen() {
     filterMenuOpen && activePanel === null && !eventFocus;
   const styleMenuVisible =
     stylePickerOpen && activePanel === null && !eventFocus;
-  const hasOpenPopover = circleMenuOpen || filterMenuVisible || styleMenuVisible;
+  const hasOpenPopover = circleMenuOpen || filterMenuVisible;
 
   const resolveMemberProfile = useCallback(
     (member: any) => {
@@ -1970,7 +1979,7 @@ export default function MapScreen() {
                   resolvedLat: detail.lat,
                   resolvedLng: detail.lng,
                   resolvedPlaceId: detail.placeId ?? current.resolvedPlaceId,
-                  isSosActive: detail.cancelledAt === null,
+                  isSosActive: isSosEventActive(detail.createdAt, detail.cancelledAt),
                   sosCancelledAt: detail.cancelledAt,
                 };
               });
@@ -2156,8 +2165,13 @@ export default function MapScreen() {
   const eventLiveLng = eventLiveCoords?.lng ?? null;
   const eventSpotLat = eventSpotCoords?.lat ?? null;
   const eventSpotLng = eventSpotCoords?.lng ?? null;
-  const eventLiveBattery = eventTargetMember?.batteryLevel ?? null;
-  const eventLiveCharging = eventTargetMember?.isCharging ?? null;
+  const eventLiveBatteryPaused = eventTargetMember?.batterySharingPaused === true;
+  const eventLiveBattery = eventLiveBatteryPaused
+    ? null
+    : (eventTargetMember?.batteryLevel ?? null);
+  const eventLiveCharging = eventLiveBatteryPaused
+    ? null
+    : (eventTargetMember?.isCharging ?? null);
 
   let eventTrail: ReturnType<typeof buildEventTrailGeoJson> = null;
   if (
@@ -2299,6 +2313,7 @@ export default function MapScreen() {
         sosCancelledAt: eventFocus.sosCancelledAt,
         liveBatteryLevel: eventLiveBattery,
         liveIsCharging: eventLiveCharging,
+        liveBatteryPaused: eventLiveBatteryPaused,
         liveLat: eventLiveLat,
         liveLng: eventLiveLng,
         movedDistanceMeters: eventTrail?.distanceMeters ?? null,
@@ -2638,20 +2653,30 @@ export default function MapScreen() {
           if (!circleMemberIdsRef.current.has(row.user_id)) return;
           const existing = useLocationStore.getState().members[row.user_id];
           if (existing?.sharingPaused) return;
+          const batterySharingPaused =
+            typeof row.battery_sharing_paused === "boolean"
+              ? row.battery_sharing_paused
+              : existing?.batterySharingPaused === true;
+          const speedSharingPaused =
+            typeof row.speed_sharing_paused === "boolean"
+              ? row.speed_sharing_paused
+              : existing?.speedSharingPaused === true;
           setMember({
             userId: row.user_id,
             displayName: existing?.displayName ?? row.user_id,
             avatarUrl: existing?.avatarUrl ?? null,
             lat: Number(row.lat),
             lng: Number(row.lng),
-            batteryLevel: row.battery_level ?? null,
-            isCharging: row.is_charging ?? false,
+            batteryLevel: batterySharingPaused ? null : (row.battery_level ?? null),
+            isCharging: batterySharingPaused ? false : (row.is_charging ?? false),
             lastSeenAt: row.updated_at ?? row.recorded_at ?? new Date().toISOString(),
             placeId: existing?.placeId ?? null,
             placeName: existing?.placeName ?? null,
             distanceMeters: existing?.distanceMeters ?? null,
             status: existing?.status,
             sharingPaused: existing?.sharingPaused ?? false,
+            batterySharingPaused,
+            speedSharingPaused,
           });
         })
         .subscribe((status) => {
@@ -2674,9 +2699,34 @@ export default function MapScreen() {
         if (!userId || userId === myUserId) return;
         if (payload?.circleId && payload.circleId !== circleId) return;
         if (!circleMemberIdsRef.current.has(userId)) return;
-        const paused = payload?.sharingPaused === true;
-        setMemberSharingPaused(userId, paused);
-        if (!paused) {
+        let shouldReload = false;
+        if (typeof payload?.sharingPaused === "boolean") {
+          const paused = payload.sharingPaused === true;
+          setMemberSharingPaused(userId, paused);
+          if (!paused) shouldReload = true;
+        }
+        const batteryPaused =
+          typeof payload?.batterySharingPaused === "boolean"
+            ? payload.batterySharingPaused
+            : undefined;
+        const speedPaused =
+          typeof payload?.speedSharingPaused === "boolean"
+            ? payload.speedSharingPaused
+            : undefined;
+        if (batteryPaused !== undefined || speedPaused !== undefined) {
+          setMemberMetricSharing(userId, {
+            ...(batteryPaused !== undefined
+              ? { batterySharingPaused: batteryPaused }
+              : {}),
+            ...(speedPaused !== undefined
+              ? { speedSharingPaused: speedPaused }
+              : {}),
+          });
+          if (batteryPaused === false || speedPaused === false) {
+            shouldReload = true;
+          }
+        }
+        if (shouldReload) {
           void reloadCircle();
         }
       })
@@ -2781,6 +2831,7 @@ export default function MapScreen() {
     myUserId,
     setMember,
     setMemberSharingPaused,
+    setMemberMetricSharing,
     reloadCircle,
   ]);
 
@@ -2824,20 +2875,27 @@ export default function MapScreen() {
   const uploadForegroundPoint = useCallback(
     async (userId: string, basePoint: LocationPoint) => {
       try {
+        const [batteryPaused, speedPaused] = await Promise.all([
+          getBatterySharingPaused().catch(() => false),
+          getSpeedSharingPaused().catch(() => false),
+        ]);
         let batteryLevel: number | null = null;
         let isCharging = false;
-        try {
-          const level = await Battery.getBatteryLevelAsync();
-          const state = await Battery.getBatteryStateAsync();
-          batteryLevel = level >= 0 ? Math.round(level * 100) : null;
-          isCharging =
-            state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
-        } catch {
-          // Battery is optional; still send the location point.
+        if (!batteryPaused) {
+          try {
+            const level = await Battery.getBatteryLevelAsync();
+            const state = await Battery.getBatteryStateAsync();
+            batteryLevel = level >= 0 ? Math.round(level * 100) : null;
+            isCharging =
+              state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
+          } catch {
+            // Battery is optional; still send the location point.
+          }
         }
 
         const point: LocationPoint = {
           ...basePoint,
+          speed: speedPaused ? null : basePoint.speed,
           batteryLevel,
           isCharging,
         };
@@ -3185,18 +3243,8 @@ export default function MapScreen() {
                 id="member-circle-fill"
                 source="member-circle"
                 paint={{
-                  "fill-color": GLASS_PURPLE,
-                  "fill-opacity": 0.18,
-                }}
-              />
-              <Layer
-                type="line"
-                id="member-circle-line"
-                source="member-circle"
-                paint={{
-                  "line-color": GLASS_PURPLE,
-                  "line-width": 2,
-                  "line-opacity": 0.6,
+                  "fill-color": "#8B5CF6",
+                  "fill-opacity": 0.26,
                 }}
               />
             </GeoJSONSource>
@@ -3227,8 +3275,6 @@ export default function MapScreen() {
             onCloseAnimationEnd={handleCloseAnimationEnd}
           />
         )}
-
-        <TopScrim />
 
         {/* Header: circle menu (left) + notification bell & profile avatar (right) */}
         <View
@@ -3401,7 +3447,6 @@ export default function MapScreen() {
         <View
           style={[
             styles.rightStack,
-            styleMenuVisible && styles.rightStackRaised,
             { top: insets.top + 64 },
           ]}
         >
@@ -3422,107 +3467,11 @@ export default function MapScreen() {
             accessibilityState={{ expanded: styleMenuVisible }}
             onPress={() => {
               setFilterMenuOpen(false);
+              setActivePanel((prev) => (prev === "circle-menu" ? null : prev));
               setStylePickerOpen((open) => !open);
             }}
             tint={GLASS_INK}
           />
-          <Presence
-            visible={styleMenuVisible}
-            from="scaleTop"
-            distance={6}
-            duration={180}
-            exitDuration={130}
-            style={styles.styleMenu}
-          >
-            <View style={styles.styleMenuCard}>
-              <ScrollView
-                style={{ maxHeight: Math.min(460, windowHeight * 0.6) }}
-                showsVerticalScrollIndicator={false}
-              >
-                {MAP_STYLE_GROUPS.map((group) => (
-                  <View key={group.id}>
-                    <Text style={styles.styleGroupTitle}>{group.title}</Text>
-                    {MAP_STYLES.filter((option) => option.group === group.id).map(
-                      (option) => {
-                        const active = option.id === mapStyleId;
-                        return (
-                          <Pressable
-                            key={option.id}
-                            accessibilityRole="button"
-                            accessibilityLabel={option.label}
-                            accessibilityState={{ selected: active }}
-                            style={[
-                              styles.styleMenuItem,
-                              active && styles.styleMenuItemActive,
-                            ]}
-                            onPress={() => {
-                              setMapStyleId(option.id);
-                              setStylePickerOpen(false);
-                              cameraRef.current?.setStop({
-                                pitch: option.pitch ?? 0,
-                                duration: 500,
-                              });
-                            }}
-                          >
-                            <Ionicons
-                              name={option.icon}
-                              size={16}
-                              color={active ? GLASS_PURPLE : GLASS_INK_MUTED}
-                              style={styles.styleMenuIcon}
-                            />
-                            <Text
-                              style={[
-                                styles.styleMenuText,
-                                active && styles.styleMenuTextActive,
-                              ]}
-                            >
-                              {option.label}
-                            </Text>
-                            {active && (
-                              <Ionicons
-                                name="checkmark"
-                                size={16}
-                                color={GLASS_PURPLE}
-                              />
-                            )}
-                          </Pressable>
-                        );
-                      }
-                    )}
-                  </View>
-                ))}
-                <View style={styles.styleMenuDivider} />
-                <Pressable
-                  accessibilityRole="switch"
-                  accessibilityLabel="Lock map rotation and tilt"
-                  accessibilityState={{ checked: orientationLocked }}
-                  style={styles.styleMenuItem}
-                  onPress={handleToggleOrientationLock}
-                >
-                  <Ionicons
-                    name={
-                      orientationLocked
-                        ? "lock-closed-outline"
-                        : "lock-open-outline"
-                    }
-                    size={16}
-                    color={orientationLocked ? GLASS_PURPLE : GLASS_INK_MUTED}
-                    style={styles.styleMenuIcon}
-                  />
-                  <Text style={styles.styleMenuText}>
-                    Lock rotation & tilt
-                  </Text>
-                  {orientationLocked && (
-                    <Ionicons
-                      name="checkmark"
-                      size={16}
-                      color={GLASS_PURPLE}
-                    />
-                  )}
-                </Pressable>
-              </ScrollView>
-            </View>
-          </Presence>
           <GlassIconButton
             icon="add-outline"
             accessibilityLabel="Add place"
@@ -3865,6 +3814,23 @@ export default function MapScreen() {
           />
         </GlassSheet>
 
+        {/* Modern bottom sheet map style picker */}
+        <MapStyleSheet
+          visible={styleMenuVisible}
+          selectedStyleId={mapStyleId}
+          orientationLocked={orientationLocked}
+          onSelectStyle={(option: MapStyleOption) => {
+            setMapStyleId(option.id);
+            setStylePickerOpen(false);
+            cameraRef.current?.setStop({
+              pitch: option.pitch ?? 0,
+              duration: 500,
+            });
+          }}
+          onToggleOrientationLock={handleToggleOrientationLock}
+          onClose={() => setStylePickerOpen(false)}
+        />
+
         {/* Incoming SOS alert , full attention, above every sheet. */}
         <SosAlertDialog
           visible={!!sosAlert}
@@ -4003,69 +3969,6 @@ const styles = StyleSheet.create({
     position: "absolute",
     right: 16,
     gap: 10,
-  },
-  rightStackRaised: {
-    // Keep the style picker above the popover dismiss layer (zIndex 40) only
-    // while it is actively shown over the map.
-    zIndex: 50,
-  },
-  styleMenu: {
-    position: "absolute",
-    right: 54,
-    top: 54,
-    width: 190,
-    borderRadius: GLASS_RADIUS_LG,
-    zIndex: 15,
-    // Use boxShadow instead of Android `elevation`: elevation casts a dark
-    // rectangular shadow through translucent/fading Views during open/close.
-    boxShadow: "0 8px 24px rgba(36, 0, 71, 0.14)",
-  },
-  styleMenuCard: {
-    width: "100%",
-    backgroundColor: "#FFFFFF",
-    borderRadius: GLASS_RADIUS_LG,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "rgba(36, 0, 71, 0.08)",
-    paddingVertical: 4,
-    overflow: "hidden",
-  },
-  styleGroupTitle: {
-    fontSize: 10,
-    fontWeight: "700",
-    letterSpacing: 0.6,
-    textTransform: "uppercase",
-    color: GLASS_INK_MUTED,
-    paddingHorizontal: 12,
-    paddingTop: 10,
-    paddingBottom: 2,
-  },
-  styleMenuDivider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: "rgba(0, 0, 0, 0.12)",
-    marginVertical: 4,
-  },
-  styleMenuItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-  },
-  styleMenuItemActive: {
-    backgroundColor: "rgba(124, 58, 237, 0.10)",
-  },
-  styleMenuIcon: {
-    width: 18,
-  },
-  styleMenuText: {
-    flex: 1,
-    fontSize: 14,
-    fontWeight: "500",
-    color: GLASS_INK,
-  },
-  styleMenuTextActive: {
-    color: GLASS_PURPLE,
-    fontWeight: "600",
   },
   placeEventWrap: {
     position: "absolute",

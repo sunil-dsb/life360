@@ -16,6 +16,14 @@ interface LocationState {
     sharingPaused: boolean,
     observedAt?: number
   ) => void;
+  /** Updates per-member battery/speed pause flags and clears masked live battery. */
+  setMemberMetricSharing: (
+    userId: string,
+    flags: {
+      batterySharingPaused?: boolean;
+      speedSharingPaused?: boolean;
+    }
+  ) => void;
   removeDevDummyMembers: () => void;
   clear: () => void;
 }
@@ -98,6 +106,38 @@ export const useLocationStore = create<LocationState>((set) => ({
         sharingStateObservedAt: {
           ...state.sharingStateObservedAt,
           [userId]: observedAt,
+        },
+      };
+    }),
+  setMemberMetricSharing: (userId, flags) =>
+    set((state) => {
+      const existing = state.members[userId];
+      if (!existing) return state;
+      const nextBatteryPaused =
+        flags.batterySharingPaused !== undefined
+          ? flags.batterySharingPaused
+          : existing.batterySharingPaused;
+      const nextSpeedPaused =
+        flags.speedSharingPaused !== undefined
+          ? flags.speedSharingPaused
+          : existing.speedSharingPaused;
+      if (
+        nextBatteryPaused === existing.batterySharingPaused &&
+        nextSpeedPaused === existing.speedSharingPaused
+      ) {
+        return state;
+      }
+      return {
+        members: {
+          ...state.members,
+          [userId]: {
+            ...existing,
+            batterySharingPaused: nextBatteryPaused,
+            speedSharingPaused: nextSpeedPaused,
+            ...(nextBatteryPaused
+              ? { batteryLevel: null, isCharging: false }
+              : {}),
+          },
         },
       };
     }),

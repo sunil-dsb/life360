@@ -8,8 +8,11 @@ import { APP_CONFIG } from "@/lib/config";
 import {
   clearLastSentLocation,
   clearOfflineQueueForUser,
+  setBatterySharingPaused,
   setCircleId,
+  setMetricSharingSyncPending,
   setSharingPaused,
+  setSpeedSharingPaused,
 } from "@/lib/db";
 import { stopBackgroundSharing } from "@/features/locations/services/sharing";
 import { clearLocalGeofenceForSignOut } from "@/features/locations/services/localGeofence";
@@ -175,6 +178,9 @@ export async function signOutUser(): Promise<void> {
     }
 
     await setSharingPaused(false).catch(() => undefined);
+    await setBatterySharingPaused(false).catch(() => undefined);
+    await setSpeedSharingPaused(false).catch(() => undefined);
+    await setMetricSharingSyncPending(false).catch(() => undefined);
     await setCircleId(null).catch(() => undefined);
     await clearLastSentLocation().catch(() => undefined);
     await clearLocalGeofenceForSignOut().catch(() => undefined);

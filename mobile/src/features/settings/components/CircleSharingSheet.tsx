@@ -1,6 +1,5 @@
 import React from "react";
 import {
-  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Switch,
@@ -9,50 +8,71 @@ import {
   View,
 } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { normalizeCircleIcon } from "@/features/circles/constants/circleIcons";
 import type { CircleSharingOption } from "@/features/locations/services/circleSharingPolicy";
-import { GlassSheet } from "@/shared/components";
+import { ModalSheet } from "@/shared/components";
 import { GLASS_INK, GLASS_INK_MUTED, GLASS_PURPLE } from "@/shared/theme/glass";
 
 interface CircleSharingSheetProps {
   visible: boolean;
   circles: CircleSharingOption[];
-  busyCircleId: string | null;
   masterPaused: boolean;
+  retryingSync: boolean;
+  masterSyncPending: boolean;
+  syncError: string | null;
+  isOffline: boolean;
   pendingCircleIds: ReadonlySet<string>;
+  onToggleMaster: (share: boolean) => void;
   onToggleCircle: (circle: CircleSharingOption, enabled: boolean) => void;
   onSelectAll: () => void;
+  onRetrySync: () => void;
   onClose: () => void;
 }
 
 export function CircleSharingSheet({
   visible,
   circles,
-  busyCircleId,
   masterPaused,
+  retryingSync,
+  masterSyncPending,
+  syncError,
+  isOffline,
   pendingCircleIds,
+  onToggleMaster,
   onToggleCircle,
   onSelectAll,
+  onRetrySync,
   onClose,
 }: CircleSharingSheetProps) {
+  const insets = useSafeAreaInsets();
   const enabledCount = circles.filter((c) => c.locationSharingEnabled).length;
-  const showSelectAll = circles.length > 1 && enabledCount < circles.length;
-  const isAnyBusy = busyCircleId !== null;
+  const showSelectAll =
+    !masterPaused && circles.length > 1 && enabledCount < circles.length;
+  const hasSyncPending = masterSyncPending || pendingCircleIds.size > 0;
 
   return (
-    <GlassSheet visible={visible} onClose={onClose} surface="solid">
-      <View style={styles.sheetBody}>
+    <ModalSheet visible={visible} onClose={onClose}>
+      <View
+        style={[
+          styles.sheetBody,
+          { paddingBottom: 24 + insets.bottom },
+        ]}
+      >
+        <View style={styles.handleWrap}>
+          <View style={styles.handle} />
+        </View>
         <View style={styles.headerRow}>
           <View style={styles.headerTextWrap}>
-            <Text style={styles.title}>Share location with</Text>
+            <Text style={styles.title}>Location sharing</Text>
             <Text style={styles.subtitle}>
-              Choose which circles see your live pin, place alerts, low battery alerts, and history.
+              Pause sharing everywhere or choose which circles see your live pin, place alerts, and history.
             </Text>
           </View>
           <TouchableOpacity
             accessibilityRole="button"
-            accessibilityLabel="Close share with circles"
+            accessibilityLabel="Close location sharing"
             hitSlop={10}
             style={styles.closeBtn}
             onPress={onClose}
@@ -61,21 +81,81 @@ export function CircleSharingSheet({
           </TouchableOpacity>
         </View>
 
+        <View style={styles.masterCard}>
+          <View
+            style={[
+              styles.iconTile,
+              masterPaused && styles.iconTileMuted,
+            ]}
+          >
+            <Ionicons
+              name={masterPaused ? "location-outline" : "location"}
+              size={20}
+              color={masterPaused ? GLASS_INK_MUTED : GLASS_PURPLE}
+            />
+          </View>
+          <View style={styles.rowTextWrap}>
+            <Text style={styles.rowTitle}>Share my location</Text>
+            <Text style={styles.rowSub} numberOfLines={2}>
+              {masterPaused
+                ? "Paused on this device for all circles"
+                : "On for the circles selected below"}
+            </Text>
+          </View>
+          <Switch
+            value={!masterPaused}
+            onValueChange={onToggleMaster}
+            trackColor={{
+              false: "rgba(26, 26, 30, 0.25)",
+              true: GLASS_PURPLE,
+            }}
+            thumbColor="#FFFFFF"
+            accessibilityLabel="Share my location"
+          />
+        </View>
+
+        {hasSyncPending ? (
+          isOffline ? (
+            <Text style={styles.syncHint}>
+              Saved offline. Will sync with your circles when you&apos;re back online.
+            </Text>
+          ) : (
+            <TouchableOpacity
+              activeOpacity={0.7}
+              disabled={retryingSync}
+              onPress={onRetrySync}
+              accessibilityRole="button"
+              accessibilityLabel="Retry syncing location sharing settings"
+            >
+              <Text style={styles.syncHint}>
+                {retryingSync
+                  ? "Syncing…"
+                  : "Couldn't sync right now. Tap to retry."}
+              </Text>
+              {!retryingSync && syncError ? (
+                <Text style={styles.syncErrorDetail} numberOfLines={3}>
+                  {syncError}
+                </Text>
+              ) : null}
+            </TouchableOpacity>
+          )
+        ) : null}
+
         {masterPaused && (
           <View style={styles.masterBanner}>
             <Ionicons name="pause-circle-outline" size={16} color="#92400E" />
             <Text style={styles.masterBannerText}>
-              Master sharing is paused. These selections apply when you turn sharing back on.
+              These selections are saved and apply when you turn sharing back on.
             </Text>
           </View>
         )}
 
-        {showSelectAll && (
-          <View style={styles.actionRow}>
+        <View style={styles.listHeader}>
+          <Text style={styles.listLabel}>CIRCLES</Text>
+          {showSelectAll ? (
             <TouchableOpacity
               accessibilityRole="button"
               accessibilityLabel="Select all circles"
-              disabled={isAnyBusy}
               style={styles.selectAllPill}
               activeOpacity={0.75}
               onPress={onSelectAll}
@@ -83,8 +163,8 @@ export function CircleSharingSheet({
               <Ionicons name="checkmark-done-outline" size={15} color={GLASS_PURPLE} />
               <Text style={styles.selectAllText}>Select all</Text>
             </TouchableOpacity>
-          </View>
-        )}
+          ) : null}
+        </View>
 
         {circles.length === 0 ? (
           <View style={styles.emptyWrap}>
@@ -93,13 +173,12 @@ export function CircleSharingSheet({
           </View>
         ) : (
           <ScrollView
-            style={styles.list}
+            style={[styles.list, masterPaused && styles.listDisabled]}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
           >
             {circles.map((circle, index) => {
               const iconName = normalizeCircleIcon(circle.icon);
-              const isBusy = busyCircleId === circle.circleId;
               const isPending = pendingCircleIds.has(circle.circleId);
               const memberLabel =
                 circle.memberCount === 1
@@ -127,28 +206,23 @@ export function CircleSharingSheet({
                         {circle.name}
                       </Text>
                       <Text style={styles.rowSub} numberOfLines={1}>
-                        {isPending
-                          ? `${memberLabel} · Waiting to sync`
+                        {isOffline && isPending
+                          ? `${memberLabel} · Saved offline`
                           : circle.locationSharingEnabled
                             ? `${memberLabel} · Sharing on`
                             : `${memberLabel} · Hidden`}
                       </Text>
                     </View>
-                    {isBusy ? (
-                      <ActivityIndicator size="small" color={GLASS_PURPLE} />
-                    ) : (
-                      <Switch
-                        value={circle.locationSharingEnabled}
-                        onValueChange={(next) => onToggleCircle(circle, next)}
-                        disabled={isAnyBusy}
-                        trackColor={{
-                          false: "rgba(26, 26, 30, 0.25)",
-                          true: GLASS_PURPLE,
-                        }}
-                        thumbColor="#FFFFFF"
-                        accessibilityLabel={`Share location with ${circle.name}`}
-                      />
-                    )}
+                    <Switch
+                      value={circle.locationSharingEnabled}
+                      onValueChange={(next) => onToggleCircle(circle, next)}
+                      trackColor={{
+                        false: "rgba(26, 26, 30, 0.25)",
+                        true: GLASS_PURPLE,
+                      }}
+                      thumbColor="#FFFFFF"
+                      accessibilityLabel={`Share location with ${circle.name}`}
+                    />
                   </View>
                 </View>
               );
@@ -165,20 +239,39 @@ export function CircleSharingSheet({
           </Text>
         </View>
       </View>
-    </GlassSheet>
+    </ModalSheet>
   );
 }
 
 const styles = StyleSheet.create({
   sheetBody: {
-    paddingHorizontal: 18,
-    paddingTop: 6,
-    paddingBottom: 20,
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 24,
     gap: 12,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.14,
+    shadowRadius: 16,
+    elevation: 18,
+  },
+  handleWrap: {
+    alignItems: "center",
+    paddingBottom: 6,
+  },
+  handle: {
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: "#D8D6DF",
   },
   headerRow: {
     flexDirection: "row",
     alignItems: "flex-start",
+    paddingTop: 2,
     gap: 12,
   },
   headerTextWrap: {
@@ -196,12 +289,36 @@ const styles = StyleSheet.create({
     color: GLASS_INK_MUTED,
   },
   closeBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: "rgba(26, 26, 30, 0.06)",
     alignItems: "center",
     justifyContent: "center",
+  },
+  masterCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    borderRadius: 16,
+    backgroundColor: "#F5F2FC",
+    borderWidth: 1,
+    borderColor: "rgba(124, 58, 237, 0.14)",
+    gap: 12,
+  },
+  syncHint: {
+    fontSize: 12,
+    lineHeight: 16,
+    color: GLASS_PURPLE,
+    paddingHorizontal: 4,
+  },
+  syncErrorDetail: {
+    fontSize: 11,
+    lineHeight: 15,
+    color: GLASS_INK_MUTED,
+    paddingHorizontal: 4,
+    marginTop: 2,
   },
   masterBanner: {
     flexDirection: "row",
@@ -221,9 +338,18 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     color: "#92400E",
   },
-  actionRow: {
+  listHeader: {
     flexDirection: "row",
-    justifyContent: "flex-end",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 2,
+    marginTop: 2,
+  },
+  listLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 0.6,
+    color: GLASS_INK_MUTED,
   },
   selectAllPill: {
     flexDirection: "row",
@@ -250,9 +376,12 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   list: {
-    maxHeight: 320,
+    maxHeight: 280,
     borderRadius: 16,
     backgroundColor: "rgba(26, 26, 30, 0.03)",
+  },
+  listDisabled: {
+    opacity: 0.6,
   },
   listContent: {
     paddingHorizontal: 12,

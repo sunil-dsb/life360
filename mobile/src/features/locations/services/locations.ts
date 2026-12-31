@@ -302,8 +302,18 @@ function computePresence(args: {
   history: HistoryPoint[];
   places: DbPlace[];
   sharingPaused?: boolean;
+  batterySharingPaused?: boolean;
+  speedSharingPaused?: boolean;
 }): MemberPresence {
-  const { userId, live, history, places, sharingPaused = false } = args;
+  const {
+    userId,
+    live,
+    history,
+    places,
+    sharingPaused = false,
+    batterySharingPaused = false,
+    speedSharingPaused = false,
+  } = args;
   const now = Date.now();
   const latestHistory = history.length ? history[history.length - 1] : null;
   const lastSeenRaw = live?.updated_at ?? live?.recorded_at ?? latestHistory?.recordedAt ?? null;
@@ -326,8 +336,15 @@ function computePresence(args: {
     }
   }
 
+  // Keep movement status ("moving"/"idle"/"at_place") working internally from
+  // coordinate delta, while never exposing numeric speedMps when paused.
   let speedMps = 0;
-  if (live?.speed_mps != null && Number.isFinite(Number(live.speed_mps)) && Number(live.speed_mps) >= 0) {
+  if (
+    !speedSharingPaused &&
+    live?.speed_mps != null &&
+    Number.isFinite(Number(live.speed_mps)) &&
+    Number(live.speed_mps) >= 0
+  ) {
     speedMps = Number(live.speed_mps);
   } else if (history.length >= 2) {
     const a = history[history.length - 1];
@@ -389,12 +406,16 @@ function computePresence(args: {
     place,
     since,
     durationMinutes,
-    speedMps: Math.round(speedMps * 10) / 10,
-    batteryLevel: live?.battery_level ?? latestHistory?.batteryLevel ?? null,
-    isCharging: live?.is_charging ?? false,
+    speedMps: speedSharingPaused ? 0 : Math.round(speedMps * 10) / 10,
+    batteryLevel: batterySharingPaused
+      ? null
+      : (live?.battery_level ?? latestHistory?.batteryLevel ?? null),
+    isCharging: batterySharingPaused ? false : (live?.is_charging ?? false),
     lastSeenAt: lastSeenRaw,
     isStale,
     sharingPaused,
+    batterySharingPaused,
+    speedSharingPaused,
   };
 }
 
@@ -405,6 +426,8 @@ type TrackingRow = {
   sampling_mode: "moving" | "stationary" | null;
   tracking_status: "live" | "stale" | "stopped_updating" | "offline";
   tracking_reason: "sharing_paused" | "permission_denied" | "service_stopped" | "no_recent_location" | null;
+  battery_sharing_paused?: boolean;
+  speed_sharing_paused?: boolean;
 };
 
 async function fetchTrackingStatus(
@@ -544,6 +567,8 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
     );
     const tracking = trackingByUser.get(userId);
     const circlePaused = tracking?.tracking_reason === "sharing_paused";
+    const batterySharingPaused = tracking?.battery_sharing_paused === true;
+    const speedSharingPaused = tracking?.speed_sharing_paused === true;
     const presence = computePresence({
       userId,
       live: !circlePaused || (me != null && userId === me)
@@ -554,6 +579,8 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
         : [],
       places: memberPlaces,
       sharingPaused: (sharingPausedByUserId.get(userId) ?? false) || circlePaused,
+      batterySharingPaused: me != null && userId === me ? false : batterySharingPaused,
+      speedSharingPaused: me != null && userId === me ? false : speedSharingPaused,
     });
     if (!tracking) return presence;
 
@@ -563,6 +590,8 @@ async function buildPresences(userIds: string[], circleId?: string | null): Prom
     return {
       ...presence,
       sharingPaused: presence.sharingPaused || circlePaused,
+      batterySharingPaused: presence.batterySharingPaused || batterySharingPaused,
+      speedSharingPaused: presence.speedSharingPaused || speedSharingPaused,
       trackingStatus: tracking.tracking_status,
       trackingReason: tracking.tracking_reason,
       lastHealthAt: tracking.last_health_at,

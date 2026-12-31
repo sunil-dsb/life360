@@ -3,11 +3,10 @@ import Feather from "@expo/vector-icons/Feather";
 import Constants from "expo-constants";
 import { useFocusEffect, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -19,23 +18,30 @@ import { useAuthStore } from "@/features/auth/store/authStore";
 import { useNotificationInboxStore } from "@/features/notifications/store/notificationInboxStore";
 import { useConnectionStore } from "@/shared/store/connectionStore";
 import {
+  applyBatterySharingPaused,
   applySharingPaused,
+  applySpeedSharingPaused,
+  getLastLocationSyncError,
+  getLastMetricSyncError,
   getMyCircleSharing,
   setMyCircleSharing,
   syncPendingSharingState,
 } from "@/features/locations/services/sharing";
 import {
-  formatCircleSharingSummary,
   shouldPromptPauseAll,
   type CircleSharingOption,
 } from "@/features/locations/services/circleSharingPolicy";
 import {
+  getBatterySharingPaused,
+  getMetricSharingSyncPending,
   getPendingCircleSharing,
   getSharingPaused,
   getSharingSyncPending,
+  getSpeedSharingPaused,
+  setBatterySharingPaused as persistBatterySharingPaused,
+  setSpeedSharingPaused as persistSpeedSharingPaused,
 } from "@/lib/db";
 import {
-  Collapsible,
   ContentSwap,
   GlassButton,
   Skeleton,
@@ -54,6 +60,7 @@ import {
   SCREEN_BACKGROUND,
 } from "@/shared/theme/glass";
 import { CircleSharingSheet } from "../components/CircleSharingSheet";
+import { SharedDetailsSheet } from "../components/SharedDetailsSheet";
 import { ProfileAvatar } from "../components/ProfileAvatar";
 import { getMyDevices } from "../services/devices";
 import { getEmergencyContacts } from "../services/emergencyContacts";
@@ -172,33 +179,66 @@ export default function SettingsScreen() {
   const [deviceCount, setDeviceCount] = useState<number | null>(null);
   const [emergencyContactCount, setEmergencyContactCount] = useState<number | null>(null);
   const [sharingPaused, setSharingPaused] = useState(false);
+  const [batterySharingPaused, setBatterySharingPaused] = useState(false);
+  const [speedSharingPaused, setSpeedSharingPaused] = useState(false);
   const [sharingSyncPending, setSharingSyncPending] = useState(false);
-  const [sharingBusy, setSharingBusy] = useState(false);
+  const [metricSyncPending, setMetricSyncPending] = useState(false);
+  const [locationSyncError, setLocationSyncError] = useState<string | null>(null);
+  const [metricSyncError, setMetricSyncError] = useState<string | null>(null);
+  const [retryingSync, setRetryingSync] = useState(false);
   const [circleSharing, setCircleSharing] = useState<CircleSharingOption[]>([]);
   const [pendingCircleIds, setPendingCircleIds] = useState<Set<string>>(new Set());
   const [circleSheetOpen, setCircleSheetOpen] = useState(false);
-  const [circleBusyId, setCircleBusyId] = useState<string | null>(null);
+  const [detailsSheetOpen, setDetailsSheetOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const masterToggleSeqRef = useRef(0);
+  const metricToggleSeqRef = useRef(0);
 
   const loadSettings = useCallback(async (isCancelled?: () => boolean) => {
     try {
       await syncPendingSharingState().catch(() => false);
-      const [prof, paused, devices, contacts, syncPending, circles, pendingCircles] =
-        await Promise.all([
-          getMyProfile(),
-          getSharingPaused().catch(() => false),
-          getMyDevices().catch(() => []),
-          getEmergencyContacts().catch(() => []),
-          getSharingSyncPending().catch(() => false),
-          getMyCircleSharing().catch(() => [] as CircleSharingOption[]),
-          getPendingCircleSharing().catch(() => ({} as Record<string, boolean>)),
-          refreshUnreadNotifications().catch(() => 0),
-        ]);
+      const [
+        prof,
+        paused,
+        batteryPaused,
+        speedPaused,
+        devices,
+        contacts,
+        syncPending,
+        metricsPending,
+        circles,
+        pendingCircles,
+      ] = await Promise.all([
+        getMyProfile(),
+        getSharingPaused().catch(() => false),
+        getBatterySharingPaused().catch(() => false),
+        getSpeedSharingPaused().catch(() => false),
+        getMyDevices().catch(() => []),
+        getEmergencyContacts().catch(() => []),
+        getSharingSyncPending().catch(() => false),
+        getMetricSharingSyncPending().catch(() => false),
+        getMyCircleSharing().catch(() => [] as CircleSharingOption[]),
+        getPendingCircleSharing().catch(() => ({} as Record<string, boolean>)),
+        refreshUnreadNotifications().catch(() => 0),
+      ]);
       if (isCancelled?.()) return;
       setProfile(prof);
       setSharingPaused(paused);
+      setBatterySharingPaused(
+        metricsPending
+          ? batteryPaused
+          : prof.batterySharingEnabled === false || batteryPaused
+      );
+      setSpeedSharingPaused(
+        metricsPending
+          ? speedPaused
+          : prof.speedSharingEnabled === false || speedPaused
+      );
       setSharingSyncPending(syncPending);
+      setMetricSyncPending(metricsPending);
+      setLocationSyncError(getLastLocationSyncError());
+      setMetricSyncError(getLastMetricSyncError());
       setCircleSharing(circles);
       setPendingCircleIds(new Set(Object.keys(pendingCircles)));
       setDeviceCount(devices.length);
@@ -225,41 +265,97 @@ export default function SettingsScreen() {
 
   const handleToggleSharing = async (share: boolean) => {
     const paused = !share;
-    setSharingBusy(true);
+    const seq = ++masterToggleSeqRef.current;
     setSharingPaused(paused);
-    setSharingSyncPending(false);
     try {
       const synced = await applySharingPaused(paused, userId);
-      setSharingSyncPending(!synced);
+      if (seq === masterToggleSeqRef.current) {
+        setSharingSyncPending(!synced);
+        setLocationSyncError(getLastLocationSyncError());
+      }
     } catch (e) {
-      setSharingPaused(!paused);
-      setSharingSyncPending(false);
+      if (seq === masterToggleSeqRef.current) {
+        setSharingPaused(!paused);
+        setSharingSyncPending(false);
+      }
       showDialog({
         icon: "alert-circle-outline",
         title: "Sharing update failed",
         message: e instanceof Error ? e.message : "Could not update location sharing.",
         confirmLabel: "OK",
       });
-    } finally {
-      setSharingBusy(false);
+    }
+  };
+
+  const handleToggleBatterySharing = async (share: boolean) => {
+    const paused = !share;
+    const seq = ++metricToggleSeqRef.current;
+    setBatterySharingPaused(paused);
+    try {
+      const synced = await applyBatterySharingPaused(paused);
+      if (seq === metricToggleSeqRef.current) {
+        setMetricSyncPending(!synced);
+        setMetricSyncError(getLastMetricSyncError());
+      }
+    } catch (e) {
+      if (seq === metricToggleSeqRef.current) {
+        setBatterySharingPaused(!paused);
+        setMetricSyncPending(false);
+        void persistBatterySharingPaused(!paused).catch(() => undefined);
+      }
+      showDialog({
+        icon: "alert-circle-outline",
+        title: "Battery sharing update failed",
+        message: e instanceof Error ? e.message : "Could not update battery sharing.",
+        confirmLabel: "OK",
+      });
+    }
+  };
+
+  const handleToggleSpeedSharing = async (share: boolean) => {
+    const paused = !share;
+    const seq = ++metricToggleSeqRef.current;
+    setSpeedSharingPaused(paused);
+    try {
+      const synced = await applySpeedSharingPaused(paused);
+      if (seq === metricToggleSeqRef.current) {
+        setMetricSyncPending(!synced);
+        setMetricSyncError(getLastMetricSyncError());
+      }
+    } catch (e) {
+      if (seq === metricToggleSeqRef.current) {
+        setSpeedSharingPaused(!paused);
+        setMetricSyncPending(false);
+        void persistSpeedSharingPaused(!paused).catch(() => undefined);
+      }
+      showDialog({
+        icon: "alert-circle-outline",
+        title: "Speed sharing update failed",
+        message: e instanceof Error ? e.message : "Could not update speed sharing.",
+        confirmLabel: "OK",
+      });
     }
   };
 
   const handleRetrySharingSync = async () => {
-    if (sharingBusy) return;
-    setSharingBusy(true);
+    if (retryingSync) return;
+    setRetryingSync(true);
     try {
       await syncPendingSharingState();
-      const [masterPending, circlePending] = await Promise.all([
+      const [masterPending, metricsPending, circlePending] = await Promise.all([
         getSharingSyncPending().catch(() => false),
+        getMetricSharingSyncPending().catch(() => false),
         getPendingCircleSharing().catch(() => ({} as Record<string, boolean>)),
       ]);
       setSharingSyncPending(masterPending);
+      setMetricSyncPending(metricsPending);
+      setLocationSyncError(getLastLocationSyncError());
+      setMetricSyncError(getLastMetricSyncError());
       setPendingCircleIds(new Set(Object.keys(circlePending)));
     } catch {
-      setSharingSyncPending(true);
+      // Keep current pending indicators without flashing unrelated rows.
     } finally {
-      setSharingBusy(false);
+      setRetryingSync(false);
     }
   };
 
@@ -267,7 +363,6 @@ export default function SettingsScreen() {
     circle: CircleSharingOption,
     enabled: boolean
   ): Promise<boolean> => {
-    setCircleBusyId(circle.circleId);
     setCircleSharing((prev) =>
       prev.map((c) =>
         c.circleId === circle.circleId
@@ -277,6 +372,7 @@ export default function SettingsScreen() {
     );
     try {
       const result = await setMyCircleSharing(circle.circleId, enabled);
+      setLocationSyncError(getLastLocationSyncError());
       setPendingCircleIds((prev) => {
         const next = new Set(prev);
         if (result.synced) next.delete(circle.circleId);
@@ -302,8 +398,6 @@ export default function SettingsScreen() {
         confirmLabel: "OK",
       });
       return false;
-    } finally {
-      setCircleBusyId(null);
     }
   };
 
@@ -318,7 +412,6 @@ export default function SettingsScreen() {
         cancelLabel: "Cancel",
         onConfirm: async () => {
           hideDialog();
-          setCircleSheetOpen(false);
           await handleToggleSharing(false);
         },
       });
@@ -424,65 +517,85 @@ export default function SettingsScreen() {
           </TouchableOpacity>
         </SolidSurface>
 
-        {/* Location sharing (T-056) */}
+        {/* Privacy & sharing (T-056) */}
         <View style={styles.sectionLabel}>
-          <Text style={styles.sectionTitle}>Location sharing</Text>
+          <Text style={styles.sectionTitle}>Privacy &amp; sharing</Text>
         </View>
         <SolidSurface style={styles.card} washColor="#FFFFFF" shadowless>
-          <View style={styles.rowInner}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowTitle}>Share my location</Text>
-              <Text style={styles.rowDesc}>
-                When off, this device stops sending your location. Your circle will
-                see that you paused sharing.
-              </Text>
-              <Collapsible open={sharingSyncPending || pendingCircleIds.size > 0}>
-                {sharingSyncPending || pendingCircleIds.size > 0 ? (
-                  connStatus === "offline" ? (
-                    <Text style={styles.syncHint}>
-                      Saved on this device. Will update your circle when you&apos;re back online.
-                    </Text>
-                  ) : (
-                    <TouchableOpacity
-                      activeOpacity={0.7}
-                      disabled={sharingBusy}
-                      onPress={() => void handleRetrySharingSync()}
-                      accessibilityRole="button"
-                      accessibilityLabel="Retry syncing location sharing state"
-                    >
-                      <Text style={styles.syncHint}>
-                        Waiting to sync with your circle. Tap to retry.
-                      </Text>
-                    </TouchableOpacity>
-                  )
-                ) : null}
-              </Collapsible>
-            </View>
-            <Switch
-              value={!sharingPaused}
-              onValueChange={(share) => void handleToggleSharing(share)}
-              disabled={sharingBusy}
-              trackColor={{ false: "rgba(26, 26, 30, 0.25)", true: GLASS_PURPLE }}
-              thumbColor="#FFFFFF"
-              accessibilityLabel="Share my location"
-            />
-          </View>
-          <View style={styles.divider} />
           <TouchableOpacity
             style={styles.navRow}
             activeOpacity={0.75}
             onPress={() => setCircleSheetOpen(true)}
             accessibilityRole="button"
-            accessibilityLabel="Choose which circles can see your location"
+            accessibilityLabel="Manage location sharing and circles"
           >
-            <View style={styles.navIconTile}>
-              <Ionicons name="people-outline" size={20} color={GLASS_PURPLE} />
+            <View
+              style={[
+                styles.navIconTile,
+                sharingPaused && styles.navIconTileMuted,
+              ]}
+            >
+              <Ionicons
+                name={sharingPaused ? "location-outline" : "location"}
+                size={20}
+                color={sharingPaused ? GLASS_INK_MUTED : GLASS_PURPLE}
+              />
             </View>
             <View style={styles.navTextWrap}>
-              <Text style={styles.rowTitle}>Share with</Text>
-              <Text style={styles.navSub}>
-                {formatCircleSharingSummary(circleSharing, sharingPaused)}
+              <Text style={styles.rowTitle}>Location sharing</Text>
+              <Text style={styles.navSub} numberOfLines={1}>
+                {sharingPaused
+                  ? "Paused for all circles"
+                  : circleSharing.length === 0
+                    ? "On · No circles yet"
+                    : (() => {
+                        const enabledCount = circleSharing.filter(
+                          (c) => c.locationSharingEnabled
+                        ).length;
+                        if (enabledCount === 0) return "On · No circles selected";
+                        if (enabledCount === circleSharing.length) {
+                          return circleSharing.length === 1
+                            ? "On · 1 circle"
+                            : `On · All ${circleSharing.length} circles`;
+                        }
+                        return `On · ${enabledCount} of ${circleSharing.length} circles`;
+                      })()}
               </Text>
+              {connStatus === "offline" &&
+              (sharingSyncPending || pendingCircleIds.size > 0) ? (
+                <Text style={styles.syncHint}>Saved offline.</Text>
+              ) : null}
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
+
+          <View style={styles.divider} />
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => setDetailsSheetOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Manage shared battery and speed details"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="options-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Shared details</Text>
+              <Text style={styles.navSub} numberOfLines={1}>
+                {sharingPaused
+                  ? "Paused while location is off"
+                  : !batterySharingPaused && !speedSharingPaused
+                    ? "Battery & speed on"
+                    : batterySharingPaused && speedSharingPaused
+                      ? "Battery & speed paused"
+                      : batterySharingPaused
+                        ? "Battery paused · Speed on"
+                        : "Battery on · Speed paused"}
+              </Text>
+              {connStatus === "offline" && metricSyncPending ? (
+                <Text style={styles.syncHint}>Saved offline.</Text>
+              ) : null}
             </View>
             <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
           </TouchableOpacity>
@@ -756,12 +869,31 @@ export default function SettingsScreen() {
       <CircleSharingSheet
         visible={circleSheetOpen}
         circles={circleSharing}
-        busyCircleId={circleBusyId}
         masterPaused={sharingPaused}
+        retryingSync={retryingSync}
+        masterSyncPending={sharingSyncPending}
+        syncError={locationSyncError}
+        isOffline={connStatus === "offline"}
         pendingCircleIds={pendingCircleIds}
+        onToggleMaster={(share) => void handleToggleSharing(share)}
         onToggleCircle={handleToggleCircleSharing}
         onSelectAll={() => void handleSelectAllCircles()}
+        onRetrySync={() => void handleRetrySharingSync()}
         onClose={() => setCircleSheetOpen(false)}
+      />
+      <SharedDetailsSheet
+        visible={detailsSheetOpen}
+        masterPaused={sharingPaused}
+        batteryPaused={batterySharingPaused}
+        speedPaused={speedSharingPaused}
+        retryingSync={retryingSync}
+        syncPending={metricSyncPending}
+        syncError={metricSyncError}
+        isOffline={connStatus === "offline"}
+        onToggleBattery={(share) => void handleToggleBatterySharing(share)}
+        onToggleSpeed={(share) => void handleToggleSpeedSharing(share)}
+        onRetrySync={() => void handleRetrySharingSync()}
+        onClose={() => setDetailsSheetOpen(false)}
       />
     </View>
   );
@@ -858,6 +990,9 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: GLASS_PURPLE,
   },
+  navIconTileMuted: {
+    backgroundColor: "rgba(26, 26, 30, 0.06)",
+  },
   rowInner: {
     flexDirection: "row",
     alignItems: "center",
@@ -885,12 +1020,6 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(239, 68, 68, 0.10)",
     alignItems: "center",
     justifyContent: "center",
-  },
-  rowDesc: {
-    fontSize: 13,
-    lineHeight: 18,
-    color: GLASS_INK_MUTED,
-    marginTop: 2,
   },
   syncHint: {
     fontSize: 12,

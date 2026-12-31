@@ -4,6 +4,8 @@ export interface ProfileDto {
   phone: string | null;
   avatarUrl: string | null;
   sharingEnabled: boolean;
+  batterySharingEnabled?: boolean;
+  speedSharingEnabled?: boolean;
   email: string | null;
   googlePhotoUrl: string | null;
   googleConnected: boolean;
@@ -38,6 +40,8 @@ export interface DataExportProfile {
   phone: string | null;
   avatarUrl: string | null;
   sharingEnabled: boolean;
+  batterySharingEnabled?: boolean;
+  speedSharingEnabled?: boolean;
   email: string | null;
   googleLinked: boolean;
   updatedAt: string | null;

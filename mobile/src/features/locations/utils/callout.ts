@@ -79,13 +79,17 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
     };
   }
 
+  const speedPaused =
+    member.speedSharingPaused === true ||
+    presence?.speedSharingPaused === true;
+
   if (status === "moving") {
     return {
       iconBg: "#10B981",
       iconName: "navigate-outline",
       label: "On the move",
-      value: ",",
-      sub: batterySub(member),
+      value: speedPaused ? "Speed paused" : ",",
+      sub: batterySub(member, presence),
       live: presence != null,
     };
   }
@@ -96,7 +100,7 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
       iconName: "time-outline",
       label: "Idle",
       value: since ? `Since ${sinceLabel(since)}` : ",",
-      sub: batterySub(member),
+      sub: batterySub(member, presence),
       live: presence != null,
     };
   }
@@ -119,14 +123,22 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
     iconName: DEFAULT_ICON_NAME,
     label: since ? "Last seen" : ",",
     value: since ? sinceLabel(since) : ",",
-    sub: batterySub(member),
+    sub: batterySub(member, presence),
     live: false,
   };
 }
 
-function batterySub(member: MemberLocation): string {
-  if (member.batteryLevel != null) {
-    return `${member.batteryLevel}%${member.isCharging ? " · charging" : ""}`;
+function batterySub(
+  member: MemberLocation,
+  presence: MemberPresence | null
+): string {
+  if (member.batterySharingPaused || presence?.batterySharingPaused) {
+    return "Battery paused";
+  }
+  const level = presence?.batteryLevel ?? member.batteryLevel;
+  const isCharging = presence?.isCharging ?? member.isCharging;
+  if (level != null) {
+    return `${level}%${isCharging ? " · charging" : ""}`;
   }
   return ",";
 }

@@ -139,6 +139,8 @@ export function MembersSheet({
     lastSeenAt: string;
     status?: string;
     sharingPaused?: boolean;
+    batterySharingPaused?: boolean;
+    speedSharingPaused?: boolean;
   }[];
 
   const {
@@ -269,20 +271,31 @@ export function MembersSheet({
             const since = p?.since ?? m.lastSeenAt;
             const lastSeen = p?.lastSeenAt ?? m.lastSeenAt;
             const paused = isSharingPaused(m, p);
+            const batteryPaused =
+              p?.batterySharingPaused === true || m.batterySharingPaused === true;
+            const speedPaused =
+              p?.speedSharingPaused === true || m.speedSharingPaused === true;
             const trackingCopy = describeTrackingStatus(trackingStatus, trackingReason);
-            const battery = p?.batteryLevel ?? m.batteryLevel ?? null;
-            const isCharging = p?.isCharging ?? m.isCharging;
+            const battery = batteryPaused
+              ? null
+              : (p?.batteryLevel ?? m.batteryLevel ?? null);
+            const isCharging = batteryPaused
+              ? false
+              : (p?.isCharging ?? m.isCharging);
             let dotColor = presenceColor(status, paused);
             const role = roles[m.userId];
             const isSelf = m.userId === myUserId;
 
             // Battery subtext (omitted when unknown so there is no blank gap).
             let batteryText: string | null = null;
-            if (battery != null) {
+            if (!paused && batteryPaused) {
+              batteryText = "Battery paused";
+            } else if (battery != null) {
               batteryText = `${Math.round(battery)}%`;
               if (isCharging) batteryText += " charging";
               else if (battery < 20) batteryText += " low";
             }
+            const speedText = !paused && speedPaused ? "Speed paused" : null;
 
             // Distance from you.
             let distanceText: string | null = null;
@@ -304,6 +317,7 @@ export function MembersSheet({
             } else if (!p && checkingPresence) {
               statusText = "Checking location…";
               if (batteryText) metaParts.push(batteryText);
+              if (speedText) metaParts.push(speedText);
               if (distanceText) metaParts.push(distanceText);
             } else if (trackingCopy) {
               dotColor = trackingCopy.stopped ? "#9CA3AF" : dotColor;
@@ -312,28 +326,33 @@ export function MembersSheet({
                 statusDetail = trackingCopy.detail;
               }
               if (batteryText) metaParts.push(batteryText);
+              if (speedText) metaParts.push(speedText);
               if (distanceText) metaParts.push(distanceText);
               if (lastSeen) metaParts.push(`Last seen ${sinceLabel(lastSeen)}`);
             } else if (isStale || status === "offline") {
               dotColor = "#9CA3AF";
               statusText = "Offline or app closed";
               if (batteryText) metaParts.push(batteryText);
+              if (speedText) metaParts.push(speedText);
               if (distanceText) metaParts.push(distanceText);
               if (lastSeen) metaParts.push(`Last seen ${sinceLabel(lastSeen)}`);
             } else if (status === "at_place" && place) {
               statusText = `At ${place.name}`;
               metaParts.push(`Here for ${formatDuration(duration)}`);
               if (batteryText) metaParts.push(batteryText);
+              if (speedText) metaParts.push(speedText);
               if (distanceText) metaParts.push(distanceText);
             } else if (status === "moving") {
               statusText = "On the move";
               if (since) metaParts.push(`Since ${sinceLabel(since)}`);
               if (batteryText) metaParts.push(batteryText);
+              if (speedText) metaParts.push(speedText);
               if (distanceText) metaParts.push(distanceText);
             } else {
               statusText = "Idle";
               if (since) metaParts.push(`Since ${sinceLabel(since)}`);
               if (batteryText) metaParts.push(batteryText);
+              if (speedText) metaParts.push(speedText);
               if (distanceText) metaParts.push(distanceText);
             }
 

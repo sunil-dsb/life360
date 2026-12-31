@@ -1,3 +1,4 @@
+import { useFocusEffect } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -751,17 +752,20 @@ export function SosSheet({
   }, [clearCountdownTimer, clearNoticeTimer]);
 
   // Android hardware back cancels the countdown cleanly instead of closing the sheet
-  // with a timer still running. Registered while locked so it fires before GlassSheet's handler.
-  useEffect(() => {
-    if (!dismissLocked) return undefined;
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (stage === "countdown") {
-        handleCancelCountdown();
-      }
-      return true;
-    });
-    return () => sub.remove();
-  }, [dismissLocked, handleCancelCountdown, stage]);
+  // with a timer still running. Scoped to screen focus so it never swallows back
+  // gestures on routes pushed above the map.
+  useFocusEffect(
+    useCallback(() => {
+      if (!dismissLocked) return undefined;
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        if (stage === "countdown") {
+          handleCancelCountdown();
+        }
+        return true;
+      });
+      return () => sub.remove();
+    }, [dismissLocked, handleCancelCountdown, stage])
+  );
 
   useEffect(() => {
     if (stage !== "countdown") {

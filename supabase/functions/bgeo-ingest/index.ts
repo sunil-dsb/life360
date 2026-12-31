@@ -262,6 +262,28 @@ Deno.serve(async (req: Request) => {
     }
     const userId = userData.user.id;
 
+    // Privacy gate (Stage 1B): never persist locations for an account that
+    // has sharing switched off. 403 (not 200) so the post-pause state is
+    // visible in logs; the engine keeps the batch queued and delivers it
+    // after sharing resumes, by which time the points are pre-pause
+    // recordings only (the app stops the engine the instant sharing pauses,
+    // so no during-pause points exist). A missing profile row is allowed
+    // (matches the clients' `sharing_enabled === false` checks); only an
+    // explicit false blocks.
+    const { data: profile, error: profileError } = await admin
+      .from("profiles")
+      .select("sharing_enabled")
+      .eq("id", userId)
+      .maybeSingle();
+    if (profileError) {
+      console.error("BGeo ingest profile lookup failed:", profileError.message);
+      return jsonResponse({ error: "Ingest failed. Please retry." }, 500);
+    }
+    if (profile?.sharing_enabled === false) {
+      console.log(`bgeo-ingest user=${userId} rejected: sharing paused`);
+      return jsonResponse({ error: "Sharing is paused." }, 403);
+    }
+
     let payload: unknown;
     try {
       payload = await req.json();

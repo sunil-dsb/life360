@@ -39,6 +39,53 @@ export const BGEO_SHADOW_LOCATION_SAMPLE_MIN_INTERVAL_MS = 30_000;
  *   records keeps that never-drained queue bounded during long shadow runs.
  * - geofences — server-side Places checks stay first (Stage 4 moves them).
  */
+/** Stage 1B serving: native uploader → bgeo-ingest (Dev only, needs shadow). */
+export const BGEO_SERVING_ENABLED: boolean =
+  APP_CONFIG.bgeoServingEnabled && BGEO_SHADOW_ENABLED;
+
+function supabaseOrigin(): string {
+  return APP_CONFIG.supabaseUrl.replace(/\/+$/, "");
+}
+
+export interface BgeoServingTokens {
+  accessToken: string;
+  refreshToken?: string | null;
+}
+
+/**
+ * Uploader fields for Stage 1B serving. `headers.Authorization` covers the
+ * live-JS case; the native `authorization` block lets the engine exchange
+ * the refresh token at the Supabase token endpoint on 401/403 so killed-app
+ * uploads survive access-token expiry without a live JS context. Batched
+ * (25 fixes/request) to keep request count sane while moving at 1 s cadence.
+ */
+export function buildBgeoServingFields(tokens: BgeoServingTokens): Config {
+  const origin = supabaseOrigin();
+  return {
+    url: `${origin}/functions/v1/bgeo-ingest`,
+    method: "POST",
+    headers: {
+      apikey: APP_CONFIG.supabasePublishableKey,
+      Authorization: `Bearer ${tokens.accessToken}`,
+    },
+    batchSync: true,
+    maxBatchSize: 25,
+    autoSync: true,
+    authorization: {
+      strategy: "JWT",
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken ?? undefined,
+      refreshUrl: `${origin}/auth/v1/token?grant_type=refresh_token`,
+      refreshHeaders: {
+        apikey: APP_CONFIG.supabasePublishableKey,
+      },
+      refreshPayload: {
+        refresh_token: "{refreshToken}",
+      },
+    },
+  };
+}
+
 export const BGEO_SHADOW_CONFIG: Config = {
   // -1 === DESIRED_ACCURACY_HIGH on the BGeo bridge.
   desiredAccuracy: -1,

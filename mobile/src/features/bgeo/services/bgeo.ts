@@ -8,8 +8,14 @@ import type {
 } from "@dc-bgeo/react-native-background-geolocation";
 
 import { getSharingPaused } from "@/lib/db";
-import { getCurrentUserId } from "@/lib/supabase";
-import { BGEO_SHADOW_CONFIG, BGEO_SHADOW_ENABLED } from "../config";
+import { getCurrentUserId, supabase } from "@/lib/supabase";
+import {
+  BGEO_SERVING_ENABLED,
+  BGEO_SHADOW_CONFIG,
+  BGEO_SHADOW_ENABLED,
+  buildBgeoServingFields,
+  type BgeoServingTokens,
+} from "../config";
 import { getBgeoNative } from "./bgeoNative";
 import {
   flushBgeoShadowCrashCandidates,
@@ -37,8 +43,10 @@ import {
  * toggle, Map resume, and sign-out all stop/start BGeo in the same instant.
  *
  * Everything here is log + local-persist only (aside from the best-effort
- * crash-candidate flush in shadowLog.ts). No BGeo upload URL is configured,
- * no geofences are added, and no event is ever surfaced to the user.
+ * crash-candidate flush in shadowLog.ts). Stage 1B serving (separate Dev
+ * flag) additionally points the native uploader at bgeo-ingest — see
+ * applyServingConfig below. No geofences are added, and no event is ever
+ * surfaced to the user.
  */
 
 let subscriptions: Subscription[] = [];
@@ -46,6 +54,38 @@ let initialized = false;
 let initPromise: Promise<boolean> | null = null;
 let reconcilePromise: Promise<boolean> | null = null;
 let lifecycleRegistered = false;
+let lastServingAccessToken: string | null = null;
+let servingAuthRegistered = false;
+
+async function getServingTokens(): Promise<BgeoServingTokens | null> {
+  const { data } = await supabase.auth.getSession();
+  const session = data.session;
+  if (!session?.access_token) return null;
+  return {
+    accessToken: session.access_token,
+    refreshToken: session.refresh_token ?? null,
+  };
+}
+
+/**
+ * Stage 1B: push uploader URL/headers/tokens into the running engine.
+ * Called at ready() time and again whenever the Supabase access token
+ * rotates, so uploads never keep using a stale JWT while JS is alive.
+ * (Killed-app expiry is covered by the engine's native refresh block.)
+ * Never logs token values.
+ */
+async function applyServingConfig(
+  tokens?: BgeoServingTokens | null
+): Promise<boolean> {
+  if (!BGEO_SERVING_ENABLED || !initialized) return false;
+  const resolved = tokens ?? (await getServingTokens().catch(() => null));
+  if (!resolved?.accessToken) return false;
+  if (resolved.accessToken === lastServingAccessToken) return true;
+  await getBgeoNative().setConfig(buildBgeoServingFields(resolved));
+  lastServingAccessToken = resolved.accessToken;
+  console.log("[BGEO-SERVING] uploader configured (bgeo-ingest)");
+  return true;
+}
 
 async function isSharingPausedFailClosed(): Promise<boolean> {
   try {
@@ -122,6 +162,20 @@ function ensureSubscriptions(): void {
         console.warn("[BGEO-SHADOW] onMotionChange handler failed:", e);
       });
     }),
+    // Native token-refresh outcomes (serving only). Log field names only —
+    // never token values — and never overwrite a native refresh from JS:
+    // the JS session may be staler than the engine's refreshed tokens.
+    ...(BGEO_SERVING_ENABLED
+      ? [
+          getBgeoNative().onAuthorization((event: unknown) => {
+            const keys =
+              event && typeof event === "object"
+                ? Object.keys(event as Record<string, unknown>).join(",")
+                : "none";
+            console.log(`[BGEO-SERVING] onAuthorization fields=${keys}`);
+          }),
+        ]
+      : []),
   ];
 }
 
@@ -139,8 +193,18 @@ export function initBgeoShadow(): Promise<boolean> {
   initPromise = (async () => {
     try {
       ensureSubscriptions();
-      const state = await getBgeoNative().ready(BGEO_SHADOW_CONFIG);
+      const servingTokens = BGEO_SERVING_ENABLED
+        ? await getServingTokens().catch(() => null)
+        : null;
+      const config = servingTokens
+        ? { ...BGEO_SHADOW_CONFIG, ...buildBgeoServingFields(servingTokens) }
+        : BGEO_SHADOW_CONFIG;
+      const state = await getBgeoNative().ready(config);
       initialized = true;
+      if (servingTokens) {
+        lastServingAccessToken = servingTokens.accessToken;
+        console.log("[BGEO-SERVING] uploader configured (bgeo-ingest)");
+      }
       console.log(
         `[BGEO-SHADOW] ready() ok enabled=${state.enabled} ` +
           `crashDetection=${JSON.stringify(BGEO_SHADOW_CONFIG.crashDetection)}`
@@ -257,6 +321,27 @@ export function startBgeoShadow(): Promise<boolean> {
 export function registerBgeoShadowLifecycle(): void {
   if (!BGEO_SHADOW_ENABLED || lifecycleRegistered) return;
   lifecycleRegistered = true;
+  // Stage 1B: keep the native uploader's JWT current while JS is alive.
+  // Lifetime-of-app subscription, registered once (like AppState below).
+  if (BGEO_SERVING_ENABLED && !servingAuthRegistered) {
+    servingAuthRegistered = true;
+    supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session) {
+        lastServingAccessToken = null;
+        return;
+      }
+      if (!initialized) return;
+      void applyServingConfig({
+        accessToken: session.access_token,
+        refreshToken: session.refresh_token ?? null,
+      }).catch((e) =>
+        console.warn(
+          "[BGEO-SERVING] token update failed:",
+          e instanceof Error ? e.message : e
+        )
+      );
+    });
+  }
   // Lifetime-of-app listener, registered once; intentionally never removed.
   AppState.addEventListener("change", (next) => {
     if (next === "active") {

@@ -56,6 +56,13 @@ export const APP_CONFIG = {
   // or shell env) before starting Metro / building the Dev app.
   bgeoShadowEnabled:
     __DEV__ && process.env.EXPO_PUBLIC_BGEO_SHADOW_ENABLED === "1",
+  // Stage 1B serving (Dev builds only): BGeo native uploader targets the
+  // bgeo-ingest Edge Function and writes live/history server-side. Requires
+  // the shadow flag too (see features/bgeo/config.ts). The expo-location
+  // pipeline stays in place as fallback until serving parity is proven.
+  // Enable in Dev with EXPO_PUBLIC_BGEO_SERVING_ENABLED=1 (mobile/.env).
+  bgeoServingEnabled:
+    __DEV__ && process.env.EXPO_PUBLIC_BGEO_SERVING_ENABLED === "1",
   healthCheckIntervalMs: 20_000,
   healthCheckOfflineIntervalMs: 5_000,
 } as const;

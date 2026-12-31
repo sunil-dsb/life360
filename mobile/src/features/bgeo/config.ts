@@ -98,7 +98,12 @@ export const BGEO_SHADOW_CONFIG: Config = {
   debug: false,
   logLevel: 3,
   startOnBoot: false,
-  stopOnTerminate: true,
+  // false: swiping the app from recents must NOT stop tracking — serving
+  // uploads and crash detection have to survive exactly that case (verified
+  // on emulator: with true, onTaskRemoved stops the engine and nothing
+  // wakes it again until relaunch). Privacy is unaffected: pausing sharing
+  // in-app still stops the engine immediately (services/sharing.ts).
+  stopOnTerminate: false,
   maxRecordsToPersist: 1000,
   crashDetection: {
     enabled: true,

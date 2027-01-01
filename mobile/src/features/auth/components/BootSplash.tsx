@@ -19,38 +19,33 @@ export default function BootSplash({
   onLayout?: () => void;
   isReady?: boolean;
 }) {
-  const spin = useMemo(() => new Animated.Value(0), []);
   const rippleScale = useMemo(() => new Animated.Value(0), []);
   const rippleOpacity = useMemo(() => new Animated.Value(1), []);
   const float = useMemo(() => new Animated.Value(0), []);
   const progress = useMemo(() => new Animated.Value(0), []);
   const contentOpacity = useMemo(() => new Animated.Value(0), []);
   const fadeOut = useMemo(() => new Animated.Value(0), []);
+  const lastPctRef = useRef(0);
 
   const [pct, setPct] = useState(0);
-  const started = useRef(false);
   const minTimeReached = useRef(false);
   const completing = useRef(false);
 
-  // Read the animated progress into state so we can show a real percentage.
+  // Read the animated progress into state for the percentage label, throttled
+  // to whole-percent steps that actually change on screen.
   useEffect(() => {
     const sub = progress.addListener(({ value }) => {
-      setPct(Math.round(value * 100));
+      const next = Math.round(value * 100);
+      if (Math.abs(next - lastPctRef.current) >= 2) {
+        lastPctRef.current = next;
+        setPct(next);
+      }
     });
     return () => progress.removeListener(sub);
   }, [progress]);
 
   const start = useCallback(() => {
-    Animated.parallel([
-      Animated.loop(
-        Animated.timing(spin, {
-          toValue: 1,
-          duration: 1400,
-          easing: Easing.inOut(Easing.linear),
-          useNativeDriver: true,
-        }),
-        { iterations: -1 }
-      ),
+    const animations: Animated.CompositeAnimation[] = [
       Animated.loop(
         Animated.sequence([
           Animated.timing(float, {
@@ -74,12 +69,12 @@ export default function BootSplash({
             Animated.timing(rippleScale, {
               toValue: 1,
               duration: 1200,
-              useNativeDriver: false,
+              useNativeDriver: true,
             }),
             Animated.timing(rippleOpacity, {
               toValue: 0,
               duration: 1200,
-              useNativeDriver: false,
+              useNativeDriver: true,
             }),
           ]),
           Animated.delay(600),
@@ -87,12 +82,12 @@ export default function BootSplash({
             Animated.timing(rippleScale, {
               toValue: 0,
               duration: 1,
-              useNativeDriver: false,
+              useNativeDriver: true,
             }),
             Animated.timing(rippleOpacity, {
               toValue: 1,
               duration: 1,
-              useNativeDriver: false,
+              useNativeDriver: true,
             }),
           ]),
           Animated.delay(600),
@@ -105,20 +100,24 @@ export default function BootSplash({
         Animated.timing(contentOpacity, {
           toValue: 1,
           duration: 500,
-          useNativeDriver: false,
+          useNativeDriver: true,
         }),
       ]),
-    ]).start();
-  }, [spin, float, rippleScale, rippleOpacity, contentOpacity]);
+    ];
+    animations.forEach((animation) => animation.start());
+    return () => animations.forEach((animation) => animation.stop());
+  }, [float, rippleScale, rippleOpacity, contentOpacity]);
 
   // Ramp toward 90% while booting; snap to 100% once genuinely ready.
   useEffect(() => {
-    Animated.timing(progress, {
+    const animation = Animated.timing(progress, {
       toValue: isReady ? 1 : 0.9,
       duration: isReady ? 400 : 2500,
       easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
-    }).start();
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => animation.stop();
   }, [progress, isReady]);
 
   const maybeComplete = useCallback(() => {
@@ -130,26 +129,33 @@ export default function BootSplash({
       Animated.timing(fadeOut, {
         toValue: 1,
         duration: FADE_OUT_MS,
-        useNativeDriver: false,
+        useNativeDriver: true,
       }),
-    ]).start(() => {
-      onFinish();
+    ]).start(({ finished }) => {
+      if (finished) onFinish();
     });
   }, [isReady, fadeOut, onFinish]);
 
   useEffect(() => {
-    start();
-    started.current = true;
+    const stop = start();
     const t = setTimeout(() => {
       minTimeReached.current = true;
       maybeComplete();
     }, MIN_DISPLAY_MS);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      stop();
+    };
   }, [start, maybeComplete]);
 
   useEffect(() => {
     if (isReady) maybeComplete();
   }, [isReady, maybeComplete]);
+
+  const progressScale = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 1],
+  });
 
   return (
     <Animated.View
@@ -180,7 +186,14 @@ export default function BootSplash({
             <Text style={styles.tagline}>Keeping your circle close</Text>
           </View>
           <View style={styles.progressTrack}>
-            <Animated.View style={[styles.progressFill, { width: progress.interpolate({ inputRange: [0, 1], outputRange: [0, 200] }) }]} />
+            <Animated.View
+              style={[
+                styles.progressFill,
+                {
+                  transform: [{ scaleX: progressScale }],
+                },
+              ]}
+            />
           </View>
           <Text style={styles.pct}>{pct}%</Text>
         </Animated.View>
@@ -277,9 +290,11 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   progressFill: {
+    width: 200,
     height: 4,
     backgroundColor: "#FFFFFF",
     borderRadius: 2,
+    transformOrigin: "left",
   },
   pct: {
     marginTop: 10,

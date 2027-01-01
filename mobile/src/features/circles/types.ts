@@ -1,7 +1,10 @@
+import type { CircleIcon } from "./constants/circleIcons";
+
 export interface Circle {
   id: string;
   name: string;
   inviteCode: string;
+  icon?: CircleIcon;
   createdBy: string;
   createdAt: string;
   members?: { userId: string }[];

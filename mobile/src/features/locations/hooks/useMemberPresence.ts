@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { APP_CONFIG } from "@/lib/config";
+import {
+  getDevDummyPresence,
+  isDevDummyUserId,
+} from "@/features/locations/dev/devSimulatorStore";
 import { getUserPresence } from "@/features/locations/services/locations";
+import { useLocationStore } from "@/features/locations/store/locationStore";
 import type { MemberPresence } from "@/features/locations/types";
 
 /**
@@ -19,11 +24,22 @@ export function useMemberPresence(userId: string | null) {
 
   const load = useCallback(async () => {
     if (!userId || inFlightRef.current) return;
+    if (isDevDummyUserId(userId)) {
+      if (mountedRef.current) setPresence(getDevDummyPresence(userId));
+      return;
+    }
     inFlightRef.current = true;
     setLoading(true);
     setError(null);
     try {
+      const observedAt = Date.now();
       const data = await getUserPresence(userId);
+      const locStore = useLocationStore.getState();
+      locStore.setMemberSharingPaused(userId, data.sharingPaused === true, observedAt);
+      locStore.setMemberMetricSharing(userId, {
+        batterySharingPaused: data.batterySharingPaused === true,
+        speedSharingPaused: data.speedSharingPaused === true,
+      });
       if (mountedRef.current) setPresence(data);
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));

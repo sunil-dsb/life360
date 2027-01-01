@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta name="googlebot" content="noindex, nofollow, noarchive" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#240047" />
+    <title>SafeCordon Live Location</title>
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.2/dist/maplibre-gl.css"
+      crossorigin="anonymous"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main id="app" class="app">
+      <div id="map" class="map" aria-label="Live location map"></div>
+
+      <header id="top-bar" class="top-bar hidden" aria-live="polite">
+        <div class="top-identity">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="10" fill="#FFFFFF" />
+              <path d="M12 5a7 7 0 0 0 0 14V5Z" fill="#10B981" />
+              <circle cx="12" cy="12" r="7" stroke="#240047" stroke-width="1.6" />
+            </svg>
+          </div>
+          <div class="top-text">
+            <div class="status-row">
+              <span id="status-dot" class="status-dot live"></span>
+              <span id="status-label" class="status-label">LIVE</span>
+            </div>
+            <h1 id="sender-title" class="sender-title">Live location</h1>
+          </div>
+        </div>
+        <div id="timer-pill" class="timer-pill" aria-label="Time remaining">--:--</div>
+      </header>
+
+      <button
+        id="recenter-btn"
+        class="recenter-btn hidden"
+        type="button"
+        aria-label="Recenter map"
+        title="Recenter"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+          <circle cx="12" cy="12" r="7" opacity="0.35" />
+        </svg>
+      </button>
+
+      <section id="bottom-card" class="bottom-card hidden" aria-live="polite">
+        <div id="notice-banner" class="notice-banner hidden"></div>
+        <div class="bottom-main">
+          <div class="bottom-info">
+            <p id="primary-readout" class="primary-readout">Live location</p>
+            <p id="freshness-text" class="freshness-text">Waiting for update...</p>
+          </div>
+          <span id="accuracy-badge" class="accuracy-badge hidden">Approximate</span>
+        </div>
+        <p class="privacy-note">
+          Private temporary link. Only first name and live position are shared until this link ends.
+        </p>
+      </section>
+
+      <section id="state-screen" class="state-screen" aria-live="polite">
+        <div class="state-card">
+          <div id="state-icon" class="state-icon loading" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="10" fill="#7C3AED" fill-opacity="0.14" />
+              <path d="M12 7a5 5 0 0 0 0 10V7Z" fill="#7C3AED" />
+              <circle cx="12" cy="12" r="5" stroke="#4B2188" stroke-width="1.6" />
+            </svg>
+          </div>
+          <h2 id="state-title" class="state-title">Connecting...</h2>
+          <p id="state-message" class="state-message">
+            Checking this SafeCordon live location link.
+          </p>
+          <button id="retry-btn" class="retry-btn hidden" type="button">Try again</button>
+        </div>
+      </section>
+    </main>
+
+    <script
+      src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.2/dist/maplibre-gl.js"
+      crossorigin="anonymous"
+    ></script>
+    <script src="./config.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

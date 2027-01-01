@@ -1,0 +1,7 @@
+{
+  "name": "sos-alarm",
+  "version": "1.0.0",
+  "description": "Native Android SOS alarm playback for SafeCordon",
+  "main": "index.ts",
+  "private": true
+}

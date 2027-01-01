@@ -2,7 +2,7 @@
   "expo": {
     "name": "SafeCordon",
     "slug": "safecordon",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -21,12 +21,23 @@
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_BACKGROUND_LOCATION",
+        "CAMERA",
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_LOCATION",
+        "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "ACCESS_NOTIFICATION_POLICY",
+        "ACTIVITY_RECOGNITION",
         "POST_NOTIFICATIONS",
+        "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "WAKE_LOCK"
       ],
-      "package": "com.safecordon.app"
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
+      "package": "com.safecordon.app",
+      "versionCode": 2,
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -35,9 +46,37 @@
       "@maplibre/maplibre-react-native",
       "expo-sqlite",
       "expo-router",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/android-icon-foreground.png",
+          "color": "#240047",
+          "defaultChannel": "default",
+          "enableRemoteNotifications": true,
+          "sounds": [
+            "./assets/sounds/sos_alarm.mp3"
+          ]
+        }
+      ],
       "expo-task-manager",
       "expo-system-ui",
+      [
+        "@dc-bgeo/react-native-background-geolocation",
+        {
+          "locationWhenInUsePermission": "Allow SafeCordon to use your location to show where you are.",
+          "locationAlwaysAndWhenInUsePermission": "Allow SafeCordon to use your location in the background to keep tracking while the app is closed.",
+          "motionPermission": "Allow SafeCordon to use motion activity to detect when you start and stop moving."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow SafeCordon to access your location while using the app to show you and your circle on the map.",
+          "locationAlwaysAndWhenInUsePermission": "Allow SafeCordon to access your location at all times so your circle stays updated and you receive arrival alerts even when the app is closed.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isIosBackgroundLocationEnabled": false
+        }
+      ],
       [
         "expo-splash-screen",
         {
@@ -53,6 +92,22 @@
         }
       ],
       "expo-font",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SafeCordon to access your camera to scan invite QR codes",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow SafeCordon to choose a profile photo from your library."
+        }
+      ],
+      "./plugins/withAndroidLongPathFix",
+      "./plugins/withDevPackageSuffix",
       "@react-native-google-signin/google-signin"
     ]
   }

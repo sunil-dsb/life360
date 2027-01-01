@@ -6,6 +6,8 @@ export interface Place {
   lng: number;
   radiusMeters: number;
   createdAt: string;
+  assignedToAll: boolean;
+  assignedMemberIds: string[];
 }
 
 export interface CreatePlaceInput {
@@ -14,4 +16,6 @@ export interface CreatePlaceInput {
   lat: number;
   lng: number;
   radiusMeters?: number;
+  assignedToAll?: boolean;
+  assignedMemberIds?: string[];
 }

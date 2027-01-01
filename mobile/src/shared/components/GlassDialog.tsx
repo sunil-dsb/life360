@@ -7,29 +7,27 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { BlurView } from "expo-blur";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useMemo } from "react";
 
 import {
-  GLASS_BUTTON_WASH,
-  GLASS_BUTTON_WASH_PURPLE,
-  GLASS_CARD_WASH,
+  BUTTON_INK_DARK,
+  BUTTON_RADIUS,
+  elevatedButtonStyle,
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_INK_ON_PURPLE,
   GLASS_PURPLE,
   GLASS_RADIUS_LG,
-  GLASS_RADIUS_MD,
   GLASS_RADIUS_SM,
   GLASS_RED,
   GLASS_GREEN,
   glassShadow,
 } from "@/shared/theme/glass";
 
-type GlassDialogTone = "default" | "danger" | "success";
+export type GlassDialogTone = "default" | "danger" | "success";
 
-type GlassDialogProps = {
+export type GlassDialogProps = {
   visible: boolean;
   icon?: keyof typeof Ionicons.glyphMap;
   tone?: GlassDialogTone;
@@ -101,20 +99,12 @@ export function GlassDialog({
       >
         <Pressable
           // The outer pressable absorbs backdrop tap propagation
+          style={styles.cardPressable}
           onPress={() => {
             /* absorb taps on the card so they don't dismiss */
           }}
         >
-          <BlurView
-            intensity={60}
-            tint="default"
-            blurMethod="dimezisBlurViewSdk31Plus"
-            style={styles.card}
-            accessibilityRole="alert"
-          >
-            {/* White wash to make the tint visible above the blur */}
-            <View style={styles.cardWash} />
-
+          <View style={styles.card} accessibilityRole="alert">
             {/* Icon chip */}
             {icon && (
               <View style={[styles.iconChip, iconWash]}>
@@ -160,14 +150,21 @@ export function GlassDialog({
                   disabled={loading}
                   activeOpacity={0.7}
                 >
-                  <Text style={styles.cancelText}>{cancelLabel}</Text>
+                  <Text
+                    style={styles.cancelText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
+                    {cancelLabel}
+                  </Text>
                 </TouchableOpacity>
               ) : null}
               {confirmLabel && onConfirm ? (
                 <TouchableOpacity
                   style={[
                     styles.button,
-                    { backgroundColor: accent === GLASS_RED ? "rgba(239, 68, 68, 0.15)" : GLASS_BUTTON_WASH_PURPLE },
+                    elevatedButtonStyle(tone === "danger" ? "danger" : "primary", "compact"),
                     isSingleButton && styles.buttonFull,
                     loading && styles.buttonDisabled,
                   ]}
@@ -176,16 +173,16 @@ export function GlassDialog({
                   activeOpacity={0.7}
                 >
                   {loading ? (
-                    <ActivityIndicator
-                      size="small"
-                      color={accent === GLASS_RED ? GLASS_RED : GLASS_INK_ON_PURPLE}
-                    />
+                    <ActivityIndicator size="small" color={GLASS_INK_ON_PURPLE} />
                   ) : (
                     <Text
                       style={[
                         styles.confirmText,
-                        { color: accent === GLASS_RED ? GLASS_RED : GLASS_INK_ON_PURPLE },
+                        { color: GLASS_INK_ON_PURPLE },
                       ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.85}
                     >
                       {confirmLabel}
                     </Text>
@@ -193,7 +190,7 @@ export function GlassDialog({
                 </TouchableOpacity>
               ) : null}
             </View>
-          </BlurView>
+          </View>
         </Pressable>
       </Pressable>
     </Modal>
@@ -203,23 +200,23 @@ export function GlassDialog({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(10, 8, 24, 0.38)",
+    backgroundColor: "rgba(10, 8, 24, 0.50)",
     justifyContent: "center",
     alignItems: "center",
     padding: 24,
   },
-  card: {
+  cardPressable: {
     width: "100%",
     maxWidth: 340,
+  },
+  card: {
+    width: "100%",
+    backgroundColor: "#FFFFFF",
     borderRadius: GLASS_RADIUS_LG,
     padding: 24,
     alignItems: "center",
     overflow: "hidden",
-    ...glassShadow(12),
-  },
-  cardWash: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: GLASS_CARD_WASH,
+    ...glassShadow(16),
   },
   iconChip: {
     width: 44,
@@ -274,11 +271,11 @@ const styles = StyleSheet.create({
   button: {
     flex: 1,
     paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: GLASS_RADIUS_MD,
+    paddingHorizontal: 12,
+    borderRadius: BUTTON_RADIUS,
     alignItems: "center",
     justifyContent: "center",
-    minHeight: 44,
+    minHeight: 46,
   },
   buttonFull: {
     flex: 0,
@@ -288,16 +285,17 @@ const styles = StyleSheet.create({
     opacity: 0.55,
   },
   cancelButton: {
-    backgroundColor: GLASS_BUTTON_WASH,
-    ...glassShadow(4),
+    ...elevatedButtonStyle("secondary", "compact"),
   },
   cancelText: {
     fontSize: 15,
     fontWeight: "600",
-    color: GLASS_INK,
+    color: BUTTON_INK_DARK,
+    textAlign: "center",
   },
   confirmText: {
     fontSize: 15,
     fontWeight: "600",
+    textAlign: "center",
   },
 });

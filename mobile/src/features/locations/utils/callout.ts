@@ -5,6 +5,8 @@
  * stale , the map is never a blank bubble.
  */
 import { formatDuration, sinceLabel, placeKindFromName } from "./geo";
+import { isSharingPaused } from "./sharing";
+import { describeTrackingStatus } from "./trackingStatus";
 import type { MemberLocation, MemberPresence } from "../types";
 
 export interface CalloutContent {
@@ -29,7 +31,41 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
   const place = presence?.place;
   const duration = presence?.durationMinutes ?? 0;
   const since = presence?.since ?? member.lastSeenAt;
+  const lastSeen = presence?.lastSeenAt ?? member.lastSeenAt;
   const status = presence?.status ?? member.status;
+  const trackingStatus = presence?.trackingStatus ?? member.trackingStatus;
+  const trackingReason = presence?.trackingReason ?? member.trackingReason;
+
+  const trackingCopy = describeTrackingStatus(trackingStatus, trackingReason);
+  if (trackingCopy) {
+    const isPaused = trackingReason === "sharing_paused";
+    return {
+      iconBg: isPaused ? "#7C3AED" : "#9CA3AF",
+      iconName: isPaused
+        ? "pause-circle-outline"
+        : trackingCopy.title.startsWith("Offline")
+          ? "wifi-outline"
+          : trackingCopy.stopped
+            ? "alert-circle-outline"
+            : "time-outline",
+      label: trackingCopy.title,
+      value: lastSeen ? `Last seen ${sinceLabel(lastSeen)}` : "No recent location",
+      sub: trackingCopy.detail,
+      live: false,
+    };
+  }
+
+  if (isSharingPaused(member, presence)) {
+    const time = sinceLabel(presence?.lastSeenAt ?? member.lastSeenAt);
+    return {
+      iconBg: "#7C3AED",
+      iconName: "pause-circle",
+      label: "Sharing paused",
+      value: time ? `Last seen ${time}` : "Location hidden",
+      sub: "Location sharing is turned off on their device.",
+      live: false,
+    };
+  }
 
   if (place) {
     const kind = place.kind ?? placeKindFromName(place.name ?? "");
@@ -43,13 +79,17 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
     };
   }
 
+  const speedPaused =
+    member.speedSharingPaused === true ||
+    presence?.speedSharingPaused === true;
+
   if (status === "moving") {
     return {
       iconBg: "#10B981",
       iconName: "navigate-outline",
       label: "On the move",
-      value: ",",
-      sub: batterySub(member),
+      value: speedPaused ? "Speed paused" : ",",
+      sub: batterySub(member, presence),
       live: presence != null,
     };
   }
@@ -60,7 +100,7 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
       iconName: "time-outline",
       label: "Idle",
       value: since ? `Since ${sinceLabel(since)}` : ",",
-      sub: batterySub(member),
+      sub: batterySub(member, presence),
       live: presence != null,
     };
   }
@@ -69,9 +109,9 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
     return {
       iconBg: "#9CA3AF",
       iconName: "wifi-outline",
-      label: "Offline",
+      label: "Offline or app closed",
       value: since ? `Last seen ${sinceLabel(since)}` : "Last seen",
-      sub: batterySub(member),
+      sub: "Their device is offline or the SafeCordon app is closed.",
       live: false,
     };
   }
@@ -83,14 +123,22 @@ export function buildCallout(member: MemberLocation, presence: MemberPresence | 
     iconName: DEFAULT_ICON_NAME,
     label: since ? "Last seen" : ",",
     value: since ? sinceLabel(since) : ",",
-    sub: batterySub(member),
+    sub: batterySub(member, presence),
     live: false,
   };
 }
 
-function batterySub(member: MemberLocation): string {
-  if (member.batteryLevel != null) {
-    return `${member.batteryLevel}%${member.isCharging ? " · charging" : ""}`;
+function batterySub(
+  member: MemberLocation,
+  presence: MemberPresence | null
+): string {
+  if (member.batterySharingPaused || presence?.batterySharingPaused) {
+    return "Battery paused";
+  }
+  const level = presence?.batteryLevel ?? member.batteryLevel;
+  const isCharging = presence?.isCharging ?? member.isCharging;
+  if (level != null) {
+    return `${level}%${isCharging ? " · charging" : ""}`;
   }
   return ",";
 }

@@ -1,5 +1,4 @@
 import { StyleSheet, View, ViewStyle } from "react-native";
-import { BlurTargetView } from "expo-blur";
 import React, { createContext, useContext, useRef } from "react";
 
 type GlassBlurTargetContextValue = {
@@ -10,21 +9,10 @@ const GlassBlurTargetContext =
   createContext<GlassBlurTargetContextValue | null>(null);
 
 /**
- * Holds the BlurTargetView ref so every GlassSurface in the overlay stack can
- * share a single capture target on Android 12+.
+ * Overlay host wrapping the map layer and its floating controls.
  *
- * The BlurTargetView (the capture target) must wrap ONLY the map layer, while
- * every GlassSurface overlay is a sibling child of this provider so it can
- * read the shared target ref via useGlassBlurTarget().
- *
- * Usage:
- *   <GlassBlurTarget background={<Map ... />} style={styles.mapFill}>
- *     <GlassIconButton ... />   <- shares the map as its blur target
- *     <GlassSheet ... />        <- shares the map as its blur target
- *   </GlassBlurTarget>
- *
- * Put this as high as reasonable (around the map + floating controls). If a
- * GlassSurface needs a different target, pass `blurTargetRef` directly.
+ * Kept as a plain View stack (no native BlurTargetView capture) so MapLibre
+ * and floating sheets animate smoothly on Android with crisp solid surfaces.
  */
 type GlassBlurTargetProps = {
   children: React.ReactNode;
@@ -40,10 +28,10 @@ export function GlassBlurTarget({
   const targetRef = useRef<React.ElementRef<typeof View> | null>(null);
   return (
     <View style={[StyleSheet.absoluteFill, ...(style ? [style] : [])]}>
-      <BlurTargetView ref={targetRef} style={StyleSheet.absoluteFill}>
+      <View ref={targetRef} style={StyleSheet.absoluteFill} collapsable={false}>
         {background}
-      </BlurTargetView>
-      <View style={StyleSheet.absoluteFill}>
+      </View>
+      <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
         <GlassBlurTargetContext.Provider value={{ targetRef }}>
           {children}
         </GlassBlurTargetContext.Provider>

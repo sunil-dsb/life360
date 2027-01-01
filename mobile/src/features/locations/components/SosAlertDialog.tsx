@@ -1,4 +1,5 @@
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   StyleSheet,
@@ -7,25 +8,35 @@ import {
   View,
   Vibration,
 } from "react-native";
-import { BlurView } from "expo-blur";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import Animated, { useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
-import React, { useEffect, useMemo, useState } from "react";
+import Animated, {
+  cancelAnimation,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from "react-native-reanimated";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useMotionPreference } from "@/shared/motion/MotionProvider";
 
 import {
+  BUTTON_INK_ROSE,
+  BUTTON_RADIUS,
+  elevatedButtonStyle,
   GLASS_INK,
   GLASS_INK_MUTED,
   GLASS_RED,
   GLASS_RADIUS_LG,
-  GLASS_RADIUS_MD,
+  GLASS_CARD_WASH,
   glassShadow,
 } from "@/shared/theme/glass";
 import { haversineMeters } from "@/features/locations/utils/geo";
 import { useReverseGeocode } from "@/features/locations/hooks/useReverseGeocode";
 
 type SosAlert = {
+  eventId?: string | null;
   userId: string;
   displayName: string | null;
+  circleName?: string | null;
   lat: number;
   lng: number;
   receivedAt: number;
@@ -39,6 +50,7 @@ type SosAlertDialogProps = {
   myLng: number | null;
   onDismiss: () => void;
   onViewOnMap: (alert: SosAlert) => void;
+  onCancelSos?: (alert: SosAlert) => Promise<void> | void;
 };
 
 /**
@@ -62,11 +74,24 @@ export function SosAlertDialog({
   myLng,
   onDismiss,
   onViewOnMap,
+  onCancelSos,
 }: SosAlertDialogProps) {
   const { address } = useReverseGeocode(
     alert?.lat ?? null,
     alert?.lng ?? null,
   );
+  const alertKey = alert
+    ? `${alert.eventId ?? alert.userId}:${alert.receivedAt}`
+    : "";
+  // Cancel state is scoped to the current alert without a reset effect.
+  const [cancelState, setCancelState] = useState<{
+    key: string;
+    busy: boolean;
+    error: string | null;
+  } | null>(null);
+  const cancelBusy = cancelState?.key === alertKey && cancelState.busy;
+  const cancelError =
+    cancelState?.key === alertKey ? cancelState.error : null;
   const distanceMeters = useMemo(() => {
     if (!alert || myLat == null || myLng == null) return null;
     return haversineMeters(myLat, myLng, alert.lat, alert.lng);
@@ -74,13 +99,16 @@ export function SosAlertDialog({
 
   // Pulse ring on the SOS badge while the dialog is visible.
   const pulse = useSharedValue(1);
+  const reduceMotion = useMotionPreference();
   useEffect(() => {
-    if (visible) {
+    if (visible && !reduceMotion) {
       pulse.value = withRepeat(withTiming(1.6, { duration: 1400 }), -1, true);
     } else {
+      cancelAnimation(pulse);
       pulse.value = 1;
     }
-  }, [visible, pulse]);
+    return () => cancelAnimation(pulse);
+  }, [visible, pulse, reduceMotion]);
 
   // Vibrate once when the alert first becomes visible.
   const announcedRef = React.useRef(false);
@@ -94,6 +122,8 @@ export function SosAlertDialog({
 
   const [whenText, setWhenText] = useState<string>("just now");
   useEffect(() => {
+    // Do not keep a one-second timer alive while the dialog is hidden.
+    if (!visible) return undefined;
     const tick = () => {
       if (!alert) {
         setWhenText("just now");
@@ -102,14 +132,13 @@ export function SosAlertDialog({
       const delta = Date.now() - alert.receivedAt;
       setWhenText(delta < 10000 ? "just now" : `${Math.round(delta / 1000)}s ago`);
     };
-    // Defer the first tick so setState isn't synchronous in the effect body.
     const handle = setTimeout(tick, 0);
     const interval = setInterval(tick, 1000);
     return () => {
       clearTimeout(handle);
       clearInterval(interval);
     };
-  }, [alert]);
+  }, [alert, visible]);
 
   const senderName = alert?.displayName ?? "A circle member";
   const distanceText = distanceMeters != null
@@ -119,6 +148,128 @@ export function SosAlertDialog({
     : null;
 
   const isSelf = myUserId ? myUserId === alert?.userId : false;
+
+  const handleCancelSos = useCallback(async () => {
+    if (!alert || !onCancelSos || cancelBusy) return;
+    setCancelState({ key: alertKey, busy: true, error: null });
+    try {
+      await onCancelSos(alert);
+      setCancelState({ key: alertKey, busy: false, error: null });
+    } catch (e) {
+      setCancelState({
+        key: alertKey,
+        busy: false,
+        error:
+          e instanceof Error ? e.message : "Could not cancel SOS. Please try again.",
+      });
+    }
+  }, [alert, alertKey, onCancelSos, cancelBusy]);
+
+  const renderCard = () => {
+    const cardChildren = (
+      <>
+        {/* Pulsing SOS badge */}
+        <Animated.View style={[styles.iconChip, { transform: [{ scale: pulse }] }]}>
+          <Ionicons name="alert-circle-outline" size={30} color={GLASS_RED} />
+        </Animated.View>
+
+        <View style={styles.headerRow}>
+          <View style={styles.browGroup}>
+            <Text style={styles.brow} accessibilityRole="none">
+              🚨 SOS
+            </Text>
+            {alert?.circleName?.trim() ? (
+              <View style={styles.circleBadge}>
+                <Text style={styles.circleBadgeText} numberOfLines={1}>
+                  {alert.circleName.trim()}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+          <Text style={styles.closeHint} accessibilityLabel="Dismiss alert">
+            Dismiss
+          </Text>
+        </View>
+
+        <Text style={styles.title}>
+          {senderName} needs help
+        </Text>
+
+        <View style={styles.metaRow}>
+          <Text style={styles.metaLabel}>At</Text>
+          <Text style={styles.metaValue}>{address ?? "location unavailable"}</Text>
+        </View>
+        {distanceText ? (
+          <View style={styles.metaRow}>
+            <Text style={styles.metaLabel}>Distance</Text>
+            <Text style={styles.metaValue}>{distanceText}</Text>
+          </View>
+        ) : null}
+        <View style={styles.metaRow}>
+          <Text style={styles.metaLabel}>Received</Text>
+          <Text style={styles.metaValue}>{whenText}</Text>
+        </View>
+
+        <View style={styles.buttonRow}>
+          <TouchableOpacity
+            style={[styles.button, styles.primaryButton]}
+            onPress={() => {
+              if (!alert) return;
+              onViewOnMap(alert);
+            }}
+            activeOpacity={0.8}
+            disabled={isSelf}
+          >
+            <Text style={styles.primaryText}>{isSelf ? "It's you" : "View on map"}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.button, styles.secondaryButton]}
+            onPress={onDismiss}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.secondaryText}>Dismiss</Text>
+          </TouchableOpacity>
+        </View>
+        {onCancelSos && !isSelf ? (
+          <>
+            {cancelError ? (
+              <Text style={styles.cancelError}>{cancelError}</Text>
+            ) : null}
+            <TouchableOpacity
+              style={styles.cancelSosButton}
+              onPress={() => void handleCancelSos()}
+              activeOpacity={0.8}
+              disabled={cancelBusy}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel SOS for everyone"
+            >
+              <View style={styles.cancelSosRow}>
+                {cancelBusy ? (
+                  <ActivityIndicator size="small" color={GLASS_RED} />
+                ) : null}
+                <Text style={styles.cancelSosText}>Cancel SOS for everyone</Text>
+              </View>
+            </TouchableOpacity>
+          </>
+        ) : null}
+      </>
+    );
+
+    return (
+      <View
+        style={[
+          styles.card,
+          styles.redHairline,
+          { backgroundColor: GLASS_CARD_WASH },
+        ]}
+        accessibilityRole="alert"
+        accessible
+        accessibilityLabel={`SOS from ${senderName}`}
+      >
+        {cardChildren}
+      </View>
+    );
+  };
 
   return (
     <Modal
@@ -138,71 +289,7 @@ export function SosAlertDialog({
           // Absorb card taps so they don't dismiss via the backdrop.
           onPress={() => {}}
         >
-          <BlurView
-            intensity={60}
-            tint="default"
-            blurMethod="dimezisBlurViewSdk31Plus"
-            style={[styles.card, styles.redHairline]}
-            accessibilityRole="alert"
-            accessible
-            accessibilityLabel={`SOS from ${senderName}`}
-          >
-            <View style={styles.cardWash} />
-
-            {/* Pulsing SOS badge */}
-            <Animated.View style={[styles.iconChip, { transform: [{ scale: pulse }] }]}>
-              <Ionicons name="alert-circle-outline" size={30} color={GLASS_RED} />
-            </Animated.View>
-
-            <View style={styles.headerRow}>
-              <Text style={styles.brow} accessibilityRole="none">
-                🚨 SOS
-              </Text>
-              <Text style={styles.closeHint} accessibilityLabel="Dismiss alert">
-                Dismiss
-              </Text>
-            </View>
-
-            <Text style={styles.title}>
-              {senderName} needs help
-            </Text>
-
-            <View style={styles.metaRow}>
-              <Text style={styles.metaLabel}>At</Text>
-              <Text style={styles.metaValue}>{address ?? "location unavailable"}</Text>
-            </View>
-            {distanceText ? (
-              <View style={styles.metaRow}>
-                <Text style={styles.metaLabel}>Distance</Text>
-                <Text style={styles.metaValue}>{distanceText}</Text>
-              </View>
-            ) : null}
-            <View style={styles.metaRow}>
-              <Text style={styles.metaLabel}>Received</Text>
-              <Text style={styles.metaValue}>{whenText}</Text>
-            </View>
-
-            <View style={styles.buttonRow}>
-              <TouchableOpacity
-                style={[styles.button, styles.primaryButton]}
-                onPress={() => {
-                  if (!alert) return;
-                  onViewOnMap(alert);
-                }}
-                activeOpacity={0.8}
-                disabled={isSelf}
-              >
-                <Text style={styles.primaryText}>{isSelf ? "It's you" : "View on map"}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.button, styles.secondaryButton]}
-                onPress={onDismiss}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.secondaryText}>Dismiss</Text>
-              </TouchableOpacity>
-            </View>
-          </BlurView>
+          {renderCard()}
         </Pressable>
       </Pressable>
     </Modal>
@@ -230,10 +317,6 @@ const styles = StyleSheet.create({
     borderTopWidth: 2,
     borderTopColor: GLASS_RED,
   },
-  cardWash: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: "rgba(255, 255, 255, 0.80)",
-  },
   iconChip: {
     width: 64,
     height: 64,
@@ -253,12 +336,30 @@ const styles = StyleSheet.create({
     width: "100%",
     marginBottom: 4,
   },
+  browGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    flexShrink: 1,
+  },
   brow: {
     fontSize: 12,
     fontWeight: "800",
     color: GLASS_RED,
     letterSpacing: 1,
     textTransform: "uppercase",
+  },
+  circleBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: "rgba(239, 68, 68, 0.10)",
+    maxWidth: 140,
+  },
+  circleBadgeText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: GLASS_RED,
   },
   closeHint: {
     fontSize: 14,
@@ -299,29 +400,53 @@ const styles = StyleSheet.create({
   button: {
     flex: 1,
     paddingVertical: 14,
-    borderRadius: GLASS_RADIUS_MD,
+    borderRadius: BUTTON_RADIUS,
     alignItems: "center",
     justifyContent: "center",
     minHeight: 48,
   },
   primaryButton: {
-    backgroundColor: GLASS_RED,
-    ...glassShadow(6),
+    ...elevatedButtonStyle("danger", "compact"),
   },
   primaryText: {
     fontSize: 15,
-    fontWeight: "700",
+    fontWeight: "600",
     color: "#FFFFFF",
   },
   secondaryButton: {
-    backgroundColor: "rgba(239, 68, 68, 0.10)",
-    borderWidth: 1,
-    borderColor: "rgba(239, 68, 68, 0.30)",
+    ...elevatedButtonStyle("rose", "compact"),
   },
   secondaryText: {
     fontSize: 15,
+    fontWeight: "600",
+    color: BUTTON_INK_ROSE,
+  },
+  cancelError: {
+    fontSize: 12,
+    color: GLASS_RED,
+    textAlign: "center",
+    marginTop: 10,
+  },
+  // keep the cancel button geometry stable when the error appears
+  cancelSosButton: {
+    marginTop: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 36,
+  },
+  cancelSosRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  cancelSosText: {
+    fontSize: 14,
     fontWeight: "700",
     color: GLASS_RED,
+    textDecorationLine: "underline",
   },
 });
 

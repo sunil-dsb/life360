@@ -1,12 +1,19 @@
 import { create } from "zustand";
 
 import { getCircleId } from "@/lib/db";
-import { supabase } from "@/lib/supabase";
+import { supabase, syncRealtimeAuth } from "@/lib/supabase";
+import {
+  isDeviceLoginSyncInProgress,
+  syncCurrentDevice,
+} from "@/features/settings/services/devices";
+import { clearEmergencyContactsCache } from "@/features/settings/services/emergencyContacts";
+import { signOutUser } from "../services/auth";
 import type { UserIdentity } from "../types";
 
 interface AuthState {
   userId: string | null;
   displayName: string | null;
+  avatarUrl: string | null;
   activeCircleId: string | null;
   status: "idle" | "loading" | "ready";
   isAuthenticated: boolean;
@@ -14,6 +21,7 @@ interface AuthState {
   mapReady: boolean;
   setUserIdentity: (identity: UserIdentity) => void;
   setDisplayName: (displayName: string) => void;
+  setAvatarUrl: (avatarUrl: string | null) => void;
   setActiveCircleId: (circleId: string | null) => void;
   clearAuth: () => void;
   bootstrap: () => Promise<void>;
@@ -39,7 +47,7 @@ async function resolveUserState(
   user?: { user_metadata?: Record<string, unknown> } | null
 ) {
   const [{ data: profile }, { data: memberships }, savedCircleId] = await Promise.all([
-    supabase.from("profiles").select("display_name").eq("id", userId).maybeSingle(),
+    supabase.from("profiles").select("display_name, avatar_url").eq("id", userId).maybeSingle(),
     supabase
       .from("circle_members")
       .select("circle_id")
@@ -71,10 +79,17 @@ async function resolveUserState(
   }
 
   const displayName = trimmedProfileName ?? fallbackName;
+  const profileAvatar = (profile as any)?.avatar_url as string | null | undefined;
+  const metaPhoto = user?.user_metadata?.avatar_url ?? user?.user_metadata?.picture;
+  const avatarUrl =
+    (typeof profileAvatar === "string" && profileAvatar.trim()) ||
+    (typeof metaPhoto === "string" && metaPhoto.trim()) ||
+    null;
 
   return {
     userId,
     displayName,
+    avatarUrl,
     activeCircleId,
     isAuthenticated: true,
     hasCompletedOnboarding: !!displayName && !!activeCircleId,
@@ -84,6 +99,7 @@ async function resolveUserState(
 export const useAuthStore = create<AuthState>((set, get) => ({
   userId: null,
   displayName: null,
+  avatarUrl: null,
   activeCircleId: null,
   status: "idle",
   isAuthenticated: false,
@@ -104,22 +120,27 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hasCompletedOnboarding: !!displayName && !!state.activeCircleId,
     })),
 
+  setAvatarUrl: (avatarUrl) => set({ avatarUrl }),
+
   setActiveCircleId: (activeCircleId) =>
     set((state) => ({
       activeCircleId,
       hasCompletedOnboarding: !!state.displayName && !!activeCircleId,
     })),
 
-  clearAuth: () =>
+  clearAuth: () => {
+    clearEmergencyContactsCache();
     set({
       userId: null,
       displayName: null,
+      avatarUrl: null,
       activeCircleId: null,
       status: "ready",
       isAuthenticated: false,
       hasCompletedOnboarding: false,
       mapReady: false,
-    }),
+    });
+  },
 
   bootstrap: async () => {
     set({ status: "loading" });
@@ -128,10 +149,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       authSubscriptionStarted = true;
       supabase.auth.onAuthStateChange(async (_event, session) => {
         const userId = session?.user.id ?? null;
+        // Use the token from the callback directly: calling getSession() or
+        // other Supabase auth methods inside onAuthStateChange can deadlock.
+        if (session?.access_token) void supabase.realtime.setAuth(session.access_token);
         if (!userId) {
           set({
             userId: null,
             displayName: null,
+            avatarUrl: null,
             activeCircleId: null,
             status: "ready",
             isAuthenticated: false,
@@ -141,6 +166,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
 
         try {
+          if (!isDeviceLoginSyncInProgress()) {
+            const dev = await syncCurrentDevice({ isLogin: false });
+            if (dev.revoked) {
+              await signOutUser();
+              get().clearAuth();
+              return;
+            }
+          }
           const resolved = await resolveUserState(userId, session?.user);
           // Ignore stale auth events if another sign-in/out happened meanwhile.
           if (get().status === "loading" || get().userId !== userId) {
@@ -159,12 +192,23 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         set({
           userId: null,
           displayName: null,
+          avatarUrl: null,
           activeCircleId: null,
           status: "ready",
           isAuthenticated: false,
           hasCompletedOnboarding: false,
         });
         return;
+      }
+
+      void syncRealtimeAuth();
+      if (!isDeviceLoginSyncInProgress()) {
+        const dev = await syncCurrentDevice({ isLogin: false });
+        if (dev.revoked) {
+          await signOutUser();
+          get().clearAuth();
+          return;
+        }
       }
 
       const resolved = await resolveUserState(userId, data.session?.user);

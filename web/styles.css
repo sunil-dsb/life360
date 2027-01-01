@@ -159,11 +159,21 @@ body {
   color: #b91c1c;
 }
 
-.recenter-btn {
+.bottom-dock {
   position: absolute;
-  right: 14px;
-  bottom: calc(156px + env(safe-area-inset-bottom));
+  left: 12px;
+  right: 12px;
+  bottom: max(12px, env(safe-area-inset-bottom));
   z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.recenter-btn {
+  align-self: flex-end;
+  pointer-events: auto;
   width: 44px;
   height: 44px;
   border: none;
@@ -181,11 +191,7 @@ body {
 }
 
 .bottom-card {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: max(12px, env(safe-area-inset-bottom));
-  z-index: 10;
+  pointer-events: auto;
   padding: 14px 16px;
   border-radius: 20px;
   background: var(--card);

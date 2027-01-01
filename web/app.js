@@ -194,7 +194,12 @@
   }
 
   function ensureMap(centerLng, centerLat) {
-    if (map || typeof window.maplibregl === "undefined") return;
+    if (map) return true;
+    if (typeof window.maplibregl === "undefined") {
+      els.recenterBtn.classList.add("hidden");
+      setNotice("Map tiles couldn't load on this network. Live coordinates are still updating.");
+      return false;
+    }
     map = new window.maplibregl.Map({
       container: els.map,
       style: mapStyleUrl,
@@ -463,8 +468,12 @@
       els.accuracyBadge.classList.add("hidden");
     }
 
-    ensureMap(payload.location.lng, payload.location.lat);
-    updateMapLayers(payload);
+    const hasMap = ensureMap(payload.location.lng, payload.location.lat);
+    if (hasMap) {
+      updateMapLayers(payload);
+    } else {
+      els.primaryReadout.textContent = `${payload.location.lat.toFixed(5)}, ${payload.location.lng.toFixed(5)}`;
+    }
     renderClockAndFreshness();
   }
 
@@ -585,6 +594,34 @@
     } else {
       void fetchLiveState();
     }
+  });
+
+  window.addEventListener("hashchange", () => {
+    const nextToken = readTokenFromUrl();
+    if (nextToken === token) return;
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+    clearMapAndMemory();
+    token = nextToken;
+    errorStreak = 0;
+    inFlight = false;
+    if (!token) {
+      stopForever(
+        "This live link isn't valid",
+        "Ask the sender to share the full SafeCordon live link again.",
+      );
+      return;
+    }
+    stoppedPermanently = false;
+    showStateScreen("loading", "Connecting...", "Checking this SafeCordon live location link.");
+    tickTimer = setInterval(renderClockAndFreshness, 1000);
+    void fetchLiveState();
   });
 
   if (!token) {

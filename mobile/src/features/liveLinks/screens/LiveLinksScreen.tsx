@@ -124,6 +124,22 @@ export default function LiveLinksScreen() {
     }, [loadAll]),
   );
 
+  // Refresh countdowns and viewer counts while active links are visible.
+  useFocusEffect(
+    useCallback(() => {
+      if (!userId || activeLinks.length === 0) return undefined;
+      const pollId = setInterval(() => {
+        void listMyLiveLinks()
+          .then((links) => {
+            setActiveLinks(links);
+            setNowMs(Date.now());
+          })
+          .catch(() => undefined);
+      }, 30_000);
+      return () => clearInterval(pollId);
+    }, [userId, activeLinks.length]),
+  );
+
   // Refresh countdowns cleanly while active or newly created links exist.
   useEffect(() => {
     if (activeLinks.length === 0 && !createdLink) return;
@@ -144,6 +160,13 @@ export default function LiveLinksScreen() {
       }),
     [activeLinks, nowMs],
   );
+
+  const visibleCreatedLink = useMemo(() => {
+    if (!createdLink) return null;
+    const expMs = Date.parse(createdLink.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= nowMs) return null;
+    return createdLink;
+  }, [createdLink, nowMs]);
 
   const shareCreatedUrl = useCallback(async (link: CreatedLiveLinkDto) => {
     if (!link.shareUrl) {
@@ -399,7 +422,7 @@ export default function LiveLinksScreen() {
               </SolidSurface>
             ) : null}
 
-            {createdLink ? (
+            {visibleCreatedLink ? (
               <SolidSurface
                 style={styles.createdCard}
                 washColor="#F5F3FF"
@@ -421,14 +444,14 @@ export default function LiveLinksScreen() {
                   Save or share it now. For security, the full link is only shown once.
                 </Text>
                 <Text style={styles.createdUrl} numberOfLines={2}>
-                  {createdLink.shareUrl ||
+                  {visibleCreatedLink.shareUrl ||
                     "Set EXPO_PUBLIC_LIVE_LINK_BASE_URL to generate the share URL."}
                 </Text>
                 <View style={styles.createdActions}>
                   <GlassButton
                     variant="primary"
                     icon="share-outline"
-                    onPress={() => void shareCreatedUrl(createdLink)}
+                    onPress={() => void shareCreatedUrl(visibleCreatedLink)}
                     fullWidth={false}
                     style={styles.halfBtn}
                   >
@@ -436,12 +459,12 @@ export default function LiveLinksScreen() {
                   </GlassButton>
                   <GlassButton
                     variant="secondary"
-                    icon={copiedId === createdLink.id ? "checkmark-outline" : "copy-outline"}
-                    onPress={() => void handleCopyUrl(createdLink)}
+                    icon={copiedId === visibleCreatedLink.id ? "checkmark-outline" : "copy-outline"}
+                    onPress={() => void handleCopyUrl(visibleCreatedLink)}
                     fullWidth={false}
                     style={styles.halfBtn}
                   >
-                    {copiedId === createdLink.id ? "Copied" : "Copy"}
+                    {copiedId === visibleCreatedLink.id ? "Copied" : "Copy"}
                   </GlassButton>
                 </View>
               </SolidSurface>
@@ -771,14 +794,15 @@ const styles = StyleSheet.create({
   },
   chipRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
+    gap: 6,
   },
   chip: {
-    paddingHorizontal: 14,
+    flex: 1,
     paddingVertical: 9,
     borderRadius: 999,
     backgroundColor: "rgba(36, 0, 71, 0.06)",
+    alignItems: "center",
+    justifyContent: "center",
   },
   chipActive: {
     backgroundColor: GLASS_PURPLE,

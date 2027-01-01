@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   StyleSheet,
   Text,
@@ -8,7 +8,12 @@ import {
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { GlassButton, GlassTextField, ModalSheet } from "@/shared/components";
+import {
+  GlassButton,
+  GlassTextField,
+  ModalSheet,
+  useKeyboardOverlap,
+} from "@/shared/components";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
@@ -42,6 +47,8 @@ export function AgeGateSheet({
   onClose,
 }: AgeGateSheetProps) {
   const insets = useSafeAreaInsets();
+  const sheetRef = useRef<React.ComponentRef<typeof View>>(null);
+  const keyboardOverlap = useKeyboardOverlap(sheetRef);
   const [selectedMonth, setSelectedMonth] = useState<number | null>(null);
   const [yearText, setYearText] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
@@ -58,9 +65,20 @@ export function AgeGateSheet({
     onSubmit(check.birthYear, check.birthMonth);
   };
 
+  const handleClose = () => {
+    setLocalError(null);
+    onClose();
+  };
+
   return (
-    <ModalSheet visible={visible} onClose={onClose}>
-      <View style={[styles.body, { paddingBottom: 24 + insets.bottom }]}>
+    <ModalSheet visible={visible} onClose={handleClose}>
+      <View
+        ref={sheetRef}
+        style={[
+          styles.body,
+          { paddingBottom: 24 + Math.max(insets.bottom, keyboardOverlap) },
+        ]}
+      >
         <View style={styles.handleWrap}>
           <View style={styles.handle} />
         </View>
@@ -77,7 +95,7 @@ export function AgeGateSheet({
             accessibilityLabel="Close birth date prompt"
             hitSlop={10}
             style={styles.closeBtn}
-            onPress={onClose}
+            onPress={handleClose}
             disabled={submitting}
           >
             <Ionicons name="close" size={20} color={GLASS_INK} />
@@ -115,19 +133,21 @@ export function AgeGateSheet({
           })}
         </View>
 
-        <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Year</Text>
-        <GlassTextField
-          value={yearText}
-          onChangeText={(next) => {
-            setYearText(next.replace(/[^0-9]/g, "").slice(0, 4));
-            setLocalError(null);
-          }}
-          placeholder="YYYY (e.g. 1998)"
-          keyboardType="number-pad"
-          maxLength={4}
-          editable={!submitting}
-          accessibilityLabel="Birth year"
-        />
+        <View style={styles.yearWrap}>
+          <GlassTextField
+            label="Birth year"
+            value={yearText}
+            onChangeText={(next) => {
+              setYearText(next.replace(/[^0-9]/g, "").slice(0, 4));
+              setLocalError(null);
+            }}
+            placeholder="e.g. 1998"
+            keyboardType="number-pad"
+            maxLength={4}
+            editable={!submitting}
+            accessibilityLabel="Birth year"
+          />
+        </View>
 
         {errorText ? <Text style={styles.errorText}>{errorText}</Text> : null}
 
@@ -149,18 +169,26 @@ export function AgeGateSheet({
 
 const styles = StyleSheet.create({
   body: {
-    paddingHorizontal: 18,
-    paddingTop: 8,
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.14,
+    shadowRadius: 16,
+    elevation: 18,
   },
   handleWrap: {
     alignItems: "center",
     paddingBottom: 10,
   },
   handle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: "rgba(36, 0, 71, 0.16)",
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: "#D8D6DF",
   },
   headerRow: {
     flexDirection: "row",
@@ -183,10 +211,10 @@ const styles = StyleSheet.create({
     color: GLASS_INK_MUTED,
   },
   closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: "rgba(36, 0, 71, 0.06)",
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: "rgba(26, 26, 30, 0.06)",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -199,10 +227,11 @@ const styles = StyleSheet.create({
   monthGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 8,
+    justifyContent: "space-between",
+    rowGap: 8,
   },
   monthChip: {
-    width: "22.5%",
+    width: "23.2%",
     paddingVertical: 10,
     borderRadius: 12,
     backgroundColor: "rgba(36, 0, 71, 0.05)",
@@ -221,6 +250,9 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontWeight: "700",
   },
+  yearWrap: {
+    marginTop: 14,
+  },
   errorText: {
     marginTop: 10,
     fontSize: 13,
@@ -229,8 +261,6 @@ const styles = StyleSheet.create({
   },
   actions: {
     marginTop: 18,
-    position: "relative",
-    justifyContent: "center",
   },
   primaryBtn: {
     width: "100%",

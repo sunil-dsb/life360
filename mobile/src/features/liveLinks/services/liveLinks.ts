@@ -94,6 +94,11 @@ export async function createLiveLink(
   input: CreateLiveLinkInput,
 ): Promise<CreatedLiveLinkDto> {
   await requireUserId();
+  if (!APP_CONFIG.liveLinkBaseUrl) {
+    throw new Error(
+      "Live link viewer URL is not configured yet. Set EXPO_PUBLIC_LIVE_LINK_BASE_URL in mobile/.env.",
+    );
+  }
   const { data, error } = await supabase.rpc("create_live_link", {
     p_ttl_minutes: input.ttlMinutes,
     p_destination_name: input.destinationName ?? null,
@@ -105,9 +110,7 @@ export async function createLiveLink(
 
   const summary = mapLiveLinkSummary(data);
   const token = String((data as any)?.token ?? "");
-  const shareUrl = APP_CONFIG.liveLinkBaseUrl
-    ? buildLiveLinkShareUrl(APP_CONFIG.liveLinkBaseUrl, token)
-    : "";
+  const shareUrl = buildLiveLinkShareUrl(APP_CONFIG.liveLinkBaseUrl, token);
 
   return {
     ...summary,

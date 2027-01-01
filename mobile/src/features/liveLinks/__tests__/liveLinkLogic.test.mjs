@@ -104,6 +104,19 @@ test("live-link edge helper prefers header token, validates viewer id, and maps 
   assert.equal(edgeLiveLink.extractViewerId("viewer-1234567890-abcdef"), "viewer-1234567890-abcdef");
   assert.equal(edgeLiveLink.extractViewerId("short"), null);
 
+  const withHeader = new Headers({
+    "x-viewer-id": "viewer-1234567890-abcdef",
+    "x-forwarded-for": "1.2.3.4",
+    "user-agent": "TestBrowser/1.0",
+  });
+  assert.equal(edgeLiveLink.resolveViewerKey(withHeader), "vid:viewer-1234567890-abcdef");
+
+  const withoutHeader = new Headers({
+    "x-forwarded-for": "1.2.3.4",
+    "user-agent": "curl/8.0",
+  });
+  assert.equal(edgeLiveLink.resolveViewerKey(withoutHeader), "ipua:1.2.3.4|curl/8.0");
+
   assert.equal(edgeLiveLink.mapPublicStateToHttp({ status: "ended" }).status, 410);
   assert.equal(edgeLiveLink.mapPublicStateToHttp({ status: "viewer_limit" }).status, 403);
   assert.equal(edgeLiveLink.mapPublicStateToHttp({ status: "invalid" }).status, 404);

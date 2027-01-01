@@ -140,6 +140,20 @@ export function extractViewerId(headerViewerId: string | null): string | null {
   return VIEWER_ID_RE.test(trimmed) ? trimmed : null;
 }
 
+/**
+ * Returns a stable anonymous viewer identifier for unique-viewer caps.
+ * Prefers the browser's random `x-viewer-id`; falls back to IP + User-Agent
+ * when missing (e.g. curl or blocked storage) so callers cannot bypass
+ * `max_viewers` simply by omitting the header.
+ */
+export function resolveViewerKey(headers: Headers): string {
+  const headerId = extractViewerId(headers.get("x-viewer-id"));
+  if (headerId) return `vid:${headerId}`;
+  const ip = extractClientIp(headers);
+  const ua = (headers.get("user-agent") ?? "unknown").trim().slice(0, 160);
+  return `ipua:${ip}|${ua}`;
+}
+
 export function extractClientIp(headers: Headers): string {
   const forwarded = headers.get("x-forwarded-for");
   if (forwarded) {
@@ -266,8 +280,7 @@ if (typeof Deno !== "undefined" && typeof Deno.serve === "function") {
       });
 
       const tokenHash = await sha256Hex(token);
-      const viewerId = extractViewerId(req.headers.get("x-viewer-id"));
-      const viewerHash = viewerId ? await sha256Hex(viewerId) : null;
+      const viewerHash = await sha256Hex(resolveViewerKey(req.headers));
       const ipHash = await sha256Hex(extractClientIp(req.headers));
       const minuteBucket = Math.floor(Date.now() / 60_000);
 

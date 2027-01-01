@@ -11,9 +11,9 @@ import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
 
-import { TopScrim } from "@/shared/components/TopScrim";
 import { ProfileAvatar } from "@/features/settings/components/ProfileAvatar";
 import { getLastSentLocation } from "@/lib/db";
+import { useAuthStore } from "@/features/auth/store/authStore";
 import { useLocationStore } from "../store/locationStore";
 import { buildDayStory, type HistoryItem, type HistoryStopItem } from "../history/dayStory";
 import { buildHistoryPins } from "../history/historyPins";
@@ -71,8 +71,12 @@ export default function MemberHistoryScreen() {
   const routeUserId = Array.isArray(params.userId) ? params.userId[0] : params.userId;
 
   const [selectedUserId, setSelectedUserId] = useState<string | undefined>(routeUserId);
+  const myUserId = useAuthStore((state) => state.userId);
   const membersMap = useLocationStore((state) => state.members);
   const member = selectedUserId ? membersMap[selectedUserId] : undefined;
+  const viewingOtherMember = Boolean(
+    selectedUserId && (!myUserId || selectedUserId !== myUserId)
+  );
   const displayName = member?.displayName?.trim() || null;
   const memberOptions = useMemo(() => Object.values(membersMap), [membersMap]);
   const canSwitchMember = memberOptions.length > 1;
@@ -271,9 +275,6 @@ export default function MemberHistoryScreen() {
         onPressBackground={handleMapBackground}
       />
 
-      {/* Top scrim keeps the minimal header legible over any map tiles. */}
-      <TopScrim style={styles.scrimWrap} />
-
       <View style={[styles.topBar, { top: insets.top + 8 }]}>
         <Pressable
           accessibilityRole="button"
@@ -345,7 +346,17 @@ export default function MemberHistoryScreen() {
           pointerEvents="box-none"
           style={[styles.pinCardWrap, { bottom: sheetBottom + 12 }]}
         >
-          <HistoryPinCard pin={activePin} place={pinPlace} onClose={handleClosePin} />
+          <HistoryPinCard
+            pin={activePin}
+            place={pinPlace}
+            batterySharingPaused={
+              viewingOtherMember && member?.batterySharingPaused === true
+            }
+            speedSharingPaused={
+              viewingOtherMember && member?.speedSharingPaused === true
+            }
+            onClose={handleClosePin}
+          />
         </View>
       ) : null}
 
@@ -435,9 +446,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#EFEEF4",
   },
-  scrimWrap: {
-    zIndex: 15,
-  },
   topBar: {
     position: "absolute",
     left: 12,
@@ -467,12 +475,19 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     marginHorizontal: 10,
-    paddingVertical: 3,
-    paddingRight: 6,
-    borderRadius: 18,
+    paddingVertical: 4,
+    paddingLeft: 4,
+    paddingRight: 10,
+    borderRadius: 21,
+    backgroundColor: "rgba(255, 255, 255, 0.94)",
+    shadowColor: "#1B0B3A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 7,
+    elevation: 4,
   },
   identityPressed: {
-    backgroundColor: "rgba(255, 255, 255, 0.65)",
+    opacity: 0.85,
   },
   identityIcon: {
     width: 34,

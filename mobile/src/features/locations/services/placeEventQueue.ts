@@ -25,11 +25,18 @@ function isPermanentPlaceEventError(err: unknown): boolean {
   const e = err as { code?: string; message?: string } | null;
   if (e?.code && PERMANENT_ERROR_CODES.has(e.code)) return true;
   const msg = (e?.message ?? String(err)).toLowerCase();
+  if (
+    e?.code === "42501" &&
+    (msg.includes("not a member of this circle") || msg.includes("not assigned"))
+  ) {
+    return true;
+  }
   return (
     msg.includes("invalid event type") ||
     msg.includes("invalid coordinates") ||
     msg.includes("occurredat is outside") ||
-    msg.includes("place not found")
+    msg.includes("place not found") ||
+    msg.includes("not a member of this circle")
   );
 }
 

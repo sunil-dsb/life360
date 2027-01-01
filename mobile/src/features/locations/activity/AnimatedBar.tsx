@@ -18,6 +18,7 @@ type AnimatedBarProps = {
   /** Smallest visible size when fraction is above 0. */
   minPx?: number;
   style?: StyleProp<ViewStyle>;
+  children?: React.ReactNode;
 };
 
 /**
@@ -31,6 +32,7 @@ export function AnimatedBar({
   orientation = "vertical",
   minPx = 0,
   style,
+  children,
 }: AnimatedBarProps) {
   const reduceMotion = useMotionPreference();
   const clamped = Math.max(0, Math.min(1, fraction));
@@ -58,5 +60,5 @@ export function AnimatedBar({
       : { height: size.value },
   );
 
-  return <Animated.View style={[style, animatedStyle]} />;
+  return <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>;
 }

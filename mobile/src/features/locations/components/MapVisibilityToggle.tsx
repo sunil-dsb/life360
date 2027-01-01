@@ -4,7 +4,6 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GlassIconButton } from "@/shared/components/GlassIconButton";
-import { GlassSurface } from "@/shared/components/GlassSurface";
 import {
   GLASS_INK,
   GLASS_INK_MUTED,
@@ -14,11 +13,9 @@ import {
 export type MapVisibilityFilter = "both" | "people" | "places";
 
 const CARD_SIZE = 40;
-const CARD_COUNT = 3;
-const CARD_HEIGHT = CARD_SIZE * CARD_COUNT;
-const LABEL_GAP = 10;
+const ROW_HEIGHT = 44;
 const BOTTOM_BAR_OFFSET = 20;
-const MENU_BOTTOM_GAP = 12;
+const MENU_BOTTOM_GAP = 10;
 
 const OPTIONS = [
   {
@@ -83,10 +80,10 @@ export function MapVisibilityToggle({
 }
 
 /**
- * Single glass card holding the three icon-only options, unfolding upward from
- * the filter trigger. Labels float to the left of the card. Rendered as a
- * sibling overlay of the bottom bar so cards above the bar receive touches on
- * Android (touchables cannot receive touches outside their parent bounds).
+ * Single crisp white popover card containing icon + label + checkmark rows so
+ * options remain 100% readable over satellite imagery, dark maps, and pins.
+ * Rendered as a sibling overlay of the bottom bar so touches above the bar
+ * are always received on Android.
  */
 export function MapVisibilityMenu({
   value,
@@ -99,7 +96,7 @@ export function MapVisibilityMenu({
   useEffect(() => {
     const animation = Animated.timing(progress, {
       toValue: open ? 1 : 0,
-      duration: open ? 220 : 140,
+      duration: open ? 180 : 120,
       easing: open ? Easing.out(Easing.cubic) : Easing.in(Easing.cubic),
       useNativeDriver: true,
     });
@@ -107,26 +104,14 @@ export function MapVisibilityMenu({
     return () => animation.stop();
   }, [open, progress]);
 
-  const scaleY = progress.interpolate({
+  const opacity = progress;
+  const translateY = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.35, 1],
+    outputRange: [10, 0],
   });
-  // Keep the card's bottom edge anchored while scaling around its center.
-  const scaleCompensation = progress.interpolate({
+  const scale = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [(CARD_HEIGHT / 2) * (1 - 0.35), 0],
-  });
-  const cardOpacity = progress.interpolate({
-    inputRange: [0, 0.25, 1],
-    outputRange: [0, 1, 1],
-  });
-  const labelOpacity = progress.interpolate({
-    inputRange: [0.45, 1],
-    outputRange: [0, 1],
-  });
-  const labelTranslateX = progress.interpolate({
-    inputRange: [0.45, 1],
-    outputRange: [8, 0],
+    outputRange: [0.94, 1],
   });
 
   return (
@@ -145,18 +130,34 @@ export function MapVisibilityMenu({
       accessibilityElementsHidden={!open}
       importantForAccessibility={open ? "auto" : "no-hide-descendants"}
     >
-      <View pointerEvents="box-none" style={styles.menuBody}>
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.labels,
-            { opacity: labelOpacity, transform: [{ translateX: labelTranslateX }] },
-          ]}
-        >
-          {OPTIONS.map((option) => {
+      <Animated.View
+        style={[
+          styles.shadowWrap,
+          { opacity, transform: [{ translateY }, { scale }] },
+        ]}
+      >
+        <View style={styles.card}>
+          {OPTIONS.map((option, index) => {
             const selected = option.value === value;
             return (
-              <View key={option.value} style={styles.labelSlot}>
+              <Pressable
+                key={option.value}
+                onPress={() => onChange(option.value)}
+                style={({ pressed }) => [
+                  styles.option,
+                  index < OPTIONS.length - 1 && styles.optionDivider,
+                  selected && styles.optionSelected,
+                  pressed && styles.optionPressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={option.accessibilityLabel}
+                accessibilityState={{ selected }}
+              >
+                <Ionicons
+                  name={option.icon}
+                  size={18}
+                  color={selected ? GLASS_PURPLE : GLASS_INK_MUTED}
+                />
                 <Text
                   style={[
                     styles.label,
@@ -166,47 +167,21 @@ export function MapVisibilityMenu({
                 >
                   {option.label}
                 </Text>
-              </View>
+                {selected ? (
+                  <Ionicons
+                    name="checkmark"
+                    size={16}
+                    color={GLASS_PURPLE}
+                    style={styles.check}
+                  />
+                ) : (
+                  <View style={styles.checkSpacer} />
+                )}
+              </Pressable>
             );
           })}
-        </Animated.View>
-
-        <Animated.View
-          style={[
-            { opacity: cardOpacity },
-            { transform: [{ translateY: scaleCompensation }] },
-          ]}
-        >
-          <Animated.View style={{ transform: [{ scaleY }] }}>
-            <GlassSurface style={styles.card} tint="default" intensity={60}>
-              {OPTIONS.map((option, index) => {
-                const selected = option.value === value;
-                return (
-                  <Pressable
-                    key={option.value}
-                    onPress={() => onChange(option.value)}
-                    style={({ pressed }) => [
-                      styles.option,
-                      index < OPTIONS.length - 1 && styles.optionDivider,
-                      selected && styles.optionSelected,
-                      pressed && styles.optionPressed,
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityLabel={option.accessibilityLabel}
-                    accessibilityState={{ selected }}
-                  >
-                    <Ionicons
-                      name={option.icon}
-                      size={19}
-                      color={selected ? GLASS_PURPLE : GLASS_INK_MUTED}
-                    />
-                  </Pressable>
-                );
-              })}
-            </GlassSurface>
-          </Animated.View>
-        </Animated.View>
-      </View>
+        </View>
+      </Animated.View>
     </View>
   );
 }
@@ -233,28 +208,41 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     // Above the map's transparent popover dismiss layer.
     zIndex: 60,
-    elevation: 10,
   },
-  menuBody: {
+  shadowWrap: {
+    borderRadius: 18,
+    // Use boxShadow instead of Android `elevation` so fading popovers never
+    // cast a dark rectangular shadow over the map.
+    boxShadow: "0 8px 24px rgba(36, 0, 71, 0.16)",
+  },
+  card: {
+    minWidth: 148,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(36, 0, 71, 0.08)",
+    overflow: "hidden",
+  },
+  option: {
+    height: ROW_HEIGHT,
     flexDirection: "row",
-    alignItems: "flex-end",
-    gap: LABEL_GAP,
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 14,
   },
-  labels: {
-    height: CARD_HEIGHT,
-    alignItems: "flex-end",
+  optionDivider: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "rgba(36, 0, 71, 0.08)",
   },
-  labelSlot: {
-    height: CARD_SIZE,
-    justifyContent: "center",
-    alignItems: "flex-end",
+  optionSelected: {
+    backgroundColor: "rgba(124, 58, 237, 0.10)",
+  },
+  optionPressed: {
+    opacity: 0.72,
   },
   label: {
+    flex: 1,
     fontSize: 14,
-    textShadowColor: "rgba(255, 255, 255, 0.95)",
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 8,
-    paddingHorizontal: 2,
   },
   labelIdle: {
     fontWeight: "500",
@@ -264,25 +252,10 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: GLASS_PURPLE,
   },
-  card: {
-    width: CARD_SIZE,
-    height: CARD_HEIGHT,
-    borderRadius: 20,
+  check: {
+    width: 16,
   },
-  option: {
-    width: CARD_SIZE,
-    height: CARD_SIZE,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  optionDivider: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "rgba(58, 58, 62, 0.12)",
-  },
-  optionSelected: {
-    backgroundColor: "rgba(124, 58, 237, 0.14)",
-  },
-  optionPressed: {
-    opacity: 0.65,
+  checkSpacer: {
+    width: 16,
   },
 });

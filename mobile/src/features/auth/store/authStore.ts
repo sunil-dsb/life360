@@ -6,6 +6,7 @@ import {
   isDeviceLoginSyncInProgress,
   syncCurrentDevice,
 } from "@/features/settings/services/devices";
+import { clearEmergencyContactsCache } from "@/features/settings/services/emergencyContacts";
 import { signOutUser } from "../services/auth";
 import type { UserIdentity } from "../types";
 
@@ -127,7 +128,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hasCompletedOnboarding: !!state.displayName && !!activeCircleId,
     })),
 
-  clearAuth: () =>
+  clearAuth: () => {
+    clearEmergencyContactsCache();
     set({
       userId: null,
       displayName: null,
@@ -137,7 +139,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       isAuthenticated: false,
       hasCompletedOnboarding: false,
       mapReady: false,
-    }),
+    });
+  },
 
   bootstrap: async () => {
     set({ status: "loading" });

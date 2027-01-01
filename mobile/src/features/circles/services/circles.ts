@@ -21,6 +21,10 @@ export interface CircleMemberDto {
   lastSeenAt?: string | null;
   /** True when the member paused location sharing on their device. */
   sharingPaused?: boolean;
+  /** True when the member paused battery sharing. */
+  batterySharingPaused?: boolean;
+  /** True when the member paused speed sharing. */
+  speedSharingPaused?: boolean;
 }
 
 export interface CirclePlaceDto {
@@ -255,6 +259,8 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
         isCharging: status.is_charging ?? false,
         lastSeenAt: status.updated_at ?? status.recorded_at ?? null,
         sharingPaused: paused,
+        batterySharingPaused: status.battery_sharing_paused === true,
+        speedSharingPaused: status.speed_sharing_paused === true,
       };
     }
     const live: any = fallbackLiveByUserId.get(m.user_id);
@@ -270,6 +276,8 @@ export async function getCircle(circleId: string): Promise<CircleDto> {
       isCharging: live?.is_charging ?? false,
       lastSeenAt: live?.updated_at ?? live?.recorded_at ?? null,
       sharingPaused: profile?.sharing_enabled === false,
+      batterySharingPaused: false,
+      speedSharingPaused: false,
     };
   });
 

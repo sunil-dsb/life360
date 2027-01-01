@@ -330,6 +330,7 @@ export interface LiveDeltaInput {
   sosCancelledAt?: string | null;
   liveBatteryLevel?: number | null;
   liveIsCharging?: boolean | null;
+  liveBatteryPaused?: boolean;
   liveLat?: number | null;
   liveLng?: number | null;
   movedDistanceMeters?: number | null;
@@ -344,6 +345,7 @@ export function buildEventFocusDeltaText(input: LiveDeltaInput): string | null {
     sosCancelledAt,
     liveBatteryLevel,
     liveIsCharging,
+    liveBatteryPaused,
     liveLat,
     liveLng,
     movedDistanceMeters,
@@ -365,6 +367,9 @@ export function buildEventFocusDeltaText(input: LiveDeltaInput): string | null {
         : time
           ? `Below 15% at ${time}`
           : "Below 15%";
+    if (liveBatteryPaused) {
+      return `${triggerText} · Live battery paused${movedSuffix}`;
+    }
     if (liveBatteryLevel != null && Number.isFinite(liveBatteryLevel)) {
       const nowPct = Math.round(liveBatteryLevel);
       const charging = liveIsCharging ? " (charging)" : "";

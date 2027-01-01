@@ -1,3 +1,4 @@
+import { useFocusEffect } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -31,7 +32,10 @@ import Animated, {
 import { scheduleOnRN } from "react-native-worklets";
 
 import { sendSOS } from "@/features/locations/services/locations";
-import { getEmergencyContacts } from "@/features/settings/services/emergencyContacts";
+import {
+  getCachedEmergencyContacts,
+  getEmergencyContacts,
+} from "@/features/settings/services/emergencyContacts";
 import { getCircleSosMutedMembers } from "@/features/settings/services/notifications";
 import { formatSosMutedNotice } from "@/features/settings/services/sosMutePolicy";
 import type { EmergencyContactDto } from "@/features/settings/types";
@@ -50,19 +54,33 @@ export type SosRecipient = {
   avatarUrl?: string | null;
 };
 
+export type SosCircleOption = {
+  id: string;
+  name: string;
+  memberCount: number;
+};
+
 type SosSheetProps = {
   onClose: () => void;
   lat: number;
   lng: number;
+  /** Active circle ID passed directly from MapScreen to avoid stale SQLite reads. */
+  circleId?: string | null;
+  /** Active circle name displayed in the send confirmation copy. */
+  circleName?: string | null;
+  /** Circles the user belongs to; shows an explicit "All circles" option when 2+. */
+  availableCircles?: SosCircleOption[];
   /** Other circle members who will be alerted (used for avatars + count copy). */
   recipients?: SosRecipient[];
   /** Fallback count if `recipients` is omitted. */
   memberCount?: number;
   /** Currently active SOS owned by this user, if any. */
   activeSosId?: string | null;
-  /** Called after a new SOS event is created. */
-  onSent?: (eventId: string) => void;
-  /** Cancels the active SOS for the whole circle. */
+  /** Additional active SOS event IDs when sent to all circles. */
+  activeSosEventIds?: string[];
+  /** Called after one or more SOS events are created. */
+  onSent?: (eventId: string, allEventIds?: string[]) => void;
+  /** Cancels the active SOS event. */
   onCancelSos?: (eventId: string) => Promise<void>;
   /** Notifies the host GlassSheet when backdrop/swipe dismissal should be locked. */
   onDismissLockChange?: (locked: boolean) => void;
@@ -100,11 +118,25 @@ const SOS_INK = "#1F1B2D";
 const SOS_CLOSE_BG = "#F4F3F7";
 const SOS_CARD_BG = "#F6F4FA";
 
-function formatRecipientCopy(count: number): string {
-  if (count <= 0) return "Add someone to your circle to send an SOS";
-  return count === 1
-    ? "Your SOS will be sent to 1 person"
-    : `Your SOS will be sent to ${count} people`;
+function formatRecipientCopy(
+  count: number,
+  circleName?: string | null,
+  scope: "this" | "all" = "this",
+  totalCircles = 1
+): string {
+  if (scope === "all" && totalCircles >= 2) {
+    return `Your SOS will be sent to all ${totalCircles} circles`;
+  }
+  const cleanName = circleName?.trim();
+  if (count <= 0) {
+    return cleanName
+      ? `Add someone to ${cleanName} to send an SOS`
+      : "Add someone to your circle to send an SOS";
+  }
+  const people = count === 1 ? "1 person" : `${count} people`;
+  return cleanName
+    ? `Your SOS will be sent to ${cleanName} · ${people}`
+    : `Your SOS will be sent to ${people}`;
 }
 
 function RedMemberAvatar({ uri, name }: { uri?: string | null; name: string }) {
@@ -398,24 +430,33 @@ export function SosSheet({
   onClose,
   lat,
   lng,
+  circleId: propCircleId = null,
+  circleName = null,
+  availableCircles = [],
   recipients = [],
   memberCount = 0,
   activeSosId = null,
+  activeSosEventIds = [],
   onSent,
   onCancelSos,
   onDismissLockChange,
 }: SosSheetProps) {
   const [stage, setStage] = useState<SosStage>("confirm");
+  const [scope, setScope] = useState<"this" | "all">("this");
   const [secondsLeft, setSecondsLeft] = useState(COUNTDOWN_SECONDS);
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const [isHolding, setIsHolding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sentEventId, setSentEventId] = useState<string | null>(null);
+  const [sentEventIds, setSentEventIds] = useState<string[]>([]);
+  const [partialSendNotice, setPartialSendNotice] = useState<string | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [reduceMotion, setReduceMotion] = useState(false);
   const [slideResetToken, setSlideResetToken] = useState(0);
-  const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContactDto[]>([]);
+  const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContactDto[]>(
+    () => getCachedEmergencyContacts()
+  );
   const [mutedNotice, setMutedNotice] = useState<string | null>(null);
 
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -434,6 +475,15 @@ export function SosSheet({
   const tickScale = useSharedValue(1);
 
   const activeId = sentEventId ?? activeSosId ?? null;
+  const activeEventIds = useMemo(() => {
+    const merged = new Set<string>();
+    for (const id of sentEventIds) if (id) merged.add(id);
+    for (const id of activeSosEventIds) if (id) merged.add(id);
+    if (activeId) merged.add(activeId);
+    return Array.from(merged);
+  }, [activeId, activeSosEventIds, sentEventIds]);
+  const hasMultipleCircles = availableCircles.length >= 2;
+  const isAllCirclesScope = hasMultipleCircles && scope === "all";
   const recipientCount = Math.max(recipients.length, memberCount);
   const showActiveCard =
     Boolean(activeId) && stage !== "sending" && stage !== "cancelled";
@@ -520,13 +570,29 @@ export function SosSheet({
     };
   }, [haloPulse, isHolding, reduceMotion, showActiveCard, stage]);
 
-  // Best-effort load saved emergency contacts for both pre-SOS quick call and active SOS.
+  // Best-effort refresh saved emergency contacts for both pre-SOS quick call and active SOS.
+  // Initial state is hydrated from cache so the sheet height is known on frame 1 (no jump).
   useEffect(() => {
     if (!showActiveCard && stage !== "confirm") return;
     let cancelled = false;
     getEmergencyContacts()
       .then((list) => {
-        if (!cancelled) setEmergencyContacts(list);
+        if (cancelled) return;
+        setEmergencyContacts((prev) => {
+          if (
+            prev.length === list.length &&
+            prev.every(
+              (p, i) =>
+                p.id === list[i].id &&
+                p.name === list[i].name &&
+                p.phone === list[i].phone &&
+                p.relationship === list[i].relationship
+            )
+          ) {
+            return prev;
+          }
+          return list;
+        });
       })
       .catch(() => {
         // Non-blocking: SOS alert works even if emergency contacts are unavailable.
@@ -542,7 +608,7 @@ export function SosSheet({
     let cancelled = false;
     void (async () => {
       try {
-        const cid = await getCircleId();
+        const cid = propCircleId ?? (await getCircleId());
         if (!cid || cancelled) return;
         const muted = await getCircleSosMutedMembers(cid);
         if (cancelled) return;
@@ -561,7 +627,7 @@ export function SosSheet({
     return () => {
       cancelled = true;
     };
-  }, [recipients, showActiveCard, stage]);
+  }, [propCircleId, recipients, showActiveCard, stage]);
 
   const handleSend = useCallback(async () => {
     if (sendingRef.current) return;
@@ -573,8 +639,13 @@ export function SosSheet({
 
     try {
       const userId = await getCurrentUserId();
-      const circleId = await getCircleId();
-      if (!userId || !circleId) {
+      const targetCircleId = propCircleId ?? (await getCircleId());
+      const targetCircleIds = isAllCirclesScope
+        ? Array.from(new Set(availableCircles.map((c) => c.id).filter(Boolean)))
+        : targetCircleId
+          ? [targetCircleId]
+          : [];
+      if (!userId || targetCircleIds.length === 0) {
         if (mountedRef.current) {
           setStage("error");
           setError("You're not in a circle yet.");
@@ -585,12 +656,55 @@ export function SosSheet({
         setStage("sending");
         setError(null);
         setCancelError(null);
+        setPartialSendNotice(null);
       }
-      const result = await sendSOS(circleId, lat, lng);
+
+      if (targetCircleIds.length === 1) {
+        const result = await sendSOS(targetCircleIds[0], lat, lng);
+        if (!mountedRef.current) return;
+        setSentEventId(result.eventId);
+        setSentEventIds([result.eventId]);
+        setSlideResetToken((n) => n + 1);
+        onSent?.(result.eventId, [result.eventId]);
+        setStage("success");
+        return;
+      }
+
+      const settled = await Promise.allSettled(
+        targetCircleIds.map((cid) => sendSOS(cid, lat, lng))
+      );
+      const succeeded: { circleId: string; eventId: string }[] = [];
+      let firstError: unknown = null;
+      settled.forEach((entry, idx) => {
+        if (entry.status === "fulfilled" && entry.value?.eventId) {
+          succeeded.push({
+            circleId: targetCircleIds[idx],
+            eventId: entry.value.eventId,
+          });
+        } else if (entry.status === "rejected" && firstError === null) {
+          firstError = entry.reason;
+        }
+      });
+
+      if (succeeded.length === 0) {
+        throw firstError instanceof Error
+          ? firstError
+          : new Error("SOS failed to send.");
+      }
       if (!mountedRef.current) return;
-      setSentEventId(result.eventId);
+
+      const primary =
+        succeeded.find((s) => s.circleId === targetCircleId) ?? succeeded[0];
+      const allIds = succeeded.map((s) => s.eventId);
+      setSentEventId(primary.eventId);
+      setSentEventIds(allIds);
+      if (succeeded.length < targetCircleIds.length) {
+        setPartialSendNotice(
+          `Alerted ${succeeded.length} of ${targetCircleIds.length} circles. Some circles could not be reached.`
+        );
+      }
       setSlideResetToken((n) => n + 1);
-      onSent?.(result.eventId);
+      onSent?.(primary.eventId, allIds);
       setStage("success");
     } catch (e: unknown) {
       if (!mountedRef.current) return;
@@ -599,7 +713,17 @@ export function SosSheet({
     } finally {
       sendingRef.current = false;
     }
-  }, [clearCountdownTimer, clearHoldTimers, clearNoticeTimer, lat, lng, onSent]);
+  }, [
+    availableCircles,
+    clearCountdownTimer,
+    clearHoldTimers,
+    clearNoticeTimer,
+    isAllCirclesScope,
+    lat,
+    lng,
+    onSent,
+    propCircleId,
+  ]);
 
   const startCountdown = useCallback(() => {
     clearHoldTimers();
@@ -628,17 +752,20 @@ export function SosSheet({
   }, [clearCountdownTimer, clearNoticeTimer]);
 
   // Android hardware back cancels the countdown cleanly instead of closing the sheet
-  // with a timer still running. Registered while locked so it fires before GlassSheet's handler.
-  useEffect(() => {
-    if (!dismissLocked) return undefined;
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (stage === "countdown") {
-        handleCancelCountdown();
-      }
-      return true;
-    });
-    return () => sub.remove();
-  }, [dismissLocked, handleCancelCountdown, stage]);
+  // with a timer still running. Scoped to screen focus so it never swallows back
+  // gestures on routes pushed above the map.
+  useFocusEffect(
+    useCallback(() => {
+      if (!dismissLocked) return undefined;
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        if (stage === "countdown") {
+          handleCancelCountdown();
+        }
+        return true;
+      });
+      return () => sub.remove();
+    }, [dismissLocked, handleCancelCountdown, stage])
+  );
 
   useEffect(() => {
     if (stage !== "countdown") {
@@ -731,15 +858,34 @@ export function SosSheet({
   }, [handleCancelCountdown, onClose, stage]);
 
   const handleCancelSos = useCallback(async () => {
-    if (!activeId || cancelBusy) return;
+    if (activeEventIds.length === 0 || cancelBusy) return;
     setCancelBusy(true);
     setCancelError(null);
     try {
       if (onCancelSos) {
-        await onCancelSos(activeId);
+        const results = await Promise.allSettled(
+          activeEventIds.map((id) => onCancelSos(id))
+        );
+        const failedIds = activeEventIds.filter(
+          (_, idx) => results[idx].status === "rejected"
+        );
+        if (failedIds.length > 0) {
+          const firstRejected = results.find(
+            (r): r is PromiseRejectedResult => r.status === "rejected"
+          );
+          if (mountedRef.current) {
+            setSentEventIds(failedIds);
+            setSentEventId(failedIds[0]);
+          }
+          throw firstRejected?.reason instanceof Error
+            ? firstRejected.reason
+            : new Error("Could not cancel SOS for all circles. Please try again.");
+        }
       }
       if (!mountedRef.current) return;
       setSentEventId(null);
+      setSentEventIds([]);
+      setPartialSendNotice(null);
       setStage("cancelled");
     } catch (e: unknown) {
       if (!mountedRef.current) return;
@@ -750,7 +896,7 @@ export function SosSheet({
     } finally {
       if (mountedRef.current) setCancelBusy(false);
     }
-  }, [activeId, cancelBusy, onCancelSos]);
+  }, [activeEventIds, cancelBusy, onCancelSos]);
 
   const handleSlideCancelActive = useCallback(() => {
     void handleCancelSos();
@@ -869,10 +1015,61 @@ export function SosSheet({
           <View style={styles.recipientsFooter}>
             <RecipientAvatars recipients={recipients} count={recipientCount} />
             <Text style={styles.recipientsCaption}>
-              {formatRecipientCopy(recipientCount)}
+              {formatRecipientCopy(
+                recipientCount,
+                circleName,
+                isAllCirclesScope ? "all" : "this",
+                availableCircles.length
+              )}
             </Text>
-            <Collapsible open={!!mutedNotice}>
-              {mutedNotice ? (
+            {hasMultipleCircles ? (
+              <View style={styles.scopeToggle} accessibilityRole="radiogroup">
+                <TouchableOpacity
+                  style={[
+                    styles.scopeChip,
+                    scope === "this" && styles.scopeChipActive,
+                  ]}
+                  activeOpacity={0.8}
+                  onPress={() => setScope("this")}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: scope === "this" }}
+                  accessibilityLabel={`Send only to ${circleName?.trim() || "this circle"}`}
+                >
+                  <Text
+                    style={[
+                      styles.scopeChipText,
+                      scope === "this" && styles.scopeChipTextActive,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    This circle
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.scopeChip,
+                    scope === "all" && styles.scopeChipAllActive,
+                  ]}
+                  activeOpacity={0.8}
+                  onPress={() => setScope("all")}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: scope === "all" }}
+                  accessibilityLabel={`Send to all ${availableCircles.length} circles`}
+                >
+                  <Text
+                    style={[
+                      styles.scopeChipText,
+                      scope === "all" && styles.scopeChipAllTextActive,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    All circles ({availableCircles.length})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+            <Collapsible open={!!mutedNotice && !isAllCirclesScope}>
+              {mutedNotice && !isAllCirclesScope ? (
                 <View style={styles.mutedNoticePill}>
                   <Ionicons name="volume-mute" size={13} color="#B45309" />
                   <Text style={styles.mutedNoticeText} numberOfLines={2}>
@@ -921,8 +1118,9 @@ export function SosSheet({
       {stage === "countdown" && (
         <View style={styles.body}>
           <Text style={styles.countdownSubtitle}>
-            After {COUNTDOWN_SECONDS} seconds, your SOS and location will be sent
-            to your Circle.
+            {isAllCirclesScope
+              ? `After ${COUNTDOWN_SECONDS} seconds, your SOS and location will be sent to all ${availableCircles.length} circles.`
+              : `After ${COUNTDOWN_SECONDS} seconds, your SOS and location will be sent to ${circleName?.trim() || "your Circle"}.`}
           </Text>
 
           <View style={styles.countdownCenter}>
@@ -984,16 +1182,29 @@ export function SosSheet({
             </View>
             <Text style={styles.stateTitle}>
               {stage === "success"
-                ? "Your circle has been alerted"
-                : "SOS is active"}
+                ? activeEventIds.length > 1
+                  ? `${activeEventIds.length} circles have been alerted`
+                  : circleName?.trim()
+                    ? `${circleName.trim()} has been alerted`
+                    : "Your circle has been alerted"
+                : activeEventIds.length > 1
+                  ? `SOS active in ${activeEventIds.length} circles`
+                  : "SOS is active"}
             </Text>
             <Text style={styles.stateSub}>
               {stage === "success"
-                ? `${recipientsText} have been notified with your location.`
-                : `${recipientsText} can see your SOS and live location.`}
+                ? activeEventIds.length > 1
+                  ? "All selected circles have been notified with your location."
+                  : `${recipientsText} have been notified with your location.`
+                : activeEventIds.length > 1
+                  ? "All selected circles can see your SOS and live location."
+                  : `${recipientsText} can see your SOS and live location.`}
             </Text>
           </View>
 
+          {partialSendNotice && (
+            <Text style={styles.errorText}>{partialSendNotice}</Text>
+          )}
           {cancelError && <Text style={styles.errorText}>{cancelError}</Text>}
 
           <View style={styles.stateActions}>
@@ -1304,6 +1515,40 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     color: GLASS_INK_MUTED,
     textAlign: "center",
+  },
+  scopeToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: 10,
+    padding: 3,
+    borderRadius: 999,
+    backgroundColor: SOS_CARD_BG,
+    gap: 2,
+  },
+  scopeChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  scopeChipActive: {
+    backgroundColor: "#FFFFFF",
+    boxShadow: "0 1px 4px rgba(36, 0, 71, 0.10)",
+  },
+  scopeChipAllActive: {
+    backgroundColor: SOS_RED,
+  },
+  scopeChipText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: GLASS_INK_MUTED,
+  },
+  scopeChipTextActive: {
+    color: SOS_INK,
+    fontWeight: "700",
+  },
+  scopeChipAllTextActive: {
+    color: "#FFFFFF",
+    fontWeight: "700",
   },
 
   // --- Countdown ---

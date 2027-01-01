@@ -33,6 +33,7 @@ export async function getMyNotifications(options?: {
   beforeCreatedAt?: string | null;
   beforeId?: string | null;
   filter?: NotificationFilter;
+  circleId?: string | null;
 }): Promise<UserNotificationDto[]> {
   await requireUserId();
   const filter = options?.filter ?? "all";
@@ -41,14 +42,36 @@ export async function getMyNotifications(options?: {
       ? filter
       : null;
   const unreadOnly = filter === "unread";
+  const circleId = options?.circleId ?? null;
 
-  const { data, error } = await supabase.rpc("get_my_notifications", {
+  const baseParams = {
     p_limit: options?.limit ?? NOTIFICATIONS_PAGE_SIZE,
     p_before_created_at: options?.beforeCreatedAt ?? null,
     p_before_id: options?.beforeId ?? null,
     p_category: category,
     p_unread_only: unreadOnly,
-  });
+  };
+
+  let { data, error } = circleId
+    ? await supabase.rpc("get_my_notifications", {
+        ...baseParams,
+        p_circle_id: circleId,
+      })
+    : await supabase.rpc("get_my_notifications", baseParams);
+
+  // Graceful fallback if migration 0033 (p_circle_id) is not applied yet.
+  if (
+    circleId &&
+    error &&
+    (error.code === "PGRST202" ||
+      /could not find the function|p_circle_id/i.test(error.message ?? ""))
+  ) {
+    const fallback = await supabase.rpc("get_my_notifications", baseParams);
+    data = Array.isArray(fallback.data)
+      ? fallback.data.filter((row: any) => row?.circle_id === circleId)
+      : fallback.data;
+    error = fallback.error;
+  }
 
   if (error) throw new Error(error.message);
   return (Array.isArray(data) ? data : []).map(mapNotification);

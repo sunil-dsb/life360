@@ -58,6 +58,8 @@ function mapExport(raw: any, authUser: any): AccountDataExport {
     phone: rawProfile.phone ?? null,
     avatarUrl: rawProfile.avatar_url ?? null,
     sharingEnabled: rawProfile.sharing_enabled !== false,
+    batterySharingEnabled: rawProfile.share_battery_enabled !== false,
+    speedSharingEnabled: rawProfile.share_speed_enabled !== false,
     email: authUser?.email ?? null,
     googleLinked: isGoogleLinked(authUser),
     updatedAt: rawProfile.updated_at ?? null,

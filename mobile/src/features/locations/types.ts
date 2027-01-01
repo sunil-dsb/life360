@@ -24,6 +24,10 @@ export interface MemberLocation {
   status?: "at_place" | "moving" | "idle" | "offline";
   /** True when this member intentionally paused sharing on their device. */
   sharingPaused?: boolean;
+  /** True when this member paused battery sharing. */
+  batterySharingPaused?: boolean;
+  /** True when this member paused speed sharing. */
+  speedSharingPaused?: boolean;
   trackingStatus?: TrackingStatus;
   trackingReason?: TrackingReason;
 }
@@ -124,4 +128,8 @@ export interface MemberPresence {
   samplingMode?: "moving" | "stationary" | null;
   /** True when this member intentionally paused sharing on their device. */
   sharingPaused?: boolean;
+  /** True when this member paused battery sharing. */
+  batterySharingPaused?: boolean;
+  /** True when this member paused speed sharing. */
+  speedSharingPaused?: boolean;
 }

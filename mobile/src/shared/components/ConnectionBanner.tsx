@@ -3,22 +3,27 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import React, { useCallback, useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { GLASS_RED, GLASS_RADIUS_SM } from "@/shared/theme/glass";
 import { useConnectionStore } from "@/shared/store/connectionStore";
-import { Presence } from "./Presence";
+import { Collapsible } from "./Collapsible";
+
+const BANNER_BG_NO_INTERNET = "#1F1B2D";
+const BANNER_BG_SERVER = "#B91C1C";
 
 /**
- * Full-width overlay strip shown only while the backend is unreachable.
- * Dismisses itself on the next successful health check / HTTP response, and
- * offers a manual Retry that spins while probing.
- *
- * Rendered as an absolute overlay above the navigator rather than in flow so
- * showing/hiding it never shifts (or jumps the scroll of) the screen beneath.
+ * Solid, in-flow offline banner rendered above the navigator stack.
+ * Because it lives above `<Stack>` (with top inset absorbed cleanly), it never
+ * overlaps or bleeds over the header controls beneath it.
  */
 export function ConnectionBanner() {
   const insets = useSafeAreaInsets();
-  const { status, lastError, retry } = useConnectionStore();
+  const status = useConnectionStore((s) => s.status);
+  const reason = useConnectionStore((s) => s.reason);
+  const lastError = useConnectionStore((s) => s.lastError);
+  const retry = useConnectionStore((s) => s.retry);
   const [retrying, setRetrying] = useState(false);
+
+  const visible = status !== "online";
+  const isNoInternet = reason === "no-internet";
 
   const handleRetry = useCallback(() => {
     if (retrying) return;
@@ -26,76 +31,113 @@ export function ConnectionBanner() {
     void retry().finally(() => setRetrying(false));
   }, [retry, retrying]);
 
+  const title = isNoInternet ? "No internet connection" : "Can't reach the server";
+  const subtitle = isNoInternet
+    ? "Check your Wi-Fi or mobile data."
+    : lastError?.message || "We'll reconnect automatically.";
+
   return (
-    <Presence
-      visible={status !== "online"}
-      from="top"
-      distance={18}
-      style={[styles.container, { paddingTop: insets.top + 8 }]}
-    >
-      <View style={styles.row}>
-        <Ionicons name="wifi-outline" size={18} color={GLASS_RED} />
-        <Text style={styles.text}>Cannot reach the server</Text>
-        {lastError && <Text style={styles.sub}>{lastError.message}</Text>}
-      </View>
-      <TouchableOpacity
-        style={styles.retry}
-        onPress={handleRetry}
-        activeOpacity={0.7}
-        disabled={retrying}
+    <Collapsible open={visible}>
+      <View
+        style={[
+          styles.container,
+          {
+            paddingTop: insets.top + 8,
+            backgroundColor: isNoInternet
+              ? BANNER_BG_NO_INTERNET
+              : BANNER_BG_SERVER,
+          },
+        ]}
+        accessibilityRole="alert"
+        accessibilityLiveRegion="polite"
       >
-        {retrying && (
-          <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 6 }} />
-        )}
-        <Text style={styles.retryText}>{retrying ? "Retrying…" : "Retry"}</Text>
-      </TouchableOpacity>
-    </Presence>
+        <View style={styles.contentRow}>
+          <View style={styles.iconWrap}>
+            <Ionicons
+              name={isNoInternet ? "cloud-offline-outline" : "warning-outline"}
+              size={18}
+              color="#FFFFFF"
+            />
+          </View>
+          <View style={styles.copy}>
+            <Text style={styles.title} numberOfLines={1}>
+              {title}
+            </Text>
+            <Text style={styles.subtitle} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={styles.retry}
+            onPress={handleRetry}
+            activeOpacity={0.75}
+            disabled={retrying}
+            accessibilityRole="button"
+            accessibilityLabel="Retry connection"
+          >
+            {retrying ? (
+              <ActivityIndicator size="small" color={isNoInternet ? BANNER_BG_NO_INTERNET : BANNER_BG_SERVER} />
+            ) : (
+              <Text
+                style={[
+                  styles.retryText,
+                  { color: isNoInternet ? BANNER_BG_NO_INTERNET : BANNER_BG_SERVER },
+                ]}
+              >
+                Retry
+              </Text>
+            )}
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Collapsible>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    zIndex: 1000,
-    elevation: 24,
-    backgroundColor: "rgba(239, 68, 68, 0.95)",
+    width: "100%",
     paddingHorizontal: 16,
     paddingBottom: 10,
+  },
+  contentRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  iconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "rgba(255, 255, 255, 0.14)",
     alignItems: "center",
     justifyContent: "center",
-    gap: 8,
-    borderBottomLeftRadius: 16,
-    borderBottomRightRadius: 16,
   },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
+  copy: {
+    flex: 1,
+    minWidth: 0,
   },
-  text: {
+  title: {
     fontSize: 13,
     fontWeight: "700",
     color: "#FFFFFF",
   },
-  sub: {
-    fontSize: 11,
-    color: "rgba(255, 255, 255, 0.85)",
+  subtitle: {
+    fontSize: 11.5,
+    color: "rgba(255, 255, 255, 0.86)",
+    marginTop: 1,
   },
   retry: {
-    flexDirection: "row",
+    minWidth: 64,
+    height: 32,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: GLASS_RADIUS_SM,
-    backgroundColor: "rgba(255, 255, 255, 0.15)",
+    justifyContent: "center",
   },
   retryText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: "700",
-    color: "#FFFFFF",
   },
 });

@@ -488,6 +488,23 @@ Deno.serve(async (req: Request) => {
     }
     const throttledCount = fresh.length - kept.length;
 
+    // Honor user battery/speed sharing preferences (migration 0034).
+    let shareBattery = true;
+    let shareSpeed = true;
+    try {
+      const { data: metricPrefs, error: metricPrefError } = await admin
+        .from("profiles")
+        .select("share_battery_enabled, share_speed_enabled")
+        .eq("id", userId)
+        .maybeSingle();
+      if (!metricPrefError && metricPrefs) {
+        shareBattery = (metricPrefs as any).share_battery_enabled !== false;
+        shareSpeed = (metricPrefs as any).share_speed_enabled !== false;
+      }
+    } catch {
+      // Older schema without 0034 columns: keep default sharing behavior.
+    }
+
     // Insert history rows with the exact column set ingest_location_batch
     // uses; ignore-duplicates on (user_id, client_point_id) is the second
     // dedupe layer.
@@ -499,10 +516,10 @@ Deno.serve(async (req: Request) => {
           client_point_id: p.clientPointId,
           lat: p.lat,
           lng: p.lng,
-          battery_level: p.batteryLevel,
-          speed_mps: p.speedMps,
+          battery_level: shareBattery ? p.batteryLevel : null,
+          speed_mps: shareSpeed ? p.speedMps : null,
           accuracy_meters: p.accuracyMeters,
-          is_charging: p.isCharging,
+          is_charging: shareBattery ? p.isCharging : null,
           recorded_at: p.recordedAt,
         })),
         { onConflict: "user_id,client_point_id", ignoreDuplicates: true },
@@ -563,10 +580,10 @@ Deno.serve(async (req: Request) => {
                 user_id: userId,
                 lat: latest.lat,
                 lng: latest.lng,
-                battery_level: latest.batteryLevel,
-                is_charging: latest.isCharging ?? false,
+                battery_level: shareBattery ? latest.batteryLevel : null,
+                is_charging: shareBattery ? (latest.isCharging ?? false) : false,
                 accuracy_meters: latest.accuracyMeters,
-                speed_mps: latest.speedMps,
+                speed_mps: shareSpeed ? latest.speedMps : null,
                 recorded_at: latest.recordedAt,
                 updated_at: new Date().toISOString(),
               },

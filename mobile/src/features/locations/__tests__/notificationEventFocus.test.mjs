@@ -165,6 +165,16 @@ test("builds then-vs-now delta copy accurately for battery, place, and SOS", () 
   });
   assert.equal(batteryStillLow, "12% · Still low (9%)");
 
+  const batteryLivePaused = buildEventFocusDeltaText({
+    focus: { kind: "low_battery", batteryLevel: 12 },
+    isSosActive: null,
+    liveBatteryLevel: 9,
+    liveIsCharging: false,
+    liveBatteryPaused: true,
+    movedDistanceMeters: 100,
+  });
+  assert.equal(batteryLivePaused, "12% · Live battery paused · Moved 100 m");
+
   const placeStillHere = buildEventFocusDeltaText({
     focus: { kind: "place_event", eventType: "arrived", placeName: "Ground Floor" },
     isSosActive: null,

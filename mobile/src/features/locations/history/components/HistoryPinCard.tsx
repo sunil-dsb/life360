@@ -17,6 +17,8 @@ import type { PinPlaceLabel } from "../usePinPlace";
 type HistoryPinCardProps = {
   pin: HistoryPin;
   place: PinPlaceLabel;
+  batterySharingPaused?: boolean;
+  speedSharingPaused?: boolean;
   onClose: () => void;
 };
 
@@ -61,17 +63,28 @@ function MetricCell({
  * Detail card for a selected pin: time-of-day period, place, time span plus
  * the sensor metrics collapsed into the pin (speed, battery, GPS accuracy).
  */
-export function HistoryPinCard({ pin, place, onClose }: HistoryPinCardProps) {
+export function HistoryPinCard({
+  pin,
+  place,
+  batterySharingPaused = false,
+  speedSharingPaused = false,
+  onClose,
+}: HistoryPinCardProps) {
   const period = TIME_OF_DAY[pin.bucket];
   const timeText = pinTimeText(pin);
   const pointsLabel = `${pin.count} ${pin.count === 1 ? "point" : "points"}`;
   const durationMs = Math.max(0, pin.lastMs - pin.firstMs);
   const durationLabel = durationMs >= 60_000 ? formatDuration(durationMs) : null;
   const title = place.title ?? (place.loading ? "Finding place…" : "Recorded location");
-  const speedText = formatSpeedKmh(pin.avgSpeedMps);
+  const speedText = speedSharingPaused
+    ? "Paused"
+    : formatSpeedKmh(pin.avgSpeedMps);
   const accuracyText = formatAccuracyMeters(pin.avgAccuracyMeters);
-  const batteryText =
-    pin.batteryLevel != null ? `${Math.round(pin.batteryLevel)}%` : null;
+  const batteryText = batterySharingPaused
+    ? "Paused"
+    : pin.batteryLevel != null
+      ? `${Math.round(pin.batteryLevel)}%`
+      : null;
   const hasMetrics = speedText != null || accuracyText != null || batteryText != null;
 
   const metaText = [place.subtitle, durationLabel, pointsLabel]
@@ -84,10 +97,12 @@ export function HistoryPinCard({ pin, place, onClose }: HistoryPinCardProps) {
     title,
     place.subtitle,
     pointsLabel,
-    speedText,
-    batteryText
-      ? `battery ${batteryText}${pin.isCharging ? ", charging" : ""}`
-      : null,
+    speedSharingPaused ? "speed paused" : speedText,
+    batterySharingPaused
+      ? "battery paused"
+      : batteryText
+        ? `battery ${batteryText}${pin.isCharging ? ", charging" : ""}`
+        : null,
     accuracyText ? `accuracy ${accuracyText}` : null,
   ]
     .filter((part): part is string => Boolean(part))
@@ -139,7 +154,7 @@ export function HistoryPinCard({ pin, place, onClose }: HistoryPinCardProps) {
         >
           {speedText ? (
             <MetricCell
-              icon="speedometer-outline"
+              icon={speedSharingPaused ? "pause-circle-outline" : "speedometer-outline"}
               label="Speed"
               value={speedText}
             />
@@ -147,13 +162,15 @@ export function HistoryPinCard({ pin, place, onClose }: HistoryPinCardProps) {
           {batteryText ? (
             <MetricCell
               icon={
-                pin.isCharging
-                  ? "battery-charging-outline"
-                  : "battery-half-outline"
+                batterySharingPaused
+                  ? "pause-circle-outline"
+                  : pin.isCharging
+                    ? "battery-charging-outline"
+                    : "battery-half-outline"
               }
               label="Battery"
               value={batteryText}
-              accent={pin.isCharging === true}
+              accent={!batterySharingPaused && pin.isCharging === true}
             />
           ) : null}
           {accuracyText ? (

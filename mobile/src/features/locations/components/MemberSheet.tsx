@@ -52,12 +52,22 @@ export function MemberSheet({
   const trackingReason = presence?.trackingReason ?? member?.trackingReason;
   const duration = presence?.durationMinutes ?? 0;
   const paused = isSharingPaused(member, presence);
+  const batteryPaused =
+    presence?.batterySharingPaused === true ||
+    member?.batterySharingPaused === true;
+  const speedPaused =
+    presence?.speedSharingPaused === true ||
+    member?.speedSharingPaused === true;
   const since = sinceLabel(presence?.since ?? member?.lastSeenAt ?? null);
   const lastSeen = sinceLabel(
     presence?.lastSeenAt ?? member?.lastSeenAt ?? null
   );
-  const battery = presence?.batteryLevel ?? member?.batteryLevel ?? null;
-  const isCharging = presence?.isCharging ?? member?.isCharging ?? false;
+  const battery = batteryPaused
+    ? null
+    : (presence?.batteryLevel ?? member?.batteryLevel ?? null);
+  const isCharging = batteryPaused
+    ? false
+    : (presence?.isCharging ?? member?.isCharging ?? false);
 
   const displayName = member?.displayName?.trim() || "Member";
   const initial = displayName.charAt(0).toUpperCase() || "?";
@@ -73,6 +83,8 @@ export function MemberSheet({
     paused,
   });
 
+  const showBatteryPausedChip = !paused && batteryPaused;
+  const showSpeedPausedNote = !paused && speedPaused;
   const batteryText = battery != null ? `${Math.round(battery)}%` : null;
   const batteryColor = isCharging
     ? CHARGING_BATTERY
@@ -91,7 +103,12 @@ export function MemberSheet({
     summary.headline,
     summary.locationTitle,
     summary.locationSubtitle,
-    batteryText ? `Battery ${batteryText}${isCharging ? ", charging" : ""}` : null,
+    showBatteryPausedChip
+      ? "Battery paused"
+      : batteryText
+        ? `Battery ${batteryText}${isCharging ? ", charging" : ""}`
+        : null,
+    showSpeedPausedNote ? "Speed paused" : null,
   ]
     .filter(Boolean)
     .join(". ");
@@ -144,7 +161,18 @@ export function MemberSheet({
               ]}
             />
             <Text style={styles.headline}>{summary.headline}</Text>
-            {batteryText != null ? (
+            {showBatteryPausedChip ? (
+              <View style={styles.batteryChip}>
+                <Ionicons
+                  name="pause-circle-outline"
+                  size={14}
+                  color={MUTED}
+                />
+                <Text style={[styles.batteryText, styles.batteryPausedText]}>
+                  Battery paused
+                </Text>
+              </View>
+            ) : batteryText != null ? (
               <View style={styles.batteryChip}>
                 <Ionicons
                   name={batteryIconName(battery, isCharging)}
@@ -157,6 +185,17 @@ export function MemberSheet({
               </View>
             ) : null}
           </View>
+
+          {showSpeedPausedNote ? (
+            <View style={styles.pausedMetricRow}>
+              <Ionicons
+                name="speedometer-outline"
+                size={14}
+                color={MUTED}
+              />
+              <Text style={styles.pausedMetricText}>Speed paused</Text>
+            </View>
+          ) : null}
 
           {summary.locationTitle ? (
             <View style={styles.locationRow}>
@@ -444,6 +483,7 @@ const styles = StyleSheet.create({
   batteryChip: {
     flexDirection: "row",
     alignItems: "center",
+    flexShrink: 0,
     gap: 5,
     backgroundColor: "#FFFFFF",
     borderRadius: 999,
@@ -455,6 +495,23 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
+  },
+  batteryPausedText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: MUTED,
+  },
+  pausedMetricRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginTop: 8,
+    paddingLeft: 18,
+  },
+  pausedMetricText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: MUTED,
   },
   locationRow: {
     flexDirection: "row",

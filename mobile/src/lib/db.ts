@@ -688,6 +688,52 @@ export function setSharingPaused(paused: boolean): Promise<void> {
   );
 }
 
+export async function getBatterySharingPaused(): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["batterySharingPaused"]
+  );
+  return result.length > 0 && result[0].value === "1";
+}
+
+export function setBatterySharingPaused(paused: boolean): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("batterySharingPaused", paused ? "1" : "0")
+  );
+}
+
+export async function getSpeedSharingPaused(): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["speedSharingPaused"]
+  );
+  return result.length > 0 && result[0].value === "1";
+}
+
+export function setSpeedSharingPaused(paused: boolean): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("speedSharingPaused", paused ? "1" : "0")
+  );
+}
+
+/** True when battery/speed sharing toggles have not yet synced to the server. */
+export async function getMetricSharingSyncPending(): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.getAllAsync<{ value: string }>(
+    "SELECT value FROM local_identity WHERE key = ?",
+    ["metricSharingSyncPending"]
+  );
+  return result.length > 0 && result[0].value === "1";
+}
+
+export function setMetricSharingSyncPending(pending: boolean): Promise<void> {
+  return runSerializedDatabaseTask(() =>
+    setLocalValueWithinTask("metricSharingSyncPending", pending ? "1" : "0")
+  );
+}
+
 /** True when this device has a local pause choice not yet confirmed by the server. */
 export async function getSharingSyncPending(): Promise<boolean> {
   const database = await getDatabase();
@@ -725,19 +771,23 @@ export async function getPendingCircleSharing(): Promise<Record<string, boolean>
   }
 }
 
-export async function setPendingCircleSharing(overrides: Record<string, boolean>) {
-  const database = await getDatabase();
-  const keys = Object.keys(overrides);
-  if (keys.length === 0) {
-    await database.runAsync("DELETE FROM local_identity WHERE key = ?", [
-      "pendingCircleSharing",
-    ]);
-    return;
-  }
-  await database.runAsync(
-    "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
-    ["pendingCircleSharing", JSON.stringify(overrides)]
-  );
+export function setPendingCircleSharing(
+  overrides: Record<string, boolean>
+): Promise<void> {
+  return runSerializedDatabaseTask(async () => {
+    const database = await getDatabase();
+    const keys = Object.keys(overrides);
+    if (keys.length === 0) {
+      await database.runAsync("DELETE FROM local_identity WHERE key = ?", [
+        "pendingCircleSharing",
+      ]);
+      return;
+    }
+    await database.runAsync(
+      "INSERT OR REPLACE INTO local_identity (key, value) VALUES (?, ?)",
+      ["pendingCircleSharing", JSON.stringify(overrides)]
+    );
+  });
 }
 
 export async function getBgRationaleShown(): Promise<boolean> {

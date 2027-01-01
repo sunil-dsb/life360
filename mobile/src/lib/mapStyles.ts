@@ -13,6 +13,7 @@
  * sources; vector styles carry their own source attribution.
  */
 import type Ionicons from "@expo/vector-icons/Ionicons";
+import type { ImageSourcePropType } from "react-native";
 import type { StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
 
 const ESRI_SERVICES =
@@ -120,7 +121,11 @@ export type MapStyleOption = {
   id: MapStyleId;
   group: MapStyleGroup;
   label: string;
+  /** Compact single-word label shown underneath thumbnail previews. */
+  shortLabel?: string;
   icon: keyof typeof Ionicons.glyphMap;
+  /** Bundled top-down preview tile used by the map style picker sheet. */
+  preview: ImageSourcePropType;
   style: string | StyleSpecification;
   /** Camera tilt in degrees for this style (nonzero enables 3D buildings). */
   pitch?: number;
@@ -131,29 +136,36 @@ export const MAP_STYLES: readonly MapStyleOption[] = [
     id: "streets",
     group: "streets",
     label: "Streets",
+    shortLabel: "Streets",
     icon: "map-outline",
+    preview: require("../../assets/map-styles/streets.jpg"),
     style: MAP_STYLE_STREETS,
   },
-
   {
     id: "osm-standard",
     group: "streets",
     label: "OSM Standard",
+    shortLabel: "OSM",
     icon: "map-outline",
+    preview: require("../../assets/map-styles/osm-standard.jpg"),
     style: MAP_STYLE_OSM_STANDARD,
   },
   {
     id: "fiord",
     group: "dark",
     label: "Fiord",
+    shortLabel: "Fiord",
     icon: "moon-outline",
+    preview: require("../../assets/map-styles/fiord.jpg"),
     style: MAP_STYLE_FIORD,
   },
   {
     id: "hybrid",
     group: "satellite",
     label: "Satellite",
+    shortLabel: "Satellite",
     icon: "images-outline",
+    preview: require("../../assets/map-styles/hybrid.jpg"),
     style: MAP_STYLE_HYBRID,
   },
 ] as const;

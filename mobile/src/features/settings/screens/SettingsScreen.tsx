@@ -599,6 +599,26 @@ export default function SettingsScreen() {
             </View>
             <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
           </TouchableOpacity>
+
+          <View style={styles.divider} />
+          <TouchableOpacity
+            style={styles.navRow}
+            activeOpacity={0.75}
+            onPress={() => router.push("/live-links")}
+            accessibilityRole="button"
+            accessibilityLabel="Manage temporary live location links"
+          >
+            <View style={styles.navIconTile}>
+              <Ionicons name="link-outline" size={20} color={GLASS_PURPLE} />
+            </View>
+            <View style={styles.navTextWrap}>
+              <Text style={styles.rowTitle}>Live location links</Text>
+              <Text style={styles.navSub} numberOfLines={1}>
+                Temporary 15m to 8h web tracking links
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={GLASS_INK_MUTED} />
+          </TouchableOpacity>
         </SolidSurface>
 
         {/* Notifications */}

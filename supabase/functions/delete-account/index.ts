@@ -189,6 +189,20 @@ async function cleanCreatorReferences(admin: any, userId: string): Promise<void>
     console.warn("Place creator cleanup skipped:", e instanceof Error ? e.message : e);
   }
 
+  // Revoke any active Live Links immediately before auth deletion.
+  try {
+    await admin
+      .from("live_links")
+      .update({
+        revoked_at: new Date().toISOString(),
+        revoked_reason: "account_deleted",
+      })
+      .eq("user_id", userId)
+      .is("revoked_at", null);
+  } catch (e) {
+    console.warn("Live link cleanup skipped:", e instanceof Error ? e.message : e);
+  }
+
   // Remove device push tokens before auth deletion so no stale alerts target
   // this device for a deleted account.
   try {

@@ -11,6 +11,11 @@ const INVITE_BASE_URL =
   process.env.EXPO_PUBLIC_INVITE_BASE_URL ||
   (SUPABASE_URL ? `${SUPABASE_URL.replace(/\/+$/, "")}/functions/v1/invite` : "");
 
+/** Public Vercel web viewer base URL for expiring live location links. */
+const LIVE_LINK_BASE_URL = (process.env.EXPO_PUBLIC_LIVE_LINK_BASE_URL || "")
+  .trim()
+  .replace(/\/+$/, "");
+
 // Reverse geocoding for location history uses Photon's /reverse endpoint with
 // the device geocoder as fallback. Override with
 // EXPO_PUBLIC_PLACE_REVERSE_URL to point at a self-hosted instance.
@@ -21,6 +26,7 @@ export const APP_CONFIG = {
   supabaseUrl: SUPABASE_URL,
   supabasePublishableKey: SUPABASE_PUBLISHABLE_KEY,
   inviteBaseUrl: INVITE_BASE_URL,
+  liveLinkBaseUrl: LIVE_LINK_BASE_URL,
   googleAuthWebClientId: process.env.EXPO_PUBLIC_GOOGLE_AUTH_WEB_CLIENT_ID || "",
   supportEmail: process.env.EXPO_PUBLIC_SUPPORT_EMAIL || "support@safecordon.app",
   privacyPolicyUrl: process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || "",

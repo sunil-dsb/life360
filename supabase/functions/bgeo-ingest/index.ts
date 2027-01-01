@@ -57,6 +57,150 @@ const MAX_AGE_MS = 31 * 24 * 60 * 60 * 1000;
 // stored trail cadence matches the pre-BGeo history shape.
 const HISTORY_THROTTLE_MS = 30_000;
 
+// Active Live Link fast-pin lane: when a user has an active expiring live link,
+// update public.live_locations up to every 5s from accurate fixes without
+// adding extra rows to public.location_history.
+const LIVE_LINK_FAST_PIN_MIN_INTERVAL_MS = 5_000;
+const LIVE_LINK_STATIC_HEARTBEAT_MS = 60_000;
+const LIVE_LINK_STATIC_DRIFT_METERS = 10;
+const LIVE_LINK_MAX_REALISTIC_SPEED_MPS = 60; // ~216 km/h outlier guard
+const LIVE_LINK_POOR_ACCURACY_METERS = 100;
+const LIVE_LINK_SHARP_ACCURACY_METERS = 25;
+const LIVE_LINK_SHARP_HOLD_MS = 120_000;
+
+type StoredLivePin = {
+  lat: number | null;
+  lng: number | null;
+  accuracyMeters: number | null;
+  recordedAtMs: number;
+};
+
+function haversineMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return 6_371_000 * 2 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+export function selectLivePinCandidate(
+  points: NormalizedPoint[],
+  stored: StoredLivePin | null,
+  fastLane: boolean,
+): NormalizedPoint | null {
+  if (points.length === 0) return null;
+  const sorted = [...points].sort((a, b) => a.recordedAtMs - b.recordedAtMs);
+
+  if (!fastLane) {
+    const newest = sorted[sorted.length - 1];
+    if (
+      stored &&
+      Number.isFinite(stored.recordedAtMs) &&
+      newest.recordedAtMs < stored.recordedAtMs
+    ) {
+      return null;
+    }
+    return newest;
+  }
+
+  let current = stored;
+  let chosen: NormalizedPoint | null = null;
+
+  for (const pt of sorted) {
+    if (
+      current &&
+      Number.isFinite(current.recordedAtMs) &&
+      pt.recordedAtMs < current.recordedAtMs
+    ) {
+      continue;
+    }
+
+    if (
+      !current ||
+      !Number.isFinite(current.recordedAtMs) ||
+      current.lat === null ||
+      current.lng === null
+    ) {
+      chosen = pt;
+      current = {
+        lat: pt.lat,
+        lng: pt.lng,
+        accuracyMeters: pt.accuracyMeters,
+        recordedAtMs: pt.recordedAtMs,
+      };
+      continue;
+    }
+
+    const elapsedMs = pt.recordedAtMs - current.recordedAtMs;
+    const distanceM = haversineMeters(current.lat, current.lng, pt.lat, pt.lng);
+    const storedAcc = current.accuracyMeters;
+    const nextAcc = pt.accuracyMeters;
+
+    // Ignore noisy cell-tower fixes replacing a recent sharp GPS pin.
+    if (
+      nextAcc !== null &&
+      nextAcc > LIVE_LINK_POOR_ACCURACY_METERS &&
+      storedAcc !== null &&
+      storedAcc <= LIVE_LINK_SHARP_ACCURACY_METERS &&
+      elapsedMs < LIVE_LINK_SHARP_HOLD_MS
+    ) {
+      continue;
+    }
+
+    // Reject impossible teleport jumps (GPS outlier guard).
+    if (elapsedMs > 0 && elapsedMs <= 60_000) {
+      const impliedSpeedMps = distanceM / (elapsedMs / 1000);
+      if (
+        impliedSpeedMps > LIVE_LINK_MAX_REALISTIC_SPEED_MPS &&
+        ((nextAcc !== null && nextAcc > 30) ||
+          (storedAcc !== null && storedAcc <= LIVE_LINK_SHARP_ACCURACY_METERS))
+      ) {
+        continue;
+      }
+    }
+
+    // Keep stationary pins rock-steady (ignore <10m drift until 60s heartbeat).
+    const appearsStationary = pt.speedMps === null || pt.speedMps < 0.8;
+    if (
+      appearsStationary &&
+      distanceM < LIVE_LINK_STATIC_DRIFT_METERS &&
+      elapsedMs < LIVE_LINK_STATIC_HEARTBEAT_MS
+    ) {
+      continue;
+    }
+
+    const significantlySharper =
+      storedAcc !== null &&
+      storedAcc > 50 &&
+      nextAcc !== null &&
+      nextAcc < storedAcc * 0.6;
+
+    if (elapsedMs < LIVE_LINK_FAST_PIN_MIN_INTERVAL_MS && !significantlySharper) {
+      continue;
+    }
+
+    chosen = pt;
+    current = {
+      lat: pt.lat,
+      lng: pt.lng,
+      accuracyMeters: pt.accuracyMeters,
+      recordedAtMs: pt.recordedAtMs,
+    };
+  }
+
+  return chosen;
+}
+
 type NormalizedPoint = {
   bgeoUuid: string;
   clientPointId: string;
@@ -235,11 +379,11 @@ function normalizePoint(raw: unknown, nowMs: number): NormalizedPoint | null {
   };
 }
 
-function base64UrlToBytes(input: string): Uint8Array {
+function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
   const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
   const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
   const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
@@ -559,32 +703,64 @@ Deno.serve(async (req: Request) => {
     // is cosmetic (next batch corrects it) and history stays authoritative.
     // A live failure is logged, not failed: returning 500 now would make the
     // engine retry a batch whose uuids are already claimed as seen.
-    if (insertedPoints.length > 0) {
-      const latest = insertedPoints.reduce((a, b) =>
-        b.recordedAtMs > a.recordedAtMs ? b : a,
+    // Check if the user has an active Live Link so we can feed live_locations
+    // every 5-10s from accurate BGeo fixes without bloating location_history.
+    let hasActiveLiveLink = false;
+    try {
+      const { data: activeLinkFlag, error: activeLinkError } = await admin.rpc(
+        "has_active_live_link",
+        { p_user_id: userId },
       );
+      if (!activeLinkError && activeLinkFlag === true) {
+        hasActiveLiveLink = true;
+      }
+    } catch {
+      // Migration 0036 not deployed yet; keep default 30s live_locations behavior.
+    }
+
+    // Live pin: when an active Live Link exists, evaluate all fresh sorted BGeo
+    // fixes with outlier/drift guards; otherwise evaluate only newly inserted
+    // history rows. History remains strictly throttled to 30s either way.
+    const liveCandidates = hasActiveLiveLink ? freshSorted : insertedPoints;
+    if (liveCandidates.length > 0) {
       try {
         const { data: live } = await admin
           .from("live_locations")
-          .select("recorded_at")
+          .select("lat, lng, accuracy_meters, recorded_at")
           .eq("user_id", userId)
           .maybeSingle();
-        const liveMs = live?.recorded_at
-          ? Date.parse(live.recorded_at as string)
-          : NaN;
-        if (!Number.isFinite(liveMs) || latest.recordedAtMs >= liveMs) {
+        const storedPin: StoredLivePin | null = live
+          ? {
+              lat: typeof live.lat === "number" ? live.lat : null,
+              lng: typeof live.lng === "number" ? live.lng : null,
+              accuracyMeters:
+                typeof live.accuracy_meters === "number"
+                  ? live.accuracy_meters
+                  : null,
+              recordedAtMs: live.recorded_at
+                ? Date.parse(live.recorded_at as string)
+                : NaN,
+            }
+          : null;
+
+        const chosen = selectLivePinCandidate(
+          liveCandidates,
+          storedPin,
+          hasActiveLiveLink,
+        );
+        if (chosen) {
           const { error: liveError } = await admin
             .from("live_locations")
             .upsert(
               {
                 user_id: userId,
-                lat: latest.lat,
-                lng: latest.lng,
-                battery_level: shareBattery ? latest.batteryLevel : null,
-                is_charging: shareBattery ? (latest.isCharging ?? false) : false,
-                accuracy_meters: latest.accuracyMeters,
-                speed_mps: shareSpeed ? latest.speedMps : null,
-                recorded_at: latest.recordedAt,
+                lat: chosen.lat,
+                lng: chosen.lng,
+                battery_level: shareBattery ? chosen.batteryLevel : null,
+                is_charging: shareBattery ? (chosen.isCharging ?? false) : false,
+                accuracy_meters: chosen.accuracyMeters,
+                speed_mps: shareSpeed ? chosen.speedMps : null,
+                recorded_at: chosen.recordedAt,
                 updated_at: new Date().toISOString(),
               },
               { onConflict: "user_id" },

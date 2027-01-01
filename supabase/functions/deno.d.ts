@@ -41,3 +41,11 @@ declare namespace Deno {
   export function serve(handler: ServeHandler): HttpServer;
   export function serve(options: ServeOptions, handler: ServeHandler): HttpServer;
 }
+
+declare module "npm:@supabase/supabase-js@2" {
+  export function createClient(
+    supabaseUrl: string,
+    supabaseKey: string,
+    options?: Record<string, unknown>,
+  ): any;
+}

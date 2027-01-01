@@ -331,6 +331,10 @@ export default function RootLayout() {
             options={{ headerTitle: "Settings" }}
           />
           <Stack.Screen
+            name="live-links"
+            options={{ headerTitle: "Live Location Links" }}
+          />
+          <Stack.Screen
             name="edit-profile"
             options={{ headerTitle: "Edit Profile" }}
           />

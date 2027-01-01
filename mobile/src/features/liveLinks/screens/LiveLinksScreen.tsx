@@ -771,14 +771,15 @@ const styles = StyleSheet.create({
   },
   chipRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
+    gap: 6,
   },
   chip: {
-    paddingHorizontal: 14,
+    flex: 1,
     paddingVertical: 9,
     borderRadius: 999,
     backgroundColor: "rgba(36, 0, 71, 0.06)",
+    alignItems: "center",
+    justifyContent: "center",
   },
   chipActive: {
     backgroundColor: GLASS_PURPLE,

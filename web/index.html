@@ -39,33 +39,35 @@
         <div id="timer-pill" class="timer-pill" aria-label="Time remaining">--:--</div>
       </header>
 
-      <button
-        id="recenter-btn"
-        class="recenter-btn hidden"
-        type="button"
-        aria-label="Recenter map"
-        title="Recenter"
-      >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="3" />
-          <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
-          <circle cx="12" cy="12" r="7" opacity="0.35" />
-        </svg>
-      </button>
+      <div class="bottom-dock">
+        <button
+          id="recenter-btn"
+          class="recenter-btn hidden"
+          type="button"
+          aria-label="Recenter map"
+          title="Recenter"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+            <circle cx="12" cy="12" r="7" opacity="0.35" />
+          </svg>
+        </button>
 
-      <section id="bottom-card" class="bottom-card hidden" aria-live="polite">
-        <div id="notice-banner" class="notice-banner hidden"></div>
-        <div class="bottom-main">
-          <div class="bottom-info">
-            <p id="primary-readout" class="primary-readout">Live location</p>
-            <p id="freshness-text" class="freshness-text">Waiting for update...</p>
+        <section id="bottom-card" class="bottom-card hidden" aria-live="polite">
+          <div id="notice-banner" class="notice-banner hidden"></div>
+          <div class="bottom-main">
+            <div class="bottom-info">
+              <p id="primary-readout" class="primary-readout">Live location</p>
+              <p id="freshness-text" class="freshness-text">Waiting for update...</p>
+            </div>
+            <span id="accuracy-badge" class="accuracy-badge hidden">Approximate</span>
           </div>
-          <span id="accuracy-badge" class="accuracy-badge hidden">Approximate</span>
-        </div>
-        <p class="privacy-note">
-          Private temporary link. Only first name and live position are shared until this link ends.
-        </p>
-      </section>
+          <p class="privacy-note">
+            Private temporary link. Only first name and live position are shared until this link ends.
+          </p>
+        </section>
+      </div>
 
       <section id="state-screen" class="state-screen" aria-live="polite">
         <div class="state-card">

@@ -65,8 +65,13 @@ export function AgeGateSheet({
     onSubmit(check.birthYear, check.birthMonth);
   };
 
+  const handleClose = () => {
+    setLocalError(null);
+    onClose();
+  };
+
   return (
-    <ModalSheet visible={visible} onClose={onClose}>
+    <ModalSheet visible={visible} onClose={handleClose}>
       <View
         ref={sheetRef}
         style={[
@@ -90,7 +95,7 @@ export function AgeGateSheet({
             accessibilityLabel="Close birth date prompt"
             hitSlop={10}
             style={styles.closeBtn}
-            onPress={onClose}
+            onPress={handleClose}
             disabled={submitting}
           >
             <Ionicons name="close" size={20} color={GLASS_INK} />
